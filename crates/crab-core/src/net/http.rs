@@ -195,6 +195,7 @@ struct ClientKey {
     proxy: Option<ProxySpec>,
     redirect: bool,
     http2: bool,
+    torrentby_issuers: bool,
 }
 
 static CLIENTS: Lazy<DashMap<ClientKey, Client>> = Lazy::new(DashMap::new);
@@ -276,11 +277,15 @@ fn resolve_proxies(url: &str, useproxy: bool, explicit: Option<&str>) -> Vec<Opt
     vec![None]
 }
 
-fn client_for(proxy: Option<ProxySpec>, redirect: bool, http2: bool) -> Option<Client> {
+fn client_for(url: &str, proxy: Option<ProxySpec>, redirect: bool, http2: bool) -> Option<Client> {
+    let torrentby_issuers = url::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https" && url.domain() == Some(super::torrentby_tls::HOST)
+    });
     let key = ClientKey {
         proxy: proxy.clone(),
         redirect,
         http2,
+        torrentby_issuers,
     };
     if let Some(c) = CLIENTS.get(&key) {
         return Some(c.clone());
@@ -298,6 +303,9 @@ fn client_for(proxy: Option<ProxySpec>, redirect: bool, http2: bool) -> Option<C
         });
     if !http2 {
         b = b.http1_only();
+    }
+    if torrentby_issuers {
+        b = b.use_preconfigured_tls(super::torrentby_tls::client_config(http2).ok()?);
     }
     if let Some(p) = &proxy {
         let mut px = reqwest::Proxy::all(&p.url).ok()?;
@@ -320,7 +328,7 @@ pub fn raw_client(url: &str, useproxy: bool, redirect: bool) -> Option<Client> {
         .into_iter()
         .next()
         .flatten();
-    client_for(px, redirect, false)
+    client_for(url, px, redirect, false)
 }
 
 fn build_headers(o: &Req) -> HeaderMap {
@@ -429,7 +437,7 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             return (None, last);
         }
-        let Some(client) = client_for(px, o.redirect, o.http2) else {
+        let Some(client) = client_for(url, px, o.redirect, o.http2) else {
             continue;
         };
         let req = client
@@ -546,7 +554,7 @@ pub async fn base_post(url: &str, body: &PostBody, o: &Req) -> (Option<String>, 
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             break;
         }
-        let Some(client) = client_for(px, o.redirect, o.http2) else {
+        let Some(client) = client_for(url, px, o.redirect, o.http2) else {
             continue;
         };
         let rb = body.apply(
@@ -596,7 +604,7 @@ pub async fn download(url: &str, o: &Req) -> Option<Vec<u8>> {
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             return None;
         }
-        let Some(client) = client_for(px, o.redirect, o.http2) else {
+        let Some(client) = client_for(url, px, o.redirect, o.http2) else {
             continue;
         };
         let req = client

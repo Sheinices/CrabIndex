@@ -6,10 +6,12 @@
 //! and small HTTP query helpers for the cron routes.
 
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use axum::http::StatusCode;
 use chrono::{DateTime, TimeZone, Utc};
 use indexmap::IndexMap;
 use once_cell::sync::OnceCell;
@@ -20,7 +22,7 @@ use crab_core::fdb;
 use crab_core::models::{TaskMap, TaskParse, TorrentDetails};
 use crab_core::parsing::parser_log;
 use crab_core::rx;
-use crab_core::trackers::{self, cycle, Cancelled, ParseLock};
+use crab_core::trackers::{self, cycle, LatestLock, ParseLock};
 use crab_core::util;
 
 // ---------------------------------------------------------------------------
@@ -109,6 +111,65 @@ pub fn took(start: Instant) -> String {
     format!("{:.1}", start.elapsed().as_secs_f64())
 }
 
+/// Run a scheduled listing page across its categories. Keep each tracker's success lines
+/// compatible with existing cron clients, and propagate failed reads to HTTP and the log.
+pub(crate) async fn parse_categories<F, Fut, E>(
+    tracker: &'static str,
+    lock: &ParseLock,
+    check_disabled: bool,
+    page: i32,
+    categories: impl IntoIterator<Item = &'static str>,
+    success_suffix: &str,
+    read: F,
+) -> (StatusCode, String)
+where
+    F: Fn(String, i32, CancellationToken) -> Fut,
+    Fut: Future<Output = Result<bool, E>>,
+    E: Display,
+{
+    let mut status = StatusCode::OK;
+    let body = trackers::run_parse(tracker, lock, check_disabled, || async {
+        let start = Instant::now();
+        let ct = trackers::app_stopping();
+        let categories: Vec<_> = categories.into_iter().collect();
+        let mut lines = String::new();
+        let mut succeeded = 0;
+        parser_log::write(tracker, format!("Starting parse page={page}"));
+        for cat in &categories {
+            match read((*cat).to_owned(), page, ct.clone()).await {
+                Ok(true) => {
+                    succeeded += 1;
+                    lines.push_str(&format!("{cat} - {page}{success_suffix}\n"));
+                }
+                Ok(false) => {
+                    status = StatusCode::BAD_GATEWAY;
+                    let line = format!("{cat} - {page} / False");
+                    parser_log::write(tracker, &line);
+                    lines.push_str(&format!("{line}\n"));
+                }
+                Err(error) => {
+                    status = StatusCode::SERVICE_UNAVAILABLE;
+                    let line = format!("{cat} - {page} / {error}");
+                    parser_log::write(tracker, &line);
+                    lines.push_str(&format!("{line}\n"));
+                    break;
+                }
+            }
+        }
+        parser_log::write(
+            tracker,
+            format!(
+                "Parse finished: {succeeded}/{} categories processed in {}s",
+                categories.len(),
+                took(start)
+            ),
+        );
+        lines
+    })
+    .await;
+    (status, body)
+}
+
 fn find_slot<'a>(map: &'a mut TaskMap, cat: &str, page: i32) -> Option<&'a mut TaskParse> {
     map.get_mut(cat)
         .and_then(|v| v.iter_mut().find(|x| x.page == page))
@@ -118,7 +179,7 @@ fn find_slot<'a>(map: &'a mut TaskMap, cat: &str, page: i32) -> Option<&'a mut T
 ///
 /// `delay_ms` is re-read before every page; `parse_page(cat, page, ct)` returns whether the
 /// slot counts as a success for the cycle.
-pub async fn flat_parse_all<D, F, Fut>(
+pub async fn flat_parse_all<D, F, Fut, E>(
     tracker: &'static str,
     tasks: &'static Mutex<TaskMap>,
     task_path: &'static str,
@@ -130,7 +191,8 @@ pub async fn flat_parse_all<D, F, Fut>(
 where
     D: Fn() -> i32,
     F: Fn(String, i32, CancellationToken) -> Fut,
-    Fut: Future<Output = Result<bool, Cancelled>>,
+    Fut: Future<Output = Result<bool, E>>,
+    E: Into<anyhow::Error>,
 {
     let cycle_path = cycle::cycle_path_for_tracker(tracker);
     let run = async {
@@ -162,7 +224,9 @@ where
             trackers::check(&ct)?;
             trackers::yield_to_hourly_parse_and_throttle(lock, tracker, delay_ms(), &ct).await?;
 
-            let res = parse_page(cat.clone(), page, ct.clone()).await?;
+            let res = parse_page(cat.clone(), page, ct.clone())
+                .await
+                .map_err(Into::into)?;
             trackers::note_request(tracker);
 
             let mut g = tasks.lock();
@@ -189,7 +253,7 @@ where
 
 /// First `pages` slots (by page) of every category; marks successful pages done in the
 /// active cycle. Returns one `"{cat} - {page}"` line per success.
-pub async fn flat_parse_latest<D, F, Fut>(
+pub async fn flat_parse_latest<D, F, Fut, E>(
     tracker: &'static str,
     tasks: &'static Mutex<TaskMap>,
     task_path: &'static str,
@@ -201,8 +265,50 @@ pub async fn flat_parse_latest<D, F, Fut>(
 where
     D: Fn() -> i32,
     F: Fn(String, i32, CancellationToken) -> Fut,
-    Fut: Future<Output = Result<bool, Cancelled>>,
+    Fut: Future<Output = Result<bool, E>>,
+    E: Into<anyhow::Error>,
 {
+    flat_parse_latest_response(tracker, tasks, task_path, lock, delay_ms, pages, parse_page)
+        .await
+        .1
+}
+
+pub(crate) async fn run_latest_response<F, Fut>(
+    tracker: &str,
+    lock: &LatestLock,
+    check_disabled: bool,
+    action: F,
+) -> (StatusCode, String)
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = (StatusCode, String)>,
+{
+    let mut status = StatusCode::OK;
+    let body = trackers::run_parse_latest(tracker, lock, check_disabled, || async {
+        let (code, body) = action().await;
+        status = code;
+        body
+    })
+    .await;
+    (status, body)
+}
+
+pub(crate) async fn flat_parse_latest_response<D, F, Fut, E>(
+    tracker: &'static str,
+    tasks: &'static Mutex<TaskMap>,
+    task_path: &'static str,
+    lock: &'static ParseLock,
+    delay_ms: D,
+    pages: i32,
+    parse_page: F,
+) -> (StatusCode, String)
+where
+    D: Fn() -> i32,
+    F: Fn(String, i32, CancellationToken) -> Fut,
+    Fut: Future<Output = Result<bool, E>>,
+    E: Into<anyhow::Error>,
+{
+    let mut status = StatusCode::OK;
     let mut log = String::new();
     let ct = CancellationToken::new();
     let run = async {
@@ -224,33 +330,46 @@ where
             (cyc, plan)
         };
 
+        let mut attempted = 0;
+        let mut succeeded = 0;
         for (cat, ps) in plan {
             for page in ps {
                 trackers::yield_to_hourly_parse_and_throttle(lock, tracker, delay_ms(), &ct)
                     .await?;
-                let res = parse_page(cat.clone(), page, ct.clone()).await?;
+                let res = parse_page(cat.clone(), page, ct.clone())
+                    .await
+                    .map_err(Into::into)?;
+                attempted += 1;
                 trackers::note_request(tracker);
                 if res {
+                    succeeded += 1;
                     if let Some(slot) = find_slot(&mut tasks.lock(), &cat, page) {
                         cycle::mark_done_in_cycle(slot, &cyc);
                     }
                     log.push_str(&format!("{cat} - {page}\n"));
+                } else {
+                    status = StatusCode::BAD_GATEWAY;
                 }
             }
         }
 
-        persist(task_path, &*tasks.lock());
         cycle::save_state(&cycle::cycle_path_for_tracker(tracker), &cyc);
         parser_log::write(
             tracker,
-            format!("ParseLatest completed successfully (took {}s)", took(sw)),
+            format!(
+                "ParseLatest finished: {succeeded}/{attempted} pages processed in {}s",
+                took(sw)
+            ),
         );
-        Ok::<(), Cancelled>(())
+        Ok::<(), anyhow::Error>(())
     };
     if let Err(e) = run.await {
+        status = StatusCode::SERVICE_UNAVAILABLE;
         parser_log::write(tracker, format!("ParseLatest Error: {e}"));
+        log.push_str(&format!("error: {e}\n"));
     }
-    log
+    persist(task_path, &*tasks.lock());
+    (status, log)
 }
 
 // ---------------------------------------------------------------------------

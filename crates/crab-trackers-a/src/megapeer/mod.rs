@@ -4,16 +4,18 @@
 //! megapeer: `browse.php?cat=&page=` listings (cp1251), magnets from .torrent downloads.
 
 pub mod parser;
+mod source;
+
+pub use source::last_refusal;
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::routing::any;
 use axum::Router;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
-use tokio_util::sync::CancellationToken;
 
 use crab_core::conf;
 use crab_core::models::{TaskMap, TaskParse};
@@ -40,38 +42,19 @@ fn persist_task_parse() {
 }
 
 pub async fn parse(page: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, true, || async move {
-        let mut log = String::new();
-        let sw = Instant::now();
-        let base_url = format!("{}/browse.php", conf().Megapeer.rq_host());
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Starting parse page={page}, base: {base_url}"),
-        );
-        let ct = CancellationToken::new();
-        for cat in CATEGORIES {
-            parser_log::write(
-                TRACKER_NAME,
-                format!("Category {cat}: {base_url}?cat={cat}&page={page}"),
-            );
-            let res = parser::parse_page(cat.to_string(), page, ct.clone())
-                .await
-                .unwrap_or(false);
-            log.push_str(&format!(
-                "{cat} - {page} / {}\n",
-                if res { "True" } else { "False" }
-            ));
-        }
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Parse completed successfully (took {}s)", common::took(sw)),
-        );
-        if log.trim().is_empty() {
-            "ok".into()
-        } else {
-            log
-        }
-    })
+    parse_response(page).await.1
+}
+
+async fn parse_response(page: i32) -> (StatusCode, String) {
+    common::parse_categories(
+        TRACKER_NAME,
+        &PARSE_LOCK,
+        true,
+        page,
+        CATEGORIES,
+        " / True",
+        parser::parse_page,
+    )
     .await
 }
 
@@ -98,10 +81,17 @@ pub fn update_tasks_parse() -> String {
                 }
                 let pruned = parser::prune_pages_beyond_max(val, maxpages);
                 if pruned > 0 {
-                    parser_log::write(TRACKER_NAME, format!("UpdateTasksParse cat={cat}: maxPage={maxpages}, pruned={pruned}, total={}", val.len()));
+                    parser_log::write(
+                        TRACKER_NAME,
+                        format!(
+                            "UpdateTasksParse cat={cat}: maxPage={maxpages}, pruned={pruned}, total={}",
+                            val.len()
+                        ),
+                    );
                 }
+                drop(g);
+                persist_task_parse();
             }
-            persist_task_parse();
             Ok(())
         },
     )
@@ -128,8 +118,12 @@ pub fn parse_all_task() -> String {
 }
 
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, true, || {
-        common::flat_parse_latest(
+    parse_latest_response(pages).await.1
+}
+
+async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
+    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, true, || {
+        common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,
             TASK_PARSE_PATH,
@@ -159,7 +153,7 @@ pub fn router() -> Router {
         .route(
             "/cron/megapeer/parse",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse(q_i32(&q, "page", 0)).await
+                parse_response(q_i32(&q, "page", 0)).await
             }),
         )
         .route(
@@ -173,7 +167,7 @@ pub fn router() -> Router {
         .route(
             "/cron/megapeer/parselatest",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse_latest(q_i32(&q, "pages", 5)).await
+                parse_latest_response(q_i32(&q, "pages", 5)).await
             }),
         )
 }

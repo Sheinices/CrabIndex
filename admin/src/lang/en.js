@@ -956,6 +956,8 @@ export default {
   issue_login_failed_text: '{error}',
   issue_parser_pages_failed_title: '{tracker}: {failures} consecutive page failures',
   issue_parser_pages_failed_text: 'Check the parser log. One successful page clears the alert.',
+  issue_parser_source_refused_title: '{tracker} returned {reason}',
+  issue_parser_source_refused_text: 'The queue is saved. The next attempt can run after {until}. A successful listing clears the alert.',
   issue_tracker_stale_title: '{tracker}: no new torrents for {days} days',
   issue_tracker_stale_text: 'The tracker is enabled and parsed here, but nothing new arrived for a long time. Check its log and the cron schedule.',
   issue_fs_tab_crashes_title: 'FlareSolverr: tabs crash for {host}',

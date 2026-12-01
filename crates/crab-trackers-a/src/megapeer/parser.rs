@@ -3,29 +3,20 @@
 
 //! Megapeer browse page parsing and the rate-limited browse fetch.
 
-use crab_core::trackers::parse_status::ListingAttempt;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use once_cell::sync::Lazy;
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crab_core::conf;
 use crab_core::models::{TaskParse, TorrentDetails};
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log, tparse};
 use crab_core::rx;
-use crab_core::trackers::{self, Cancelled};
+use crab_core::{conf, fdb};
 
+pub use super::source::get_megapeer_browse_page;
 use crate::common::{self, g, match_row_nbsp as m, name_before_brackets, nb, parse_int, year};
 
 const BROWSE_PAGE_VALID_MARKER: &str = "id=\"logo\"";
 pub const MAX_TASK_PAGES: i32 = 10;
 const TOTAL_COUNT_RE: &str = r">Всего: ([0-9]+)";
-const PARSE_DELAY_CYCLE_MS: [u64; 3] = [30_000, 60_000, 90_000];
-
-static PARSE_DELAY_INDEX: AtomicUsize = AtomicUsize::new(0);
-static BROWSE_LOCK: Lazy<Semaphore> = Lazy::new(|| Semaphore::new(1));
 
 /// Megapeer row: the listing has no magnet, only a download id for the .torrent.
 #[derive(Clone, Debug, Default)]
@@ -79,89 +70,32 @@ pub fn prune_pages_beyond_max(tasks: &mut Vec<TaskParse>, max_page: i32) -> i32 
     common::prune_pages_beyond_max(tasks, max_page)
 }
 
-fn next_parse_delay_ms() -> u64 {
-    let i = PARSE_DELAY_INDEX.fetch_add(1, Ordering::SeqCst);
-    PARSE_DELAY_CYCLE_MS[i % PARSE_DELAY_CYCLE_MS.len()]
-}
-
-/// Fetch a browse page with the 30/60/90s delay cycle and up to 3 attempts.
-/// Only one browse runs at a time; a concurrent call returns `Ok(None)` immediately.
-pub async fn get_megapeer_browse_page(
-    url: &str,
-    cat: &str,
-    ct: &CancellationToken,
-) -> Result<Option<String>, Cancelled> {
-    let Ok(_permit) = BROWSE_LOCK.try_acquire() else {
-        parser_log::write(
-            "megapeer",
-            "GetMegapeerBrowsePage skipped: browse already in progress",
-        );
-        return Ok(None);
-    };
-    let c = conf();
-    let req = Req::new()
-        .cp1251()
-        .useproxy(c.Megapeer.useproxy)
-        .header("dnt", "1")
-        .header("pragma", "no-cache")
-        .referer(format!("{}/cat/{cat}", c.Megapeer.rq_host()))
-        .header("sec-fetch-dest", "document")
-        .header("sec-fetch-mode", "navigate")
-        .header("sec-fetch-site", "same-origin")
-        .header("sec-fetch-user", "?1")
-        .header("upgrade-insecure-requests", "1")
-        .cancel(ct);
-
-    const MAX_RETRIES: i32 = 3;
-    for attempt in 1..=MAX_RETRIES {
-        trackers::check(ct)?;
-        trackers::sleep(next_parse_delay_ms(), ct).await?;
-
-        let (content, response) = net::http::base_get(url, &req).await;
-        trackers::check(ct)?;
-        if let Some(content) = content.filter(|s| s.contains(BROWSE_PAGE_VALID_MARKER)) {
-            return Ok(Some(content));
-        }
-        if attempt < MAX_RETRIES {
-            parser_log::write(
-                "megapeer",
-                format!(
-                    "Rate limit or invalid page (status={}), retry {attempt}/{MAX_RETRIES} after next cycle delay (30/60/90s)",
-                    response.status
-                ),
-            );
-            continue;
-        }
-        return Ok(None);
-    }
-    Ok(None)
-}
-
 /// Fetch + parse one browse page; rows without a cached identical title get a magnet from
 /// their .torrent download. `Ok(false)` when the page could not be fetched.
-pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result<bool, Cancelled> {
-    let attempt = ListingAttempt::new(super::TRACKER_NAME, Some(&ct));
+pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> anyhow::Result<bool> {
     let url = format!(
         "{}/browse.php?cat={cat}&page={page}",
         conf().Megapeer.rq_host()
     );
     let html = get_megapeer_browse_page(&url, &cat, &ct).await?;
-    let Some(html) = html.filter(|h| looks_like_browse_page(h)) else {
+    let Some(html) = html else {
         return Ok(false);
     };
 
-    attempt.finish(true);
     let torrents = parse_torrents_from_page(&html, &cat);
-    common::add_or_update_async(torrents, |mut t, cached| async move {
+    let expected = torrents.len();
+    let ct = &ct;
+    let saved = fdb::upsert_counted(torrents, fdb::by_url, |mut t, cached| async move {
         if let Some(c) = cached {
-            if c.title == t.t.title {
+            if c.title == t.t.title && !c.magnet.is_empty() {
+                t.t.magnet = c.magnet;
                 return Some(t);
             }
         }
         let host = conf().Megapeer.host.clone();
         let data = net::download(
             &format!("{host}/download/{}", t.download_id),
-            &Req::new().referer(host.clone()).timeout(30),
+            &Req::new().referer(host.clone()).timeout(30).cancel(ct),
         )
         .await?;
         let magnet = bencode::magnet(&data)?;
@@ -172,7 +106,14 @@ pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result
         Some(t)
     })
     .await;
-    Ok(true)
+    crab_core::trackers::check(ct)?;
+    if saved != expected {
+        parser_log::write(
+            super::TRACKER_NAME,
+            format!("Category {cat}, page {page}: {saved}/{expected} topics saved"),
+        );
+    }
+    Ok(saved == expected)
 }
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<MegapeerDetails> {

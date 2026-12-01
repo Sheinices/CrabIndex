@@ -8,9 +8,9 @@ pub mod pagination;
 pub mod parser;
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::routing::any;
 use axum::Router;
 use once_cell::sync::Lazy;
@@ -41,33 +41,19 @@ fn persist_task_parse() {
 }
 
 pub async fn parse(page: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
-        let mut log = String::new();
-        let sw = Instant::now();
-        let base_url = conf().TorrentBy.rq_host();
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Starting parse page={page}, base: {base_url}"),
-        );
-        let ct = CancellationToken::new();
-        for cat in categories::ids() {
-            parser_log::write(
-                TRACKER_NAME,
-                format!("Category {cat}: {base_url}/{cat}/?page={page}"),
-            );
-            let _ = parser::parse_page(cat.to_string(), page, ct.clone()).await;
-            log.push_str(&format!("{cat} - {page}\n"));
-        }
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Parse completed successfully (took {}s)", common::took(sw)),
-        );
-        if log.trim().is_empty() {
-            "ok".into()
-        } else {
-            log
-        }
-    })
+    parse_response(page).await.1
+}
+
+async fn parse_response(page: i32) -> (StatusCode, String) {
+    common::parse_categories(
+        TRACKER_NAME,
+        &PARSE_LOCK,
+        false,
+        page,
+        categories::ids(),
+        "",
+        parser::parse_page,
+    )
     .await
 }
 
@@ -101,8 +87,11 @@ async fn discover_last_page(
             .cancel(ct);
         let Some(html) = net::get(&listing_url(host, cat, page), &req).await else {
             trackers::check(ct)?;
-            break;
+            return Ok((last, last, false));
         };
+        if !parser::is_listing_page(&html) {
+            return Ok((last, last, false));
+        }
         ok = true;
         let pager = pagination::parse_pager(&html);
         if pager.max_page_index > last {
@@ -208,8 +197,12 @@ pub fn parse_all_task() -> String {
 }
 
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || {
-        common::flat_parse_latest(
+    parse_latest_response(pages).await.1
+}
+
+async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
+    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || {
+        common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,
             TASK_PARSE_PATH,
@@ -239,7 +232,7 @@ pub fn router() -> Router {
         .route(
             "/cron/torrentby/parse",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse(q_i32(&q, "page", 0)).await
+                parse_response(q_i32(&q, "page", 0)).await
             }),
         )
         .route(
@@ -253,7 +246,7 @@ pub fn router() -> Router {
         .route(
             "/cron/torrentby/parselatest",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse_latest(q_i32(&q, "pages", 5)).await
+                parse_latest_response(q_i32(&q, "pages", 5)).await
             }),
         )
 }

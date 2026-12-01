@@ -218,7 +218,27 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
         }
     }
 
+    let megapeer_refusal = crab_trackers_a::megapeer::last_refusal(&c.Megapeer.rq_host());
+    if let Some(pause) = megapeer_refusal
+        .as_ref()
+        .filter(|_| parsed_here(c, "megapeer"))
+    {
+        out.push(Issue::new(
+            "parser_source_refused",
+            "megapeer",
+            "error",
+            "/trackers",
+            json!({
+                "tracker": "megapeer",
+                "reason": pause.reason(),
+                "until": pause.until.format("%Y-%m-%d %H:%M UTC").to_string(),
+            }),
+        ));
+    }
     for (slug, status) in crab_core::trackers::parse_status::snapshot() {
+        if slug == "megapeer" && megapeer_refusal.is_some() {
+            continue;
+        }
         if parsed_here(c, &slug)
             && status.consecutive_failures
                 >= crab_core::trackers::parse_status::ALERT_AFTER_FAILURES
@@ -662,6 +682,12 @@ pub fn describe(i: &Issue) -> String {
             p["tracker"].as_str().unwrap_or(""),
             p["error"].as_str().unwrap_or("")
         ),
+        "parser_source_refused" => format!(
+            "{} вернул {}. Следующая попытка возможна после {}.",
+            p["tracker"].as_str().unwrap_or(""),
+            p["reason"].as_str().unwrap_or(""),
+            p["until"].as_str().unwrap_or("")
+        ),
         "parser_pages_failed" => format!(
             "{}: ошибок чтения страниц подряд — {}",
             p["tracker"].as_str().unwrap_or(""),
@@ -883,7 +909,7 @@ pub fn counts() -> (usize, usize) {
 }
 
 /// Every signal id the checks can produce; history rows are mapped back to these.
-const ISSUE_IDS: [&str; 15] = [
+const ISSUE_IDS: [&str; 16] = [
     "sync_stale",
     "sync_unreachable",
     "sync_check_failed",
@@ -892,6 +918,7 @@ const ISSUE_IDS: [&str; 15] = [
     "login_failed",
     "tracker_stale",
     "parser_pages_failed",
+    "parser_source_refused",
     "fs_tab_crashes",
     "fs_failing",
     "waf_users_hit",
@@ -1202,6 +1229,7 @@ mod tests {
             "login_failed",
             "tracker_stale",
             "parser_pages_failed",
+            "parser_source_refused",
             "fs_tab_crashes",
             "fs_failing",
             "waf_users_hit",

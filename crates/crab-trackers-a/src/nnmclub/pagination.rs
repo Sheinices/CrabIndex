@@ -32,19 +32,23 @@ pub fn clamp_task_page_count(maxpages_from_pager: i32) -> i32 {
 }
 
 pub fn is_portal_limit_faq(html: &str) -> bool {
-    if html.is_empty() {
+    if html.is_empty() || looks_like_portal_listing(html) {
         return false;
     }
-    if html.contains(&format!("t={PORTAL_LIMIT_FAQ_TOPIC_ID}"))
-        || html.contains(&format!("viewtopic.php?t={PORTAL_LIMIT_FAQ_TOPIC_ID}"))
-    {
-        return true;
-    }
     let lower = html.to_lowercase();
-    if lower.contains("только 500 страниц") {
-        return true;
-    }
-    lower.contains("500 страниц") && lower.contains("<title>")
+    let title = lower
+        .split_once("<title>")
+        .and_then(|(_, tail)| tail.split_once("</title>"));
+    title.is_some_and(|(title, _)| title.contains("500 страниц"))
+}
+
+pub(super) fn is_portal_limit_url(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|url| {
+        url.path().ends_with("/forum/viewtopic.php")
+            && url
+                .query_pairs()
+                .any(|(key, value)| key == "t" && value == PORTAL_LIMIT_FAQ_TOPIC_ID)
+    })
 }
 
 pub fn looks_like_portal_listing(html: &str) -> bool {

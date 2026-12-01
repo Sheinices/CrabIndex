@@ -7,11 +7,10 @@ pub mod categories;
 pub mod pagination;
 pub mod parser;
 
-use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
-use std::time::Instant;
 
 use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::routing::any;
 use axum::Router;
 use once_cell::sync::Lazy;
@@ -22,7 +21,7 @@ use crab_core::models::{TaskMap, TaskParse};
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
 use crab_core::rx;
-use crab_core::trackers::{self, Cancelled, LatestLock, ParseLock, WorkFlag};
+use crab_core::trackers::{self, parse_status, Cancelled, LatestLock, ParseLock, WorkFlag};
 use crab_core::{conf, fdb};
 
 use crate::common::{self, q_i32};
@@ -51,32 +50,43 @@ async fn parse_page(
     page: i32,
     ct: &CancellationToken,
 ) -> Result<PageParseStatus, Cancelled> {
-    let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
     let c = conf();
     let url = format!(
         "{}/forum/portal.php?c={cat}&start={}",
         c.NNMClub.rq_host(),
         page * PAGE_SIZE
     );
-    let html = net::get(
+    let (html, response) = net::http::base_get(
         &url,
         &Req::new().cp1251().useproxy(c.NNMClub.useproxy).cancel(ct),
     )
     .await;
     trackers::check(ct)?;
-    let Some(html) = html.filter(|h| h.contains("NNM-Club</title>")) else {
-        return Ok(PageParseStatus::TransientError);
+    let torrents = html
+        .as_deref()
+        .filter(|html| pagination::looks_like_portal_listing(html))
+        .map(|html| parser::parse_torrents_from_page(html, cat))
+        .unwrap_or_default();
+    let status = if html
+        .as_deref()
+        .is_some_and(|body| body.contains("NNM-Club</title>"))
+        && pagination::is_portal_limit_url(&response.url)
+    {
+        PageParseStatus::PortalLimitFaq
+    } else {
+        pagination::classify_page(html.as_deref(), torrents.len())
     };
-
-    if pagination::is_portal_limit_faq(&html) {
-        parser_log::write(TRACKER_NAME, format!("{cat}/{page} portal limit FAQ"));
-        return Ok(PageParseStatus::PortalLimitFaq);
+    match status {
+        PageParseStatus::PortalLimitFaq => {
+            parser_log::write(TRACKER_NAME, format!("{cat}/{page} portal limit FAQ"));
+        }
+        PageParseStatus::TransientError => parse_status::record(TRACKER_NAME, false),
+        PageParseStatus::EmptyPortal | PageParseStatus::OkWithTorrents => {
+            fdb::add_or_update(&torrents);
+            parse_status::record(TRACKER_NAME, true);
+        }
     }
-
-    attempt.finish(true);
-    let torrents = parser::parse_torrents_from_page(&html, cat);
-    fdb::add_or_update(&torrents);
-    Ok(pagination::classify_page(Some(&html), torrents.len()))
+    Ok(status)
 }
 
 async fn parse_page_settled(
@@ -90,36 +100,19 @@ async fn parse_page_settled(
 }
 
 pub async fn parse(page: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
-        let mut log = String::new();
-        let sw = Instant::now();
-        let base_url = format!("{}/forum/portal.php", conf().NNMClub.rq_host());
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Starting parse page={page}, base: {base_url}"),
-        );
-        let ct = CancellationToken::new();
-        for cat in categories::ids() {
-            parser_log::write(
-                TRACKER_NAME,
-                format!(
-                    "Category {cat}: {base_url}?c={cat}&start={}",
-                    page * PAGE_SIZE
-                ),
-            );
-            let _ = parse_page(cat, page, &ct).await;
-            log.push_str(&format!("{cat} - {page}\n"));
-        }
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Parse completed successfully (took {}s)", common::took(sw)),
-        );
-        if log.trim().is_empty() {
-            "ok".into()
-        } else {
-            log
-        }
-    })
+    parse_response(page).await.1
+}
+
+async fn parse_response(page: i32) -> (StatusCode, String) {
+    common::parse_categories(
+        TRACKER_NAME,
+        &PARSE_LOCK,
+        false,
+        page,
+        categories::ids(),
+        "",
+        parse_page_settled,
+    )
     .await
 }
 
@@ -166,9 +159,13 @@ pub fn update_tasks_parse() -> String {
                 }
                 let pruned = pagination::prune_tasks_beyond_portal_limit(val);
                 parser_log::write(
-                TRACKER_NAME,
-                format!("UpdateTasksParse cat={cat}: pagerMax={maxpages}, taskCount={task_count}, added={added}, pruned={pruned}, total={}", val.len()),
-            );
+                    TRACKER_NAME,
+                    format!(
+                        "UpdateTasksParse cat={cat}: pagerMax={maxpages}, taskCount={task_count}, \
+                         added={added}, pruned={pruned}, total={}",
+                        val.len()
+                    ),
+                );
             }
             persist_task_parse();
             Ok(())
@@ -197,8 +194,12 @@ pub fn parse_all_task() -> String {
 }
 
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || {
-        common::flat_parse_latest(
+    parse_latest_response(pages).await.1
+}
+
+async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
+    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || {
+        common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,
             TASK_PARSE_PATH,
@@ -228,7 +229,7 @@ pub fn router() -> Router {
         .route(
             "/cron/nnmclub/parse",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse(q_i32(&q, "page", 0)).await
+                parse_response(q_i32(&q, "page", 0)).await
             }),
         )
         .route(
@@ -242,7 +243,7 @@ pub fn router() -> Router {
         .route(
             "/cron/nnmclub/parselatest",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse_latest(q_i32(&q, "pages", 5)).await
+                parse_latest_response(q_i32(&q, "pages", 5)).await
             }),
         )
 }

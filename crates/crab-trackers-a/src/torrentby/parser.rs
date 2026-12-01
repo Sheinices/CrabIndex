@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 
 use crab_core::models::TorrentDetails;
 use crab_core::net::{self, Req};
-use crab_core::parsing::{has_season_marker, tparse};
+use crab_core::parsing::{has_season_marker, parser_log, tparse};
 use crab_core::rx;
-use crab_core::trackers::{self, Cancelled};
+use crab_core::trackers;
 use crab_core::{conf, fdb, time};
 
 use super::categories::{TorrentByTitleKind, MAP};
@@ -22,22 +22,50 @@ const SERIAL_TYPES: &[&str] = &["serial"];
 
 /// Fetch + parse + upsert one listing page. An empty listing (pager past the last row)
 /// is still a fetched page (`Ok(true)`).
-pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result<bool, Cancelled> {
+pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> anyhow::Result<bool> {
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(&ct));
     let c = conf();
-    let html = net::get(
+    let (html, response) = net::http::base_get(
         &format!("{}/{cat}/?page={page}", c.TorrentBy.rq_host()),
         &Req::new().useproxy(c.TorrentBy.useproxy).cancel(&ct),
     )
     .await;
     trackers::check(&ct)?;
-    let Some(html) = html.filter(|h| is_listing_page(h)) else {
-        return Ok(false);
+    let Some(html) = html else {
+        if response.headers.is_empty() {
+            anyhow::bail!("no usable response from the source");
+        }
+        anyhow::bail!("source HTTP {}", response.status);
     };
-    attempt.finish(true);
+    if !is_listing_page(&html) {
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Category {cat}, page {page}: unrecognized listing"),
+        );
+        return Ok(false);
+    }
     let torrents = parse_torrents_from_html(&html, &cat);
-    fdb::add_or_update(&torrents);
-    Ok(true)
+    if torrents.is_empty() && has_listing_rows(&html) {
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Category {cat}, page {page}: no readable topics in a nonempty listing"),
+        );
+        return Ok(false);
+    }
+    let expected = torrents.len();
+    let saved = fdb::upsert_counted(torrents, fdb::by_url, |torrent, _| {
+        std::future::ready(Some(torrent))
+    })
+    .await;
+    let ok = saved == expected;
+    if !ok {
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Category {cat}, page {page}: {saved}/{expected} topics saved"),
+        );
+    }
+    attempt.finish(ok);
+    Ok(ok)
 }
 
 /// Real listing chrome. Tiny WAF/error bodies are not listings.
@@ -48,7 +76,7 @@ pub fn is_listing_page(html: &str) -> bool {
 
 /// At least one torrent row. The pager can continue past an empty table.
 pub fn has_listing_rows(html: &str) -> bool {
-    !html.is_empty() && html.to_lowercase().contains("ttable_col")
+    html.to_ascii_lowercase().contains("<tr class=\"ttable_col")
 }
 
 pub fn parse_torrents_from_html(html: &str, cat: &str) -> Vec<TorrentDetails> {
