@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Recent releases from the Atom feed advertised by each RuTracker forum.
+
+use chrono::{DateTime, Duration, Utc};
+use crab_core::config::TrackerSettings;
+use crab_core::models::TorrentDetails;
+use crab_core::parsing::{parser_log, tparse};
+use crab_core::{fdb, net, time, trackers};
+use indexmap::IndexMap;
+use parking_lot::Mutex;
+use reqwest::header::{ACCEPT, RETRY_AFTER};
+use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
+
+use super::{categories, parser, PageOutcome, TRACKER_NAME};
+
+const DEFAULT_FEED: &str = "https://feed.rutracker.cc/atom/f";
+const ATOM_NS: &str = "http://www.w3.org/2005/Atom";
+static RETRY: Mutex<Option<(String, DateTime<Utc>)>> = Mutex::new(None);
+
+pub(super) fn base(settings: &TrackerSettings) -> Option<&str> {
+    if let Some(url) = &settings.feedUrl {
+        let base = url.trim().trim_end_matches('/');
+        return (!base.is_empty()).then_some(base);
+    }
+    let host = url::Url::parse(&settings.host).ok()?;
+    (host.host_str() == Some("rutracker.org")).then_some(DEFAULT_FEED)
+}
+
+#[derive(Deserialize)]
+enum Document {
+    #[serde(rename = "feed")]
+    Feed {
+        #[serde(rename = "@xmlns")]
+        namespace: String,
+        id: String,
+        #[serde(rename = "entry", default)]
+        entries: Vec<Entry>,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Entry {
+    id: String,
+    title: String,
+    updated: String,
+    link: Vec<Link>,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    #[serde(rename = "@rel", default)]
+    rel: String,
+    #[serde(rename = "@href", default)]
+    href: String,
+}
+
+fn parse_entry(
+    entry: Entry,
+    category: &categories::Category,
+    host: &str,
+) -> anyhow::Result<Option<TorrentDetails>> {
+    use anyhow::{ensure, Context};
+
+    let (_, id) = entry.id.rsplit_once(":/t/").context("missing topic ID")?;
+    ensure!(
+        id.parse::<i32>().is_ok_and(|n| n > 0) && id.bytes().all(|c| c.is_ascii_digit()),
+        "invalid topic ID"
+    );
+    let title = entry.title.trim();
+    let title = title.strip_prefix("[Обновлено]").unwrap_or(title).trim();
+    ensure!(!title.is_empty(), "missing title");
+    let updated = DateTime::parse_from_rfc3339(&entry.updated)?.to_utc();
+    let Some(mut row) = parser::torrent_from_title(
+        category,
+        parser::topic_url(host, id),
+        tparse::replace_bad_names(title),
+    ) else {
+        return Ok(None);
+    };
+    let magnet = entry
+        .link
+        .into_iter()
+        .find(|l| l.rel == "enclosure" && parser::infohash(&l.href).is_some())
+        .context("missing magnet enclosure")?;
+    row.magnet = magnet.href;
+    row.createTime = updated;
+    Ok(Some(row))
+}
+
+fn parse(xml: &str, cat: &str, host: &str) -> anyhow::Result<parser::Listing> {
+    use anyhow::{ensure, Context};
+
+    let Document::Feed {
+        namespace,
+        id,
+        entries,
+    } = quick_xml::de::from_str(xml)?;
+    ensure!(
+        namespace == ATOM_NS && id.ends_with(&format!(":/f/{cat}")),
+        "unexpected Atom feed for forum {cat}"
+    );
+    let category = categories::get(cat).context("unknown forum")?;
+    let mut topics: IndexMap<String, TorrentDetails> = IndexMap::new();
+    let mut unreadable = 0;
+    for entry in entries {
+        match parse_entry(entry, category, host) {
+            Ok(Some(row)) => {
+                // The feed can list several revisions of the same topic, newest first.
+                if topics
+                    .get(&row.url)
+                    .is_none_or(|previous| row.createTime > previous.createTime)
+                {
+                    topics.insert(row.url.clone(), row);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => unreadable += 1,
+        }
+    }
+    Ok(parser::Listing {
+        torrents: topics.into_values().collect(),
+        unreadable,
+    })
+}
+
+fn merge(row: &mut TorrentDetails, stored: &TorrentDetails) {
+    row.sid = stored.sid;
+    row.pir = stored.pir;
+    row.sizeName.clone_from(&stored.sizeName);
+    if !time::is_min(&stored.createTime) {
+        row.createTime = stored.createTime;
+    }
+    if parser::infohash(&row.magnet) == parser::infohash(&stored.magnet) {
+        row.magnet.clone_from(&stored.magnet);
+        row.ffprobe.clone_from(&stored.ffprobe);
+    }
+}
+
+fn retry_time(value: Option<&str>, now: DateTime<Utc>) -> DateTime<Utc> {
+    if let Some(value) = value {
+        if let Ok(seconds) = value.trim().parse::<i64>() {
+            if let Some(until) =
+                Duration::try_seconds(seconds).and_then(|d| now.checked_add_signed(d))
+            {
+                return until.max(now);
+            }
+        }
+        if let Ok(date) = DateTime::parse_from_rfc2822(value) {
+            return date.to_utc().max(now);
+        }
+    }
+    now + Duration::minutes(5)
+}
+
+pub(super) async fn read(
+    base: &str,
+    settings: &TrackerSettings,
+    cat: &str,
+    max_topics: i32,
+    ct: &CancellationToken,
+) -> Result<PageOutcome, trackers::Cancelled> {
+    trackers::check(ct)?;
+    if let Some((_, until)) = RETRY
+        .lock()
+        .as_ref()
+        .filter(|(source, until)| source == base && *until > Utc::now())
+    {
+        return Ok(PageOutcome::Deferred(*until));
+    }
+    let url = format!("{base}/{cat}.atom");
+    trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct).await?;
+    trackers::note_request(TRACKER_NAME);
+    let Some(client) = net::raw_client(&url, settings.useproxy, true) else {
+        return Ok(PageOutcome::Unavailable);
+    };
+    let request = client
+        .get(&url)
+        .header(ACCEPT, "application/atom+xml")
+        .timeout(std::time::Duration::from_secs(30));
+    let response = tokio::select! {
+        _ = ct.cancelled() => return Err(trackers::Cancelled),
+        response = request.send() => response,
+    };
+    let Ok(response) = response else {
+        parser_log::write(TRACKER_NAME, format!("Atom forum {cat}: connection failed"));
+        return Ok(PageOutcome::Unavailable);
+    };
+    let status = response.status();
+    if !status.is_success() {
+        parser_log::write(TRACKER_NAME, format!("Atom forum {cat}: HTTP {status}"));
+        if status.as_u16() == 429 || status.as_u16() == 503 {
+            let until = retry_time(
+                response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+                Utc::now(),
+            );
+            *RETRY.lock() = Some((base.to_owned(), until));
+            return Ok(PageOutcome::Deferred(until));
+        }
+        return Ok(if status.is_server_error() || status.as_u16() == 403 {
+            PageOutcome::Unavailable
+        } else {
+            PageOutcome::Incomplete
+        });
+    }
+    let bytes = tokio::select! {
+        _ = ct.cancelled() => return Err(trackers::Cancelled),
+        bytes = net::http::read_body(response, 2_000_000) => bytes,
+    };
+    let Some(xml) = bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok()) else {
+        return Ok(PageOutcome::Incomplete);
+    };
+    let mut list = match parse(xml, cat, &settings.host) {
+        Ok(list) => list,
+        Err(error) => {
+            parser_log::write(TRACKER_NAME, format!("Atom forum {cat}: {error}"));
+            return Ok(PageOutcome::Incomplete);
+        }
+    };
+    if max_topics > 0 {
+        list.torrents.truncate(max_topics as usize);
+    }
+    let mut saved = 0;
+    for row in list.torrents {
+        trackers::check(ct)?;
+        if fdb::upsert_partial(row, merge) {
+            saved += 1;
+        } else {
+            list.unreadable += 1;
+        }
+    }
+    parser_log::write(
+        TRACKER_NAME,
+        format!(
+            "Atom forum {cat}: {saved} topics indexed, {} failed",
+            list.unreadable
+        ),
+    );
+    Ok(if list.unreadable == 0 {
+        PageOutcome::Complete
+    } else {
+        PageOutcome::Incomplete
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "https://rutracker.org";
+    const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn entry(title: &str, day: u8, hash: &str) -> String {
+        format!(
+            r#"<entry><id>tag:rto.feed,2026-11-{day}:/t/42</id>
+            <title>{title}</title><updated>2026-11-{day:02}T12:00:00Z</updated>
+            <link rel="enclosure" href="magnet:?xt=urn:btih:{hash}&amp;dn=Test"/></entry>"#
+        )
+    }
+
+    fn xml(entries: &str) -> String {
+        format!(r#"<feed xmlns="{ATOM_NS}"><id>tag:rto.feed,2000:/f/842</id>{entries}</feed>"#)
+    }
+
+    #[test]
+    fn accepts_an_empty_forum_but_rejects_wrong_or_truncated_documents() {
+        let empty = xml("");
+        assert!(parse(&empty, "842", HOST).unwrap().torrents.is_empty());
+        assert!(parse(&empty, "1950", HOST).is_err());
+        assert!(parse(&empty.replace(ATOM_NS, "urn:other"), "842", HOST).is_err());
+        assert!(parse(&empty.replace("feed>", "html>"), "842", HOST).is_err());
+        assert!(parse(empty.trim_end_matches("</feed>"), "842", HOST).is_err());
+        assert!(parse("<html>unavailable</html>", "842", HOST).is_err());
+    }
+
+    #[test]
+    fn keeps_the_newest_topic_revision_and_reports_missing_magnets() {
+        let newest = entry("[Обновлено] Сериал / Series [2026, WEB-DL]", 18, HASH);
+        let older = entry("Старое / Old [2025, WEB-DL]", 17, &"a".repeat(40));
+        let invalid =
+            entry("Другое / Other [2026, WEB-DL]", 16, "invalid").replace(":/t/42", ":/t/99");
+        let list = parse(&xml(&(newest + &older + &invalid)), "842", HOST).unwrap();
+        assert_eq!(list.unreadable, 1);
+        assert_eq!(list.torrents.len(), 1);
+        let row = &list.torrents[0];
+        assert_eq!(row.url, format!("{HOST}/forum/viewtopic.php?t=42"));
+        assert_eq!(row.title, "Сериал / Series [2026, WEB-DL]");
+        assert_eq!(row.magnet, format!("magnet:?xt=urn:btih:{HASH}&dn=Test"));
+    }
+
+    #[test]
+    fn accepts_delta_and_http_date_retry_after() {
+        let now = DateTime::parse_from_rfc3339("2026-11-18T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let later = now + Duration::minutes(2);
+        assert_eq!(retry_time(Some("120"), now), later);
+        assert_eq!(
+            retry_time(Some("Wed, 18 Nov 2026 12:02:00 GMT"), now),
+            later
+        );
+    }
+}

@@ -248,11 +248,10 @@ cffetch внутри контейнера слушает `127.0.0.1:8192`, по�
 
 ## Прогрев сессии
 
-Решение challenge занимает от десятков секунд до нескольких минут и нагружает процессор. Чтобы ежечасный парсинг Rutracker не ждал браузер, `Data/crontab` прогревает сессию заранее:
+В `Data/crontab` прогрев сессии относится к HTML-архиву. Ежечасный парсинг RuTracker читает Atom-ленты отдельным HTTPS-клиентом.
 
 ```text
 5,25,45 * * * *  /opt/crabindex/Data/run-job.sh cloudflare-keepalive http://127.0.0.1:9117/cron/cloudflare/Warmup 300
-55 * * * *       /opt/crabindex/Data/run-job.sh cloudflare-warmup    http://127.0.0.1:9117/cron/cloudflare/Warmup 300
 0 * * * *        /opt/crabindex/Data/run-job.sh rutracker-parse      http://127.0.0.1:9117/cron/rutracker/parse 3600
 ```
 

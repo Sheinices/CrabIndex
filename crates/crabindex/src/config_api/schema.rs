@@ -141,21 +141,30 @@ fn tracker_groups() -> Value {
     let trackers: Vec<Value> = names
         .into_iter()
         .map(|name| {
+            let mut fields = vec![
+                fd("alias", "string", "Alias URL", Some("Onion/worker URL")),
+                fd("useproxy", "bool", "Use proxy", None),
+                field("reqMinute", "int", "Запросов/мин", Some("-1 - отключить"), min(-1)),
+                field("topicFetchAttempts", "int", "Попыток topic GET", Some("Rutracker: ретраи magnet/details за прогон (дефолт 5)"), min(1)),
+                fd("log", "bool", "Лог парсера", Some("Data/log/{tracker}.log, default: true")),
+                field("cookie", "password", "Cookie", Some("Статический cookie"), secret()),
+                field("login.u", "password", "Login", None, secret()),
+                field("login.p", "password", "Password", None, secret()),
+            ];
+            if name == "Rutracker" {
+                fields.push(fd(
+                    "feedUrl",
+                    "string",
+                    "Адрес Atom-лент",
+                    Some("Каталог лент разделов. По умолчанию для rutracker.org используется https://feed.rutracker.cc/atom/f. Пустая строка включает HTML."),
+                ));
+            }
             json!({
                 "id": name,
                 "title": name,
                 "description": Value::Null,
                 "trackerSlug": name.to_lowercase(),
-                "fields": [
-                    fd("alias", "string", "Alias URL", Some("Onion/worker URL")),
-                    fd("useproxy", "bool", "Use proxy", None),
-                    field("reqMinute", "int", "Запросов/мин", Some("-1 - отключить"), min(-1)),
-                    field("topicFetchAttempts", "int", "Попыток topic GET", Some("Rutracker: ретраи magnet/details за прогон (дефолт 5)"), min(1)),
-                    fd("log", "bool", "Лог парсера", Some("Data/log/{tracker}.log, default: true")),
-                    field("cookie", "password", "Cookie", Some("Статический cookie"), secret()),
-                    field("login.u", "password", "Login", None, secret()),
-                    field("login.p", "password", "Password", None, secret()),
-                ]
+                "fields": fields
             })
         })
         .collect();

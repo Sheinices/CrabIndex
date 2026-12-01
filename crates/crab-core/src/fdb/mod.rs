@@ -190,6 +190,10 @@ impl FileDb {
     }
 
     pub fn save_changes_if_needed(&self) {
+        self.flush_changes();
+    }
+
+    fn flush_changes(&self) -> bool {
         let mut g = self.inner.lock();
         if !g.db.is_empty()
             && g.savechanges
@@ -197,6 +201,7 @@ impl FileDb {
         {
             g.savechanges = false;
         }
+        !g.savechanges
     }
 
     /// Persist even an empty shard. A failed write stays dirty for a retry.
@@ -220,15 +225,19 @@ impl FileDb {
     }
 
     pub fn add_or_update(&self, torrent: &TorrentDetails) {
+        self.upsert(torrent, None);
+    }
+
+    fn upsert(&self, torrent: &TorrentDetails, merge: Option<MergeExisting>) -> bool {
         let mut migrate: Option<(TorrentDetails, String, bool)> = None;
         {
             let mut g = self.inner.lock();
-            add_or_update_core(&self.key, &mut g, torrent, &mut migrate);
+            add_or_update_core(&self.key, &mut g, torrent, &mut migrate, merge);
         }
         let mut final_key = self.key.clone();
         if let Some((t, new_key, now_empty)) = migrate {
             if !self.migrate_or_restore(t, &new_key) {
-                return;
+                return false;
             }
             if now_empty {
                 remove_key_from_master_db(&self.key);
@@ -238,14 +247,18 @@ impl FileDb {
         // The same torrent (tracker + numeric id) may already sit in another bucket under an
         // older name: the newest row wins, the old copy goes (outside this shard's lock).
         let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
-        if id > 0 {
-            if let Some(other) = id_index::lookup(&torrent.trackerName, id) {
-                if other.as_ref() != final_key.as_str() {
-                    remove_by_id(&other, &torrent.trackerName, id);
-                }
-            }
-            id_index::record(&torrent.trackerName, id, &final_key);
+        let previous =
+            id_index::lookup(&torrent.trackerName, id).filter(|k| k.as_ref() != final_key);
+        // Commit before deleting the old copy or acknowledging a partial feed row.
+        if final_key == self.key && (previous.is_some() || merge.is_some()) && !self.flush_changes()
+        {
+            return false;
         }
+        if let Some(previous) = previous {
+            remove_by_id(&previous, &torrent.trackerName, id);
+        }
+        id_index::record(&torrent.trackerName, id, &final_key);
+        true
     }
 }
 
@@ -394,6 +407,7 @@ fn add_or_update_core(
     st: &mut ShardState,
     torrent: &TorrentDetails,
     migrate: &mut Option<(TorrentDetails, String, bool)>,
+    merge: Option<MergeExisting>,
 ) {
     let mut found_by_id = false;
     let mut existing: Option<TorrentDetails> = st.db.get(&torrent.url).cloned();
@@ -420,6 +434,14 @@ fn add_or_update_core(
     let c = conf();
 
     if let Some(mut t) = existing {
+        let mut merged;
+        let torrent = if let Some(merge) = merge {
+            merged = torrent.clone();
+            merge(&mut merged, &t);
+            &merged
+        } else {
+            torrent
+        };
         let mut update_full = false;
         if found_by_id {
             // The url changed (new slug or domain). Sync clients only get a full row when
@@ -784,8 +806,7 @@ pub fn migrate_torrent_to_new_key(t: &TorrentDetails, new_key: &str) -> bool {
     let Some(w) = open_write(new_key) else {
         return false;
     };
-    w.add_or_update(t);
-    true
+    w.upsert(t, None) && w.flush_changes()
 }
 
 /// Group by bucket key and upsert.
@@ -808,10 +829,46 @@ pub fn add_or_update<T: AsRef<TorrentDetails>>(torrents: &[T]) {
     }
 }
 
+type MergeExisting = fn(&mut TorrentDetails, &TorrentDetails);
+
+/// Upsert a partial listing. Preserve fields the source omits, including when a
+/// changed title moves a known topic to another bucket.
+pub fn upsert_partial(mut torrent: TorrentDetails, merge: MergeExisting) -> bool {
+    let key = key_db(&torrent.name, &torrent.originalname);
+    let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
+    if let Some(previous) = id_index::lookup(&torrent.trackerName, id).filter(|k| **k != key) {
+        let Some(shard) = open_write(&previous) else {
+            return false;
+        };
+        shard.with_db(|rows| {
+            if let Some(stored) = rows.get(&torrent.url).or_else(|| {
+                rows.values().find(|r| {
+                    r.trackerName == torrent.trackerName
+                        && torrent_id_from_url(&r.trackerName, &r.url) == id
+                })
+            }) {
+                merge(&mut torrent, stored);
+            }
+        });
+    }
+    open_write(&key).is_some_and(|shard| shard.upsert(&torrent, Some(merge)))
+}
+
 /// Upsert where each row goes through an async step that owns it: the step sees the
 /// stored row (found by `lookup`, usually [`by_url`]), may download a .torrent / fill
 /// the magnet across `.await`s, and returns `Some(row)` to save or `None` to skip.
-pub async fn add_or_update_async<T, L, F, Fut>(torrents: Vec<T>, lookup: L, mut step: F)
+pub async fn add_or_update_async<T, L, F, Fut>(torrents: Vec<T>, lookup: L, step: F)
+where
+    T: AsRef<TorrentDetails>,
+    L: Fn(&ShardMap, &T) -> Option<TorrentDetails>,
+    F: FnMut(T, Option<TorrentDetails>) -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    upsert_counted(torrents, lookup, step).await;
+}
+
+/// Return the number of accepted rows whose shard was successfully persisted.
+pub async fn upsert_counted<T, L, F, Fut>(torrents: Vec<T>, lookup: L, mut step: F) -> usize
 where
     T: AsRef<TorrentDetails>,
     L: Fn(&ShardMap, &T) -> Option<TorrentDetails>,
@@ -826,17 +883,25 @@ where
         };
         groups.entry(key).or_default().push(t);
     }
+    let mut saved = 0;
     for (key, list) in groups {
         let Some(w) = open_write(&key) else {
             continue;
         };
+        let mut accepted = 0;
         for t in list {
             let cached = w.with_db(|db| lookup(db, &t));
             if let Some(t) = step(t, cached).await {
-                w.add_or_update(t.as_ref());
+                if w.upsert(t.as_ref(), None) {
+                    accepted += 1;
+                }
             }
         }
+        if w.flush_changes() {
+            saved += accepted;
+        }
     }
+    saved
 }
 
 /// Default lookup for [`add_or_update_async`]: stored row with the same url.

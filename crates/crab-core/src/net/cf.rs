@@ -28,6 +28,11 @@ pub struct BrowserPost {
 
 #[async_trait]
 pub trait ChallengeSolver: Send + Sync {
+    /// Earliest retry during an existing host pause. Reading it never starts a probe.
+    fn retry_at(&self, _host: &str) -> Option<DateTime<Utc>> {
+        None
+    }
+
     /// Fetch a page through the browser / cffetch fast path. `None` when it failed.
     async fn fetch(
         &self,
@@ -77,6 +82,14 @@ pub fn is_paused() -> bool {
 fn solver_enabled() -> bool {
     let c = conf();
     c.flaresolverr.enable && !c.flaresolverr.url.trim().is_empty() && !is_paused()
+}
+
+pub fn retry_at(url: &str) -> Option<DateTime<Utc>> {
+    if !solver_enabled() {
+        return None;
+    }
+    let url = url::Url::parse(url).ok()?;
+    SOLVER.get()?.retry_at(url.host_str()?)
 }
 
 /// 403/503 with `cf-mitigated` header.

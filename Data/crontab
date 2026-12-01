@@ -16,10 +16,6 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # every 20 min - keeps FlareSolverr session `crabindex-rutracker_org` warm (cf_clearance in browser)
 5,25,45 * * * *  /opt/crabindex/Data/run-job.sh cloudflare-keepalive http://127.0.0.1:9117/cron/cloudflare/Warmup 300
 
-# cloudflare-warmup -> /cron/cloudflare/Warmup (max_time=300s)
-# every hour at :55 - warm FlareSolverr session before rutracker-parse at :00
-55 * * * *  /opt/crabindex/Data/run-job.sh cloudflare-warmup http://127.0.0.1:9117/cron/cloudflare/Warmup 300
-
 # maintenance-check -> /cron/maintenance/Check?mode=report (max_time=60s)
 # Sunday 05:00
 0 5 * * 0  /opt/crabindex/Data/run-job.sh maintenance-check http://127.0.0.1:9117/cron/maintenance/Check?mode=report 60
@@ -36,7 +32,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # --- rutracker (~1.5M) ---
 # rutracker-parse -> /cron/rutracker/parse (max_time=3600s)
-# every hour at :00 (after cloudflare-warmup :55)
+# every hour at :00 using the forum Atom feeds
 0 * * * *  /opt/crabindex/Data/run-job.sh rutracker-parse http://127.0.0.1:9117/cron/rutracker/parse 3600
 
 # rutracker-UpdateTasksParse -> /cron/rutracker/UpdateTasksParse (max_time=60s)

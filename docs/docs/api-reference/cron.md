@@ -33,7 +33,7 @@ curl -H "X-Dev-Key: YOUR_DEV_KEY" "https://crabindex.example.com/cron/rutor/pars
 | `/cron/{tracker}/ParseAllTask` | В фоне. Обходит все страницы карты, которые ещё не пройдены в текущем цикле. Новый цикл начинается, только когда в старом не осталось страниц (pending = 0). Если прогресса нет 45 минут, задача прерывается | Сразу `ok`, `work` или `disabled` |
 | `/cron/{tracker}/ParseLatest?pages=5` | Синхронно. Первые `pages` страниц каждого раздела карты. Не запускается одновременно с `ParseAllTask` и `UpdateTasksParse` | Список `{cat} - {page}`, `ok` или `work` |
 
-Страница, которая не загрузилась 3 раза подряд, в текущем цикле `ParseAllTask` пропускается (в логе трекера: `ParseAll skip slot page=… after 3 failures`). В следующем цикле её пробуют снова. `ParseAllTask` и `ParseLatest` уступают часовому `parse`: между страницами они ждут, пока закончится `parse` того же трекера.
+RuTracker сохраняет страницу в очереди до успешной обработки всех подходящих тем. Во время паузы хоста архив ждёт на текущей странице. Трекеры с лимитом в три ошибки пропускают страницу до следующего цикла. Между страницами `ParseAllTask` и `ParseLatest` уступают часовому `parse` того же трекера.
 
 Задачи `UpdateTasksParse`, `ParseAllTask` и `ParseLatest` есть у rutracker, kinozal, rutor, nnmclub, megapeer, torrentby, toloka, anibelka, korsars и ultradox. У остальных трекеров только `parse` и свои маршруты.
 
@@ -60,7 +60,7 @@ curl -H "X-Dev-Key: YOUR_DEV_KEY" "https://crabindex.example.com/cron/rutor/pars
 
 ## GET /cron/cloudflare/Warmup
 
-Прогревает сессию FlareSolverr: открывает URL в браузере, чтобы пройти проверку Cloudflare заранее, до обхода трекера. Решение проверки занимает до нескольких минут и нагружает CPU, поэтому в crontab прогрев стоит за 5 минут до часового `rutracker/parse` и повторяется каждые 20 минут, чтобы поддерживать сессию.
+Открывает URL в браузере для последующих HTML-запросов к архиву. В стандартном расписании задача выполняется каждые 20 минут. Часовой парсер RuTracker получает данные по Atom независимо от этой сессии.
 
 | Параметр | Тип | По умолчанию | Описание |
 | --- | --- | --- | --- |

@@ -87,6 +87,21 @@ impl Drop for Probe {
     }
 }
 
+/// Inspect an existing pause without claiming its first retry.
+pub(crate) fn retry_at(host: &str) -> Option<DateTime<Utc>> {
+    if !settings().0 {
+        return None;
+    }
+    let st = HOSTS.get(&host.trim().to_ascii_lowercase())?;
+    let until = st.until?;
+    let now = Utc::now();
+    if until > now {
+        Some(until)
+    } else {
+        st.probing.then(|| now + Duration::seconds(5))
+    }
+}
+
 /// An active pause rejects the request. After expiry, exactly one caller owns the probe.
 pub(crate) fn admit(host: &str) -> Result<Option<Probe>, DateTime<Utc>> {
     let (enabled, _, _) = settings();
@@ -242,13 +257,19 @@ mod tests {
         );
         assert!(note(h, false), "8th failure with 0% ok enters backoff");
         let until = admit(h).unwrap_err();
+        assert_eq!(retry_at(h), Some(until));
         assert!(until > Utc::now() + Duration::minutes(14));
         let a = active();
         assert_eq!((a.len(), a[0].level, a[0].window_requests), (1, 0, 8));
 
         // time passes: emulate by moving `until` into the past
         HOSTS.get_mut(h).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        assert!(
+            retry_at(h).is_none(),
+            "reading the deadline leaves the retry available"
+        );
         let probe = admit(h).unwrap().unwrap();
+        assert!(retry_at(h).is_some_and(|t| t > Utc::now()));
         assert!(
             admit(h).is_err(),
             "second caller still waits while the probe is out"
@@ -263,6 +284,7 @@ mod tests {
         assert!(!note(h, true), "a good probe ends the pause");
         drop(probe);
         assert!(admit(h).unwrap().is_none());
+        assert!(retry_at(h).is_none());
         assert!(active().is_empty());
     }
 

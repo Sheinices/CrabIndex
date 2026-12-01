@@ -24,7 +24,7 @@
 
 | Трекер | Slug | Хост по умолчанию | Авторизация | Задачи | Объём |
 | --- | --- | --- | --- | --- | --- |
-| [Rutracker](rutracker.md) | `rutracker` | `https://rutracker.org` | нет, но нужен FlareSolverr (Cloudflare) | trio + ParseLatest | ~1,5 млн |
+| [Rutracker](rutracker.md) | `rutracker` | `https://rutracker.org` | публичный Atom, HTML для архива | trio + ParseLatest | ~1,5 млн |
 | [Kinozal](kinozal.md) | `kinozal` | `https://kinozal.guru` | cookie или логин + FlareSolverr | trio + ParseLatest | ~550 тыс. |
 | [Rutor](rutor.md) | `rutor` | `http://rutor.info` | нет | trio + ParseLatest | ~550 тыс. |
 | [NNM-Club](nnmclub.md) | `nnmclub` | `https://nnmclub.to` | нет | trio + ParseLatest | ~145 тыс. |
@@ -80,8 +80,8 @@ BitRu, Knaben, SubsPlease и AniLiberty получают данные через
 
 | Откуда берётся магнет | Трекеры |
 | --- | --- |
-| Прямо из листинга или API (быстро) | rutor, torrentby, nnmclub, korsars, aniliberty, subsplease, knaben |
-| Со страницы раздачи (отдельный запрос) | rutracker, kinozal, ultradox, selezen, leproduction |
+| Прямо из листинга или API (быстро) | rutracker (Atom), rutor, torrentby, nnmclub, korsars, aniliberty, subsplease, knaben |
+| Со страницы раздачи (отдельный запрос) | rutracker (архив), kinozal, ultradox, selezen, leproduction |
 | Из скачанного `.torrent` | megapeer, toloka, bitru, mazepa, rudub, baibako, lostfilm, animelayer, anibelka, anifilm, anidub, anistar, viruseproject |
 
 Mazepa и RuDub сохраняют магниты без адресов трекеров, только для DHT.

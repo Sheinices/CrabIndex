@@ -1355,6 +1355,10 @@ pub struct FlareSolverrSolver;
 
 #[async_trait::async_trait]
 impl cf::ChallengeSolver for FlareSolverrSolver {
+    fn retry_at(&self, host: &str) -> Option<DateTime<Utc>> {
+        crate::backoff::retry_at(host)
+    }
+
     async fn fetch(
         &self,
         url: &str,

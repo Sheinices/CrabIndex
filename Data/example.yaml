@@ -43,7 +43,7 @@ waf:
   whitelistLan: true # LAN/loopback никогда не ограничиваются и не банятся
   domainAllowlistOnly: false # true - запросы с Origin/Referer не из белого списка доменов и не с этого сервера → 403
 
-# Cloudflare bypass via FlareSolverr (required for Rutracker when no Worker alias).
+# Browser service for HTML archive pages. RuTracker's hourly Atom feed uses plain HTTP.
 # Host-run / host-network FS: 127.0.0.1. CrabIndex on compose bridge + FS host network:
 # http://host.docker.internal:8191/v1 (extra_hosts host.docker.internal:host-gateway).
 # crawlUrl: second FlareSolverr (PORT=8193) for ParseAll/UpdateTasks. Empty = same as url.
@@ -267,6 +267,7 @@ Mazepa:
 
 Rutracker:
   host: https://rutracker.org
+  # feedUrl: https://feed.rutracker.cc/atom/f  # automatic for rutracker.org; "" selects HTML
   alias: "" # optional Worker/onion when flaresolverr.enable=false; FDB urls stay on host
   useproxy: false
   reqMinute: 30

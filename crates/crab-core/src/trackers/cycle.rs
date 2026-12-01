@@ -19,6 +19,9 @@ pub struct ParseAllCycleState {
     pub StartedAtUtc: DateTime<Utc>,
     pub MapFingerprint: Option<String>,
     pub MapCount: i64,
+    /// Older checkpoints also counted repeated failures as completed pages.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ConfirmedPagesOnly: bool,
 }
 
 impl Default for ParseAllCycleState {
@@ -28,6 +31,7 @@ impl Default for ParseAllCycleState {
             StartedAtUtc: time::min(),
             MapFingerprint: None,
             MapCount: 0,
+            ConfirmedPagesOnly: false,
         }
     }
 }
@@ -109,11 +113,12 @@ pub fn count_pending_in_cycle<'a>(
 }
 
 pub fn mark_done_in_cycle(page: &mut TaskParse, cycle: &ParseAllCycleState) {
+    page.parseAllFailCount = 0;
     page.parseAllCycleId = Some(cycle.CycleId.clone());
     page.updateTime = time::today_local();
 }
 
-/// Settle a slot on success, or skip after [`DEFAULT_FAIL_BUDGET`] consecutive failures.
+/// A confirmed-only cycle keeps a failed slot pending until it succeeds.
 pub fn note_attempt(
     tracker: &str,
     page: &mut TaskParse,
@@ -121,15 +126,13 @@ pub fn note_attempt(
     ok: bool,
 ) -> bool {
     if ok {
-        page.parseAllFailCount = 0;
         mark_done_in_cycle(page, cycle);
         return true;
     }
-    page.parseAllFailCount += 1;
-    if page.parseAllFailCount < DEFAULT_FAIL_BUDGET {
+    page.parseAllFailCount = page.parseAllFailCount.saturating_add(1);
+    if cycle.ConfirmedPagesOnly || page.parseAllFailCount < DEFAULT_FAIL_BUDGET {
         return false;
     }
-    page.parseAllFailCount = 0;
     mark_done_in_cycle(page, cycle);
     parser_log::write(
         tracker,
@@ -147,6 +150,7 @@ pub fn create_cycle(fingerprint: &str, map_count: i64) -> ParseAllCycleState {
         StartedAtUtc: Utc::now(),
         MapFingerprint: Some(fingerprint.to_string()),
         MapCount: map_count,
+        ConfirmedPagesOnly: false,
     }
 }
 
@@ -173,25 +177,44 @@ pub fn begin_full_cycle<'a, I>(
 where
     I: Iterator<Item = &'a mut TaskParse>,
 {
-    let mut pages: Vec<&mut TaskParse> = pages.collect();
-    let Some(mut state) = load_state(cycle_path) else {
-        let state = create_cycle(fingerprint, map_count);
-        migrate_today_stamps(pages.iter_mut().map(|p| &mut **p), &state);
-        save_state(cycle_path, &state);
-        return state;
+    begin_cycle(
+        cycle_path,
+        fingerprint,
+        map_count,
+        pages,
+        rotate_if_complete,
+        false,
+    )
+}
+
+fn begin_cycle<'a>(
+    path: &str,
+    fingerprint: &str,
+    count: i64,
+    mut pages: impl Iterator<Item = &'a mut TaskParse>,
+    rotate: bool,
+    confirmed_only: bool,
+) -> ParseAllCycleState {
+    let previous = load_state(path).filter(|s| s.ConfirmedPagesOnly == confirmed_only);
+    let mut state = match previous {
+        Some(state) if !rotate || pages.any(|p| is_pending_in_cycle(p, &state)) => state,
+        Some(_) => create_cycle(fingerprint, count),
+        None => {
+            let state = create_cycle(fingerprint, count);
+            if confirmed_only {
+                for page in pages {
+                    page.parseAllFailCount = 0;
+                }
+            } else {
+                migrate_today_stamps(pages, &state);
+            }
+            state
+        }
     };
-    state.MapFingerprint = Some(fingerprint.to_string());
-    state.MapCount = map_count;
-    let pending = pages
-        .iter()
-        .filter(|p| is_pending_in_cycle(p, &state))
-        .count();
-    if rotate_if_complete && pending == 0 {
-        let state = create_cycle(fingerprint, map_count);
-        save_state(cycle_path, &state);
-        return state;
-    }
-    save_state(cycle_path, &state);
+    state.ConfirmedPagesOnly = confirmed_only;
+    state.MapFingerprint = Some(fingerprint.to_owned());
+    state.MapCount = count;
+    save_state(path, &state);
     state
 }
 
@@ -205,16 +228,7 @@ pub fn load_active_cycle<'a, I>(
 where
     I: Iterator<Item = &'a mut TaskParse>,
 {
-    let Some(mut state) = load_state(cycle_path) else {
-        let state = create_cycle(fingerprint, map_count);
-        migrate_today_stamps(pages, &state);
-        save_state(cycle_path, &state);
-        return state;
-    };
-    state.MapFingerprint = Some(fingerprint.to_string());
-    state.MapCount = map_count;
-    save_state(cycle_path, &state);
-    state
+    begin_full_cycle(cycle_path, fingerprint, map_count, pages, false)
 }
 
 pub fn persist_after_page<T: Serialize + ?Sized>(
@@ -314,6 +328,7 @@ pub fn read_cycle_progress(slug: &str) -> (Option<ParseAllCycleState>, i64, i64)
         .unwrap_or(pages.len() as i64);
     let pending = match &cycle {
         None => pages.len() as i64,
+        Some(c) if slug == "rutracker" && !c.ConfirmedPagesOnly => pages.len() as i64,
         Some(c) => count_pending_in_cycle(pages.iter(), c),
     };
     (cycle, pending, map_count)
@@ -321,32 +336,31 @@ pub fn read_cycle_progress(slug: &str) -> (Option<ParseAllCycleState>, i64, i64)
 
 pub fn has_pending_work(slug: &str) -> bool {
     let (c, pending, _) = read_cycle_progress(slug);
-    c.is_some() && pending > 0
+    (c.is_some() || slug == "rutracker") && pending > 0
 }
 
 /// Flat map: begin full run → (cycle, mapCount, pendingCount).
 pub fn begin_flat_full_run(slug: &str, task_parse: &mut TaskMap) -> (ParseAllCycleState, i64, i64) {
-    let fp = compute_fingerprint(&flat_map_keys(task_parse));
-    let count = task_parse.values().map(|v| v.len()).sum::<usize>() as i64;
-    let cycle = begin_full_cycle(
-        &cycle_path_for_tracker(slug),
-        &fp,
-        count,
-        task_parse.values_mut().flat_map(|v| v.iter_mut()),
-        true,
-    );
+    let cycle = flat_cycle(slug, task_parse, true);
+    let count = cycle.MapCount;
     let pending = count_pending_in_cycle(task_parse.values().flat_map(|v| v.iter()), &cycle);
     (cycle, count, pending)
 }
 
 pub fn load_flat_active_cycle(slug: &str, task_parse: &mut TaskMap) -> ParseAllCycleState {
+    flat_cycle(slug, task_parse, false)
+}
+
+fn flat_cycle(slug: &str, task_parse: &mut TaskMap, rotate: bool) -> ParseAllCycleState {
     let fp = compute_fingerprint(&flat_map_keys(task_parse));
     let count = task_parse.values().map(|v| v.len()).sum::<usize>() as i64;
-    load_active_cycle(
+    begin_cycle(
         &cycle_path_for_tracker(slug),
         &fp,
         count,
         task_parse.values_mut().flat_map(|v| v.iter_mut()),
+        rotate,
+        slug == "rutracker",
     )
 }
 

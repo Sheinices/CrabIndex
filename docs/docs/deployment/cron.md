@@ -61,7 +61,7 @@ http://127.0.0.1:9117/cron/kinozal/parse?devkey=DEVKEY
 | `ParseShows` | `/cron/subsplease/ParseShows` | Сезонные паки SubsPlease | Журнал работы |
 | `ResumeParseAll` | `/cron/maintenance/ResumeParseAll` | Продолжить незавершённые циклы после рестарта | JSON: какие трекеры запущены |
 | `jsondb-save` | `/jsondb/save` | Немедленно сохранить `masterDb` | `ok` / `work` / `syncapi` |
-| `cloudflare-warmup` | `/cron/cloudflare/Warmup` | Прогреть сессию FlareSolverr | JSON с `ok`, `host`, `tookSeconds` |
+| `cloudflare-keepalive` | `/cron/cloudflare/Warmup` | Прогреть сессию для HTML-архива | JSON с `ok`, `host`, `tookSeconds` |
 | `maintenance-check` | `/cron/maintenance/Check?mode=report` | Отчёт о целостности FileDB | `ok` / `work`, работа в фоне |
 
 Для фоновых задач `max_time=60` у `run-job.sh` - это только ожидание ответа `ok`/`work`, а не длительность обхода.
@@ -88,7 +88,6 @@ http://127.0.0.1:9117/cron/kinozal/parse?devkey=DEVKEY
 | --- | --- | --- | --- |
 | `jsondb-save` | `*/5 * * * *` | 60 | `/jsondb/save` |
 | `cloudflare-keepalive` | `5,25,45 * * * *` | 300 | `/cron/cloudflare/Warmup` |
-| `cloudflare-warmup` | `55 * * * *` | 300 | `/cron/cloudflare/Warmup` |
 | `parseall-resume` | `*/15 * * * *` | 60 | `/cron/maintenance/ResumeParseAll` |
 | `maintenance-check` | `0 5 * * 0` | 60 | `/cron/maintenance/Check?mode=report` |
 
@@ -113,7 +112,7 @@ http://127.0.0.1:9117/cron/kinozal/parse?devkey=DEVKEY
 | korsars | `15,27,45,57 * * * *` | `45 2 * * *` | `53 5,17 * * *` | `15 7 * * *` |
 | ultradox | `13,43 * * * *` | `50 2 * * *` | `58 12 * * *` | `20 7 * * *` |
 
-Rutracker - самый большой трекер: его круг ParseAll занимает больше суток, поэтому он запускается раз в день, а ежечасный `parse` идёт сразу после прогрева Cloudflare в `:55`.
+Полный обход RuTracker занимает больше суток. `ParseAll` продолжает архивный цикл, а ежечасный `parse` получает последние раздачи из официальных Atom-лент.
 
 ### API-трекеры
 

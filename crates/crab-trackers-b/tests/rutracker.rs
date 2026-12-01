@@ -372,9 +372,21 @@ fn apply_topic_page_details_med_magnet_link_class_matches() {
     let mut t = TorrentDetails::default();
     assert!(parser::apply_topic_page_details(
         &mut t,
-        Some("<a href=\"magnet:?xt=urn:btih:AABB\" class=\"med magnet-link\">")
+        Some(&format!(r#"<a href="{MAGNET}" class="med magnet-link">"#))
     ));
-    assert_eq!(t.magnet, "magnet:?xt=urn:btih:AABB");
+    assert_eq!(t.magnet, MAGNET);
+}
+
+#[test]
+fn invalid_topic_magnet_leaves_the_page_pending() {
+    let mut t = TorrentDetails::default();
+    for magnet in [
+        "magnet:?xt=urn:btih:AABB",
+        "magnet:?dn=urn:btih:EE33E008E78DDE68559CDA46AA36C0A6B301DB58",
+    ] {
+        let html = format!(r#"<a href="{magnet}" class="magnet-link">"#);
+        assert!(!parser::apply_topic_page_details(&mut t, Some(&html)));
+    }
 }
 
 // ---------------------------------------------------------------------------

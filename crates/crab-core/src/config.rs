@@ -64,6 +64,9 @@ impl Default for NotifyOptions {
 pub struct TrackerSettings {
     pub host: String,
     pub alias: Option<String>,
+    /// RuTracker Atom directory. An empty override selects HTML for hourly parsing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feedUrl: Option<String>,
     pub cookie: Option<String>,
     /// When true and logParsers is enabled, parser writes to Data/log/{tracker}.log
     pub log: bool,
@@ -88,6 +91,7 @@ impl TrackerSettings {
         let mut t = TrackerSettings {
             host: host.to_string(),
             alias: None,
+            feedUrl: None,
             cookie: None,
             log: true,
             useproxy: false,

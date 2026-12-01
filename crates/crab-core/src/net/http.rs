@@ -350,7 +350,8 @@ fn build_headers(o: &Req) -> HeaderMap {
     h
 }
 
-async fn read_body(resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+/// Read a complete response up to the configured byte limit.
+pub async fn read_body(resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
     let max = if max == 0 { 10_000_000 } else { max };
     if let Some(len) = resp.content_length() {
         if len as usize > max {
@@ -359,7 +360,7 @@ async fn read_body(resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
     }
     let mut resp = resp;
     let mut buf = Vec::new();
-    while let Ok(Some(chunk)) = resp.chunk().await {
+    while let Some(chunk) = resp.chunk().await.ok()? {
         buf.extend_from_slice(&chunk);
         if buf.len() > max {
             return None;

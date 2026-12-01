@@ -60,56 +60,72 @@ pub fn prune_pages_beyond_page_count(tasks: Option<&mut Vec<TaskParse>>, page_co
 }
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
-    parse_listing(html, cat).unwrap_or_default()
+    parse_listing(html, cat)
+        .map(|l| l.torrents)
+        .unwrap_or_default()
 }
 
-/// A forum may be empty or contain only deliberately filtered titles. Reject
-/// changed markup when there are torrent rows but none of them can be read.
-pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Vec<TorrentDetails>> {
+#[derive(Default)]
+pub(super) struct Listing {
+    pub torrents: Vec<TorrentDetails>,
+    pub unreadable: usize,
+}
+
+/// An empty forum or intentionally filtered title is valid. Unreadable rows
+/// keep the archive page pending while its readable topics can still be saved.
+pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing> {
     let meta = categories::get(cat)?;
     if !looks_like_forum_listing(html) {
         return None;
     }
-    let mut torrents = Vec::new();
-    let mut has_rows = false;
-    let mut recognized = false;
+    let mut listing = Listing::default();
     let html = tparse::replace_bad_names(html);
     for row in html.split(TOR_TOPIC_CLASS).skip(1) {
-        has_rows = true;
-        if util::is_blank(row) {
-            continue;
-        }
         let Some(create_time) = try_parse_create_time(row) else {
+            listing.unreadable += 1;
             continue;
         };
         let Some((url, title, sid, pir, size_name)) = try_parse_row_fields(row) else {
+            listing.unreadable += 1;
             continue;
         };
-        recognized = true;
-
-        let (name, originalname, relased, skip_row) = parse_title_names(meta.title_kind, &title);
-        if skip_row {
+        let Some(mut t) = torrent_from_title(meta, url, title) else {
             continue;
-        }
-        let mut name = name.unwrap_or_default();
-        if util::is_blank(&name) {
-            name = common::first_title_segment(&title);
-        }
-        if util::is_blank(&name) {
-            continue;
-        }
-
-        let mut t = TorrentDetails::new(TRACKER_NAME, meta.types, url, title);
+        };
         t.sid = common::parse_int(&sid);
         t.pir = common::parse_int(&pir);
         t.sizeName = size_name;
         t.createTime = create_time;
-        t.name = name;
-        t.originalname = originalname.unwrap_or_default();
-        t.relased = relased;
-        torrents.push(t);
+        listing.torrents.push(t);
     }
-    (!has_rows || recognized).then_some(torrents)
+    Some(listing)
+}
+
+pub(super) fn torrent_from_title(
+    meta: &categories::Category,
+    url: String,
+    title: String,
+) -> Option<TorrentDetails> {
+    let (name, originalname, relased, skip_row) = parse_title_names(meta.title_kind, &title);
+    if skip_row {
+        return None;
+    }
+    let mut name = name.unwrap_or_default();
+    if util::is_blank(&name) {
+        name = common::first_title_segment(&title);
+    }
+    if util::is_blank(&name) {
+        return None;
+    }
+    let mut t = TorrentDetails::new(TRACKER_NAME, meta.types, url, title);
+    t.name = name;
+    t.originalname = originalname.unwrap_or_default();
+    t.relased = relased;
+    Some(t)
+}
+
+pub(super) fn topic_url(host: &str, id: &str) -> String {
+    format!("{}/forum/viewtopic.php?t={id}", host.trim_end_matches('/'))
 }
 
 /// Fill createTime/magnet from the topic page. True when a magnet was found.
@@ -134,11 +150,30 @@ pub fn apply_topic_page_details(t: &mut TorrentDetails, full_news: Option<&str>)
         r#"href="(magnet:[^"]+)" class="(med )?magnet-link""#,
         1,
     ));
-    if !util::is_blank(&magnet) {
+    if infohash(&magnet).is_some() {
         t.magnet = magnet;
         return true;
     }
     false
+}
+
+pub(super) fn infohash(magnet: &str) -> Option<String> {
+    let url = url::Url::parse(magnet).ok()?;
+    if url.scheme() != "magnet" {
+        return None;
+    }
+    url.query_pairs()
+        .filter(|(name, _)| name == "xt")
+        .find_map(|(_, xt)| {
+            let (prefix, token) = xt.rsplit_once(':')?;
+            if !prefix.eq_ignore_ascii_case("urn:btih")
+                || !matches!(token.len(), 32 | 40)
+                || !token.bytes().all(|c| c.is_ascii_alphanumeric())
+            {
+                return None;
+            }
+            util::magnet_infohash(&xt)
+        })
 }
 
 /// Skip the topic GET when listing title and size match a row that already has a magnet
@@ -146,7 +181,7 @@ pub fn apply_topic_page_details(t: &mut TorrentDetails, full_news: Option<&str>)
 /// torrent was replaced in-place.
 pub fn should_skip_topic_fetch(cached: Option<&TorrentDetails>, listing: &TorrentDetails) -> bool {
     let Some(cached) = cached else { return false };
-    if util::is_blank(&cached.magnet) {
+    if infohash(&cached.magnet).is_none() {
         return false;
     }
     if cached.title != listing.title {
@@ -193,8 +228,8 @@ fn try_parse_row_fields(row: &str) -> Option<(String, String, String, String, St
     let url = match_row(row, "<a id=\"tt-([0-9]+)\"");
     let title = match_row(row, "<a id=\"tt-[0-9]+\"[^>]+>([^\n\r]+)</a>");
     let title = rx::replace(&title, "<[^>]+>", "");
-    let sid = match_row(row, "<span class=\"seedmed\"[^>]+><b>([0-9]+)</b>");
-    let pir = match_row(row, "<span class=\"leechmed\"[^>]+><b>([0-9]+)</b>");
+    let sid = match_row(row, "<span class=\"seedmed\"[^>]*><b>([0-9]+)</b>");
+    let pir = match_row(row, "<span class=\"leechmed\"[^>]*><b>([0-9]+)</b>");
     let size_name = match_row(row, "dl-stub\">([^<]+)</a>")
         .replace("&nbsp;", " ")
         .replace('\u{a0}', " ");
@@ -206,7 +241,7 @@ fn try_parse_row_fields(row: &str) -> Option<(String, String, String, String, St
         return None;
     }
     // FileDB always stores the canonical tracker URL; requests go through rq_host (alias).
-    let url = format!("{}/forum/viewtopic.php?t={url}", conf().Rutracker.host);
+    let url = topic_url(&conf().Rutracker.host, &url);
     Some((url, title, sid, pir, size_name))
 }
 
