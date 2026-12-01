@@ -25,8 +25,20 @@ use super::try_rebuild_fast_db;
 /// Trackers whose id names one torrent page. lostfilm/subsplease/ultradox ids or fragments can
 /// legitimately repeat across rows, so they are left alone.
 const TRACKERS: [&str; 14] = [
-    "rutor", "megapeer", "torrentby", "selezen", "nnmclub", "anibelka", "korsars", "anistar", "leproduction", "viruseproject", "baibako",
-    "rudub", "kinozal", "rutracker",
+    "rutor",
+    "megapeer",
+    "torrentby",
+    "selezen",
+    "nnmclub",
+    "anibelka",
+    "korsars",
+    "anistar",
+    "leproduction",
+    "viruseproject",
+    "baibako",
+    "rudub",
+    "kinozal",
+    "rutracker",
 ];
 
 type GroupKey = (String, i32);
@@ -52,15 +64,27 @@ fn group_key(tracker: &str, url: &str) -> Option<GroupKey> {
 
 /// Decision for one group: `(keeper, losers, magnet for the keeper when it had none)`.
 pub fn choose(mut rows: Vec<Cand>) -> (Cand, Vec<Cand>, Option<String>) {
-    rows.sort_by(|a, b| (a.update_time, a.create_time, &a.url).cmp(&(b.update_time, b.create_time, &b.url)));
+    rows.sort_by(|a, b| {
+        (a.update_time, a.create_time, &a.url).cmp(&(b.update_time, b.create_time, &b.url))
+    });
     let keep = rows.pop().expect("non-empty group");
-    let magnet = if util::is_blank(&keep.magnet) { rows.iter().rev().find(|r| !util::is_blank(&r.magnet)).map(|r| r.magnet.clone()) } else { None };
+    let magnet = if util::is_blank(&keep.magnet) {
+        rows.iter()
+            .rev()
+            .find(|r| !util::is_blank(&r.magnet))
+            .map(|r| r.magnet.clone())
+    } else {
+        None
+    };
     (keep, rows, magnet)
 }
 
 pub fn fix_slug_duplicates() -> Value {
     let _pace = fdb::pace::scan();
-    let keys: Vec<String> = fdb::master_db_snapshot().into_iter().map(|(k, _)| k).collect();
+    let keys: Vec<String> = fdb::master_db_snapshot()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
 
     // pass 1: how many rows share each (tracker, id)
     let mut counts: HashMap<GroupKey, u32> = HashMap::new();
@@ -71,7 +95,11 @@ pub fn fix_slug_duplicates() -> Value {
             }
         }
     }
-    let repeated: HashSet<GroupKey> = counts.into_iter().filter(|(_, n)| *n > 1).map(|(k, _)| k).collect();
+    let repeated: HashSet<GroupKey> = counts
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(k, _)| k)
+        .collect();
     if repeated.is_empty() {
         return json!({ "ok": true, "groups": 0, "removed": 0, "magnetTaken": 0, "buckets": 0, "trackers": {} });
     }
@@ -80,11 +108,19 @@ pub fn fix_slug_duplicates() -> Value {
     let mut groups: HashMap<GroupKey, Vec<Cand>> = HashMap::new();
     for key in &keys {
         for (url, t) in fdb::open_read(key, false, false) {
-            let Some(gk) = group_key(&t.trackerName, &url) else { continue };
+            let Some(gk) = group_key(&t.trackerName, &url) else {
+                continue;
+            };
             if !repeated.contains(&gk) {
                 continue;
             }
-            groups.entry(gk).or_default().push(Cand { key: key.clone(), url, update_time: t.updateTime, create_time: t.createTime, magnet: t.magnet });
+            groups.entry(gk).or_default().push(Cand {
+                key: key.clone(),
+                url,
+                update_time: t.updateTime,
+                create_time: t.createTime,
+                magnet: t.magnet,
+            });
         }
     }
 
@@ -100,7 +136,10 @@ pub fn fix_slug_duplicates() -> Value {
         group_count += 1;
         let (keep, losers, magnet) = choose(rows);
         if let Some(m) = magnet {
-            patches_by_key.entry(keep.key.clone()).or_default().push((keep.url.clone(), m));
+            patches_by_key
+                .entry(keep.key.clone())
+                .or_default()
+                .push((keep.url.clone(), m));
             magnet_taken += 1;
         }
         for l in losers {
@@ -120,7 +159,9 @@ pub fn fix_slug_duplicates() -> Value {
         }
     }
     for (key, patches) in &patches_by_key {
-        let w = fdb::open_write(key);
+        let Some(w) = fdb::open_write(key) else {
+            continue;
+        };
         let changed = w.modify(|db| {
             let mut changed = false;
             for (url, magnet) in patches {
@@ -153,13 +194,31 @@ mod tests {
 
     fn cand(key: &str, url: &str, magnet: &str, age_h: i64) -> Cand {
         let now = Utc::now();
-        Cand { key: key.into(), url: url.into(), update_time: now - Duration::hours(age_h), create_time: now, magnet: magnet.into() }
+        Cand {
+            key: key.into(),
+            url: url.into(),
+            update_time: now - Duration::hours(age_h),
+            create_time: now,
+            magnet: magnet.into(),
+        }
     }
 
     #[test]
     fn group_key_only_for_id_trackers() {
-        assert_eq!(group_key("rutor", "http://rutor.info/torrent/405179/druzja-1939-satrip"), Some(("rutor".into(), 405179)));
-        assert_eq!(group_key("Selezen", "https://open.selezen.org/relizy-ot-selezen/254-zveropolis.html"), Some(("selezen".into(), 254)));
+        assert_eq!(
+            group_key(
+                "rutor",
+                "http://rutor.info/torrent/405179/druzja-1939-satrip"
+            ),
+            Some(("rutor".into(), 405179))
+        );
+        assert_eq!(
+            group_key(
+                "Selezen",
+                "https://open.selezen.org/relizy-ot-selezen/254-zveropolis.html"
+            ),
+            Some(("selezen".into(), 254))
+        );
         assert_eq!(group_key("ultradox", "https://ultradox.vip/x#h=a"), None);
         assert_eq!(group_key("rutor", "http://rutor.info/browse/0"), None);
     }
@@ -167,12 +226,30 @@ mod tests {
     #[test]
     fn keeps_newest_row_and_takes_missing_magnet_across_buckets() {
         let rows = vec![
-            cand("друзья:друзья1939satrip", "http://rutor.info/torrent/405179/druzja-1939-satrip", "m1", 48),
-            cand("друзья:друзья", "http://rutor.info/torrent/405179/druzja-1938-satrip", "", 1),
-            cand("друзья:друзья1939dvdrip", "http://rutor.info/torrent/405179/druzja-1939-dvdrip", "m2", 24),
+            cand(
+                "друзья:друзья1939satrip",
+                "http://rutor.info/torrent/405179/druzja-1939-satrip",
+                "m1",
+                48,
+            ),
+            cand(
+                "друзья:друзья",
+                "http://rutor.info/torrent/405179/druzja-1938-satrip",
+                "",
+                1,
+            ),
+            cand(
+                "друзья:друзья1939dvdrip",
+                "http://rutor.info/torrent/405179/druzja-1939-dvdrip",
+                "m2",
+                24,
+            ),
         ];
         let (keep, losers, magnet) = choose(rows);
-        assert_eq!(keep.url, "http://rutor.info/torrent/405179/druzja-1938-satrip");
+        assert_eq!(
+            keep.url,
+            "http://rutor.info/torrent/405179/druzja-1938-satrip"
+        );
         assert_eq!(losers.len(), 2);
         assert!(losers.iter().all(|l| l.key != "друзья:друзья"));
         assert_eq!(magnet.as_deref(), Some("m2"));

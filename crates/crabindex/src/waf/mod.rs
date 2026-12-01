@@ -74,7 +74,11 @@ pub const ROBOTS_DISALLOW: &str = "User-agent: *\nDisallow: /\n";
 fn store_path() -> PathBuf {
     #[cfg(test)]
     {
-        let p = std::env::temp_dir().join(format!("crab-{}-{}", std::process::id(), WAF_FILE.replace('/', "-")));
+        let p = std::env::temp_dir().join(format!(
+            "crab-{}-{}",
+            std::process::id(),
+            WAF_FILE.replace('/', "-")
+        ));
         let _ = std::fs::remove_file(&p);
         p
     }
@@ -168,7 +172,9 @@ fn minutes(m: i32) -> Duration {
 
 /// Percent-decoded, lowercased path with repeated slashes collapsed (trap matching only).
 fn trap_view(path: &str) -> String {
-    let decoded = urlencoding::decode(path).map(|s| s.into_owned()).unwrap_or_else(|_| path.to_string());
+    let decoded = urlencoding::decode(path)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| path.to_string());
     let mut out = String::with_capacity(decoded.len());
     for ch in decoded.chars() {
         if ch == '/' && out.ends_with('/') {
@@ -184,14 +190,18 @@ pub fn trap_hit(traps: &[String], path: &str) -> bool {
         return false;
     }
     let p = trap_view(path);
-    traps.iter().map(|t| t.trim()).filter(|t| !t.is_empty() && *t != "/").any(|t| {
-        let t = t.to_ascii_lowercase();
-        if t.starts_with('/') {
-            p.starts_with(&t)
-        } else {
-            p.starts_with(&format!("/{t}"))
-        }
-    })
+    traps
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty() && *t != "/")
+        .any(|t| {
+            let t = t.to_ascii_lowercase();
+            if t.starts_with('/') {
+                p.starts_with(&t)
+            } else {
+                p.starts_with(&format!("/{t}"))
+            }
+        })
 }
 
 impl Waf {
@@ -243,28 +253,54 @@ impl Waf {
         let valid: Vec<&str> = patterns
             .iter()
             .map(|p| p.as_str())
-            .filter(|p| !p.trim().is_empty() && RegexBuilder::new(p).case_insensitive(true).size_limit(1 << 20).build().is_ok())
+            .filter(|p| {
+                !p.trim().is_empty()
+                    && RegexBuilder::new(p)
+                        .case_insensitive(true)
+                        .size_limit(1 << 20)
+                        .build()
+                        .is_ok()
+            })
             .collect();
         if valid.len() != patterns.len() {
-            crab_core::log::warn(CAT, "waf.blockUserAgents: invalid or empty patterns are ignored");
+            crab_core::log::warn(
+                CAT,
+                "waf.blockUserAgents: invalid or empty patterns are ignored",
+            );
         }
         let set = if valid.is_empty() {
             None
         } else {
-            RegexSetBuilder::new(valid).case_insensitive(true).size_limit(1 << 22).build().ok()
+            RegexSetBuilder::new(valid)
+                .case_insensitive(true)
+                .size_limit(1 << 22)
+                .build()
+                .ok()
         };
         let hit = set.as_ref().map(|s| s.is_match(ua)).unwrap_or(false);
-        *self.ua.write() = UaCache { patterns: patterns.to_vec(), set };
+        *self.ua.write() = UaCache {
+            patterns: patterns.to_vec(),
+            set,
+        };
         hit
     }
 
     fn auto_ban(&self, ip: IpAddr, reason: Reason, m: i32, now: DateTime<Utc>) -> bool {
-        self.lists.write().ban(ip, reason.as_str(), now + minutes(m), now)
+        self.lists
+            .write()
+            .ban(ip, reason.as_str(), now + minutes(m), now)
     }
 
     /// Run the filter chain for a request without a domain; `None` = allowed.
     #[cfg(test)]
-    pub fn evaluate(&self, cfg: &WafSettings, ip: Option<IpAddr>, path: &str, ua: &str, now: DateTime<Utc>) -> Option<Block> {
+    pub fn evaluate(
+        &self,
+        cfg: &WafSettings,
+        ip: Option<IpAddr>,
+        path: &str,
+        ua: &str,
+        now: DateTime<Utc>,
+    ) -> Option<Block> {
         self.evaluate_request(cfg, ip, path, ua, None, None, now)
     }
 
@@ -284,7 +320,12 @@ impl Waf {
         if !cfg.enable {
             return None;
         }
-        let forbidden = |reason| Block { reason, status: StatusCode::FORBIDDEN, retry_after: None, banned: false };
+        let forbidden = |reason| Block {
+            reason,
+            status: StatusCode::FORBIDDEN,
+            retry_after: None,
+            banned: false,
+        };
         let ip = ip.map(unmap);
         if ip.is_some_and(is_loopback) {
             return None;
@@ -330,11 +371,19 @@ impl Waf {
         }
         if self.ua_blocked(&cfg.blockUserAgents, ua) {
             let banned = self.auto_ban(ip, Reason::Ua, cfg.rateLimit.banMinutes, now);
-            return Some(Block { banned, ..forbidden(Reason::Ua) });
+            return Some(Block {
+                banned,
+                ..forbidden(Reason::Ua)
+            });
         }
         if trap_hit(&cfg.trapPaths, path) {
             let banned = self.auto_ban(ip, Reason::Trap, cfg.trapBanMinutes, now);
-            return Some(Block { reason: Reason::Trap, status: StatusCode::NOT_FOUND, retry_after: None, banned });
+            return Some(Block {
+                reason: Reason::Trap,
+                status: StatusCode::NOT_FOUND,
+                retry_after: None,
+                banned,
+            });
         }
         if cfg.rateLimit.enable {
             let n = self.limiter.hit(ip, now.timestamp());
@@ -353,7 +402,14 @@ impl Waf {
 
     // --- list management (admin API) -------------------------------------------------
 
-    pub fn upsert_rule(&self, kind: ListKind, net: IpNet, comment: String, expires: Option<DateTime<Utc>>, now: DateTime<Utc>) {
+    pub fn upsert_rule(
+        &self,
+        kind: ListKind,
+        net: IpNet,
+        comment: String,
+        expires: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
         self.lists.write().upsert(kind, net, comment, expires, now);
     }
 
@@ -361,16 +417,34 @@ impl Waf {
         self.lists.write().remove(kind, net)
     }
 
-    pub fn upsert_domain(&self, kind: DomainKind, domain: String, comment: String, expires: Option<DateTime<Utc>>, now: DateTime<Utc>) {
-        self.lists.write().upsert_domain(kind, domain, comment, expires, now);
+    pub fn upsert_domain(
+        &self,
+        kind: DomainKind,
+        domain: String,
+        comment: String,
+        expires: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
+        self.lists
+            .write()
+            .upsert_domain(kind, domain, comment, expires, now);
     }
 
     pub fn remove_domain(&self, kind: DomainKind, domain: &str) -> bool {
         self.lists.write().remove_domain(kind, domain)
     }
 
-    pub fn upsert_bot(&self, kind: BotList, value: String, comment: String, expires: Option<DateTime<Utc>>, now: DateTime<Utc>) {
-        self.lists.write().upsert_bot(kind, value, comment, expires, now);
+    pub fn upsert_bot(
+        &self,
+        kind: BotList,
+        value: String,
+        comment: String,
+        expires: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
+        self.lists
+            .write()
+            .upsert_bot(kind, value, comment, expires, now);
     }
 
     pub fn remove_bot(&self, kind: BotList, value: &str) -> bool {
@@ -396,16 +470,26 @@ impl Waf {
 
     /// Status of a tracked bot for the admin table: `blocked`, `allowed` (a `botAllowed` rule
     /// matches) or `seen`. `samples` are recorded User-Agents of the bot.
-    pub fn bot_status(&self, hit: &bots::BotHit, samples: &[String], now: DateTime<Utc>) -> &'static str {
+    pub fn bot_status(
+        &self,
+        hit: &bots::BotHit,
+        samples: &[String],
+        now: DateTime<Utc>,
+    ) -> &'static str {
         let l = self.lists.read();
         let active = |e: &&store::ListEntry| e.expires.map(|x| x > now).unwrap_or(true);
         let lowered: Vec<String> = samples.iter().map(|s| s.to_lowercase()).collect();
         let hits = |e: &store::ListEntry| {
-            bots::rule_matches(&e.value, Some(hit), "") || lowered.iter().any(|s| bots::rule_matches(&e.value, None, s))
+            bots::rule_matches(&e.value, Some(hit), "")
+                || lowered
+                    .iter()
+                    .any(|s| bots::rule_matches(&e.value, None, s))
         };
         if l.bot_allowed.iter().filter(active).any(hits) {
             "allowed"
-        } else if l.bot_block_categories.contains(&hit.category) || l.bot_blocked.iter().filter(active).any(hits) {
+        } else if l.bot_block_categories.contains(&hit.category)
+            || l.bot_blocked.iter().filter(active).any(hits)
+        {
             "blocked"
         } else {
             "seen"
@@ -414,7 +498,12 @@ impl Waf {
 
     /// Active entries of the admin domain whitelist.
     pub fn domain_whitelist_len(&self, now: DateTime<Utc>) -> usize {
-        self.lists.read().domain_whitelist.iter().filter(|e| e.expires.map(|x| x > now).unwrap_or(true)).count()
+        self.lists
+            .read()
+            .domain_whitelist
+            .iter()
+            .filter(|e| e.expires.map(|x| x > now).unwrap_or(true))
+            .count()
     }
 
     pub fn ban(&self, ip: IpAddr, reason: &str, expires: DateTime<Utc>, now: DateTime<Utc>) {
@@ -441,10 +530,18 @@ impl Waf {
     }
 
     /// `(state, banExpires)` of an address for the IP table.
-    pub fn state_of(&self, cfg: &WafSettings, ip: IpAddr, now: DateTime<Utc>) -> (&'static str, Option<DateTime<Utc>>) {
+    pub fn state_of(
+        &self,
+        cfg: &WafSettings,
+        ip: IpAddr,
+        now: DateTime<Utc>,
+    ) -> (&'static str, Option<DateTime<Utc>>) {
         let l = self.lists.read();
         let ban = l.ban_of(ip, now).map(|b| b.expires);
-        if is_loopback(ip) || (cfg.whitelistLan && is_local_or_private(Some(ip))) || l.in_list(ListKind::Whitelist, ip, now) {
+        if is_loopback(ip)
+            || (cfg.whitelistLan && is_local_or_private(Some(ip)))
+            || l.in_list(ListKind::Whitelist, ip, now)
+        {
             ("whitelisted", ban)
         } else if l.in_list(ListKind::Blacklist, ip, now) {
             ("blacklisted", ban)
@@ -463,7 +560,9 @@ impl Waf {
 /// Real client IP (trusted proxy headers only from a loopback peer).
 pub fn client_ip(req: &Request) -> Option<IpAddr> {
     let net = request_network(req);
-    ClientNetworkContext::from_request(&net, req.headers()).client_ip.map(unmap)
+    ClientNetworkContext::from_request(&net, req.headers())
+        .client_ip
+        .map(unmap)
 }
 
 fn truncate(s: &str, max: usize) -> &str {
@@ -488,12 +587,16 @@ pub fn record_path(path: &str, admin_token: &str) -> String {
 }
 
 fn is_robots(req: &Request) -> bool {
-    (req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD) && req.uri().path().eq_ignore_ascii_case("/robots.txt")
+    (req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD)
+        && req.uri().path().eq_ignore_ascii_case("/robots.txt")
 }
 
 fn robots_response() -> Response {
     let mut r = (StatusCode::OK, Body::from(ROBOTS_DISALLOW)).into_response();
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
     r
 }
 
@@ -506,7 +609,10 @@ fn blocked_response(b: &Block) -> Response {
     let mut r = (b.status, Body::from(text)).into_response();
     let h = r.headers_mut();
     if !text.is_empty() {
-        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Some(s) = b.retry_after {
@@ -553,27 +659,51 @@ pub async fn waf_mw(req: Request, next: Next) -> Response {
     let cfg = &c.waf;
     let robots = is_robots(&req) && WAF.robots_disallow();
     if !cfg.enable && !cfg.logRequests {
-        return if robots { robots_response() } else { next.run(req).await };
+        return if robots {
+            robots_response()
+        } else {
+            next.run(req).await
+        };
     }
     let start = Instant::now();
     let now = Utc::now();
     let ip = client_ip(&req);
-    let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let ua = req
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     let ua = truncate(ua, MAX_UA_LEN).to_string();
 
     let h = req.headers();
     let header_str = |name| h.get(name).and_then(|v: &HeaderValue| v.to_str().ok());
     let domain = domains::request_domain(header_str(header::ORIGIN), header_str(header::REFERER))
         .map(|d| truncate(&d, domains::MAX_DOMAIN_LEN).to_string());
-    let own_host = header_str(header::HOST).or_else(|| req.uri().host()).and_then(domains::normalize_host);
+    let own_host = header_str(header::HOST)
+        .or_else(|| req.uri().host())
+        .and_then(domains::normalize_host);
 
-    let block = WAF.evaluate_request(cfg, ip, req.uri().path(), &ua, domain.as_deref(), own_host.as_deref(), now);
+    let block = WAF.evaluate_request(
+        cfg,
+        ip,
+        req.uri().path(),
+        &ua,
+        domain.as_deref(),
+        own_host.as_deref(),
+        now,
+    );
     // Crawlers refused as bots may still read the robots.txt that tells them to stop.
     let block = block.filter(|b| !(robots && b.reason == Reason::Bot));
     if !cfg.logRequests && block.is_none() {
-        return if robots { robots_response() } else { next.run(req).await };
+        return if robots {
+            robots_response()
+        } else {
+            next.run(req).await
+        };
     }
-    let ip_text = ip.map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
+    let ip_text = ip
+        .map(|i| i.to_string())
+        .unwrap_or_else(|| "unknown".into());
     let entry = LogEntry {
         time: now,
         ip: ip_text,
@@ -583,16 +713,28 @@ pub async fn waf_mw(req: Request, next: Next) -> Response {
         ms: 0,
         blocked: block.map(|b| b.reason),
         origin: domain,
-        host: own_host.as_deref().map(|h| truncate(h, domains::MAX_DOMAIN_LEN).to_string()).unwrap_or_else(|| "-".into()),
+        host: own_host
+            .as_deref()
+            .map(|h| truncate(h, domains::MAX_DOMAIN_LEN).to_string())
+            .unwrap_or_else(|| "-".into()),
         bot: bots::classify_cached(&ua),
         ua,
     };
-    let history = cfg.historySize.clamp(0, crate::config_api::schema::MAX_WAF_HISTORY) as usize;
+    let history = cfg
+        .historySize
+        .clamp(0, crate::config_api::schema::MAX_WAF_HISTORY) as usize;
 
     if let Some(b) = block {
         crab_core::log::debug(
             CAT,
-            format!("{} {} {} → {} ({})", entry.ip, entry.method, entry.path, b.status.as_u16(), b.reason.as_str()),
+            format!(
+                "{} {} {} → {} ({})",
+                entry.ip,
+                entry.method,
+                entry.path,
+                b.status.as_u16(),
+                b.reason.as_str()
+            ),
         );
         if b.banned {
             crab_core::log::debug(CAT, format!("{} banned ({})", entry.ip, b.reason.as_str()));
@@ -600,17 +742,31 @@ pub async fn waf_mw(req: Request, next: Next) -> Response {
         }
         let resp = blocked_response(&b);
         if cfg.logRequests {
-            Pending { entry, start, history }.commit(b.status.as_u16());
+            Pending {
+                entry,
+                start,
+                history,
+            }
+            .commit(b.status.as_u16());
         }
         return resp;
     }
 
     if robots {
-        Pending { entry, start, history }.commit(200);
+        Pending {
+            entry,
+            start,
+            history,
+        }
+        .commit(200);
         return robots_response();
     }
 
-    let guard = RecordGuard(Some(Pending { entry, start, history }));
+    let guard = RecordGuard(Some(Pending {
+        entry,
+        start,
+        history,
+    }));
     match AssertUnwindSafe(next.run(req)).catch_unwind().await {
         Ok(resp) => {
             guard.finish(resp.status().as_u16());

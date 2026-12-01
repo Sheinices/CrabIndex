@@ -16,7 +16,11 @@ pub struct Params(pub HashMap<String, String>);
 
 impl Params {
     pub fn from_query(q: Query<HashMap<String, String>>) -> Params {
-        Params(q.0.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect())
+        Params(
+            q.0.into_iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .collect(),
+        )
     }
 
     pub fn str(&self, name: &str) -> Option<&str> {
@@ -24,11 +28,15 @@ impl Params {
     }
 
     pub fn i32(&self, name: &str, default: i32) -> i32 {
-        self.str(name).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(default)
+        self.str(name)
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .unwrap_or(default)
     }
 
     pub fn i64(&self, name: &str, default: i64) -> i64 {
-        self.str(name).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(default)
+        self.str(name)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(default)
     }
 
     pub fn bool(&self, name: &str, default: bool) -> bool {
@@ -71,7 +79,9 @@ pub fn num_f64(x: f64) -> Value {
     if x.fract() == 0.0 && x.abs() < 9.0e15 {
         Value::from(x as i64)
     } else {
-        serde_json::Number::from_f64(x).map(Value::Number).unwrap_or(Value::Null)
+        serde_json::Number::from_f64(x)
+            .map(Value::Number)
+            .unwrap_or(Value::Null)
     }
 }
 

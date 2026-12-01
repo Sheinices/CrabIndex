@@ -35,14 +35,23 @@ pub fn try_load_stats_cache_on_startup() {
 }
 
 /// Stats from the track index (or a directory scan), memory, and FileDB.
-pub fn build_export_stats(include_torrent_db: bool, scan: Option<&StatsFdbScanResult>) -> TracksExportStats {
+pub fn build_export_stats(
+    include_torrent_db: bool,
+    scan: Option<&StatsFdbScanResult>,
+) -> TracksExportStats {
     let mut seen: HashSet<String> = HashSet::new();
     let mut stats = TracksExportStats::default();
 
     apply_track_index_to_seen(&mut seen, &mut stats);
 
     for e in DATABASE.iter() {
-        if e.value().streams.as_ref().map(|s| !s.is_empty()).unwrap_or(false) && seen.insert(e.key().to_lowercase()) {
+        if e.value()
+            .streams
+            .as_ref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+            && seen.insert(e.key().to_lowercase())
+        {
             stats.fromMemory += 1;
         }
     }
@@ -80,7 +89,11 @@ fn apply_track_index_to_seen(seen: &mut HashSet<String>, stats: &mut TracksExpor
     collect_stats_from_tracks_dir(paths::TRACKS_DIR, seen, stats);
 }
 
-fn collect_stats_from_tracks_dir(tracks_dir: &str, seen: &mut HashSet<String>, stats: &mut TracksExportStats) {
+fn collect_stats_from_tracks_dir(
+    tracks_dir: &str,
+    seen: &mut HashSet<String>,
+    stats: &mut TracksExportStats,
+) {
     paths::walk_tracks_dir(tracks_dir, |e| {
         stats.filesScanned += 1;
         if e.skip {
@@ -122,20 +135,37 @@ fn collect_stats_from_torrent_db(seen: &mut HashSet<String>, stats: &mut TracksE
 }
 
 /// Write `tracks-stats.json` from a shared FDB scan.
-pub fn publish_export_stats_cache(updated_at: DateTime<Utc>, scan: &StatsFdbScanResult) -> DateTime<Utc> {
+pub fn publish_export_stats_cache(
+    updated_at: DateTime<Utc>,
+    scan: &StatsFdbScanResult,
+) -> DateTime<Utc> {
     let _g = STATS_CACHE_LOCK.lock();
     let cache = TracksStatsCacheFile {
         updatedAt: updated_at,
         entries: Some(vec![
-            TracksStatsCacheEntry { includeTorrentDb: true, stats: Some(build_export_stats(true, Some(scan))) },
-            TracksStatsCacheEntry { includeTorrentDb: false, stats: Some(build_export_stats(false, Some(scan))) },
+            TracksStatsCacheEntry {
+                includeTorrentDb: true,
+                stats: Some(build_export_stats(true, Some(scan))),
+            },
+            TracksStatsCacheEntry {
+                includeTorrentDb: false,
+                stats: Some(build_export_stats(false, Some(scan))),
+            },
         ]),
     };
     write_stats_cache_file(&cache);
-    let total = cache.entries.as_ref().and_then(|e| e[0].stats.as_ref()).map(|s| s.total).unwrap_or(0);
+    let total = cache
+        .entries
+        .as_ref()
+        .and_then(|e| e[0].stats.as_ref())
+        .map(|s| s.total)
+        .unwrap_or(0);
     log::info(
         cat::TRACKS_STATS,
-        format!("wrote cache to {TRACKS_STATS_PATH} / total={total} / {}", Local::now().format("%Y-%m-%d %H:%M:%S")),
+        format!(
+            "wrote cache to {TRACKS_STATS_PATH} / total={total} / {}",
+            Local::now().format("%Y-%m-%d %H:%M:%S")
+        ),
     );
     updated_at
 }
@@ -146,10 +176,14 @@ pub fn try_load_stats_cache(include_torrent_db: bool) -> Option<TracksExportStat
         return None;
     }
     let text = std::fs::read_to_string(TRACKS_STATS_PATH).ok()?;
-    let cache: TracksStatsCacheFile = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let cache: TracksStatsCacheFile =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let entries = cache.entries.filter(|e| !e.is_empty())?;
     *STATS_CACHE_UPDATED_AT.lock() = Some(cache.updatedAt);
-    entries.into_iter().find(|e| e.includeTorrentDb == include_torrent_db).and_then(|e| e.stats)
+    entries
+        .into_iter()
+        .find(|e| e.includeTorrentDb == include_torrent_db)
+        .and_then(|e| e.stats)
 }
 
 fn write_stats_cache_file(cache: &TracksStatsCacheFile) {
@@ -184,5 +218,6 @@ pub fn get_export_stats(include_torrent_db: bool, refresh: bool) -> TracksExport
     stats::collect_and_write(true);
 
     let _g = STATS_CACHE_LOCK.lock();
-    try_load_stats_cache(include_torrent_db).unwrap_or_else(|| build_export_stats(include_torrent_db, None))
+    try_load_stats_cache(include_torrent_db)
+        .unwrap_or_else(|| build_export_stats(include_torrent_db, None))
 }

@@ -77,20 +77,30 @@ impl Category {
 
     pub fn description(self) -> &'static str {
         match self {
-            Category::Search => "Индексируют сайты для поисковых систем (Google, Яндекс, Bing и другие)",
+            Category::Search => {
+                "Индексируют сайты для поисковых систем (Google, Яндекс, Bing и другие)"
+            }
             Category::Ai => "Собирают данные для обучения и ответов нейросетей",
             Category::Seo => "Анализ ссылок и позиций сайтов (Ahrefs, Semrush и другие)",
             Category::Social => "Строят превью ссылок в соцсетях и мессенджерах",
-            Category::Monitoring => "Проверяют, что сервер отвечает (UptimeRobot, Pingdom и другие)",
+            Category::Monitoring => {
+                "Проверяют, что сервер отвечает (UptimeRobot, Pingdom и другие)"
+            }
             Category::Scanners => "Массовые сканеры интернета и поиск уязвимостей",
-            Category::Libraries => "Скрипты и утилиты без собственного имени (curl, python-requests, Go и другие)",
+            Category::Libraries => {
+                "Скрипты и утилиты без собственного имени (curl, python-requests, Go и другие)"
+            }
             Category::Empty => "Запросы без заголовка User-Agent",
-            Category::Other => "User-Agent со словами bot, crawler, spider, slurp, которых нет в каталоге",
+            Category::Other => {
+                "User-Agent со словами bot, crawler, spider, slurp, которых нет в каталоге"
+            }
         }
     }
 
     pub fn parse(s: &str) -> Option<Category> {
-        Category::ALL.into_iter().find(|c| c.id().eq_ignore_ascii_case(s.trim()))
+        Category::ALL
+            .into_iter()
+            .find(|c| c.id().eq_ignore_ascii_case(s.trim()))
     }
 
     fn index(self) -> usize {
@@ -144,7 +154,11 @@ pub const CATALOG: &[(Category, &str, &str)] = &[
     (Category::Seo, "Screaming Frog", "screaming frog"),
     (Category::Seo, "rogerbot", "rogerbot"),
     // social
-    (Category::Social, "facebookexternalhit", "facebookexternalhit"),
+    (
+        Category::Social,
+        "facebookexternalhit",
+        "facebookexternalhit",
+    ),
     (Category::Social, "TelegramBot", "telegrambot"),
     (Category::Social, "Twitterbot", "twitterbot"),
     (Category::Social, "WhatsApp", "whatsapp"),
@@ -174,8 +188,16 @@ pub const CATALOG: &[(Category, &str, &str)] = &[
     (Category::Scanners, "CensysInspect", "censysinspect"),
     (Category::Scanners, "Censys", "censys"),
     (Category::Scanners, "Expanse", "expanse"),
-    (Category::Scanners, "Palo Alto Networks", "palo alto networks"),
-    (Category::Scanners, "InternetMeasurement", "internetmeasurement"),
+    (
+        Category::Scanners,
+        "Palo Alto Networks",
+        "palo alto networks",
+    ),
+    (
+        Category::Scanners,
+        "InternetMeasurement",
+        "internetmeasurement",
+    ),
     (Category::Scanners, "ModatScanner", "modatscanner"),
     (Category::Scanners, "l9explore", "l9explore"),
     (Category::Scanners, "httpx", "httpx"),
@@ -189,7 +211,11 @@ pub const CATALOG: &[(Category, &str, &str)] = &[
     (Category::Libraries, "curl", "curl/"),
     (Category::Libraries, "Wget", "wget/"),
     (Category::Libraries, "okhttp", "okhttp"),
-    (Category::Libraries, "Apache-HttpClient", "apache-httpclient"),
+    (
+        Category::Libraries,
+        "Apache-HttpClient",
+        "apache-httpclient",
+    ),
     (Category::Libraries, "Java", "java/"),
     (Category::Libraries, "node-fetch", "node-fetch"),
     (Category::Libraries, "axios", "axios/"),
@@ -241,7 +267,11 @@ fn heuristic_name(ua: &str) -> Option<String> {
         if t.contains("://") || t.starts_with("http") || t.starts_with("www.") || t.contains('@') {
             continue;
         }
-        let name = token.split('/').next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric());
+        let name = token
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c: char| !c.is_alphanumeric());
         let n = name.to_ascii_lowercase();
         if name.len() >= 3 && heuristic_word(&n) && !NOT_BOTS.iter().any(|x| n.contains(x)) {
             return Some(name.chars().take(MAX_NAME_LEN).collect());
@@ -256,18 +286,28 @@ fn heuristic_name(ua: &str) -> Option<String> {
 pub fn classify(ua: &str) -> Option<BotHit> {
     let ua = ua.trim();
     if ua.is_empty() {
-        return Some(BotHit { category: Category::Empty, name: EMPTY_NAME.into() });
+        return Some(BotHit {
+            category: Category::Empty,
+            name: EMPTY_NAME.into(),
+        });
     }
     let lower = ua.to_ascii_lowercase();
     if let Some((c, name, _)) = CATALOG.iter().find(|(_, _, sig)| lower.contains(sig)) {
-        return Some(BotHit { category: *c, name: (*name).into() });
+        return Some(BotHit {
+            category: *c,
+            name: (*name).into(),
+        });
     }
-    heuristic_name(ua).map(|name| BotHit { category: Category::Other, name })
+    heuristic_name(ua).map(|name| BotHit {
+        category: Category::Other,
+        name,
+    })
 }
 
 /// Distinct User-Agents kept in the classification cache (cleared when full).
 const CACHE_MAX: usize = 4096;
-static CACHE: once_cell::sync::Lazy<DashMap<String, Option<BotHit>>> = once_cell::sync::Lazy::new(DashMap::new);
+static CACHE: once_cell::sync::Lazy<DashMap<String, Option<BotHit>>> =
+    once_cell::sync::Lazy::new(DashMap::new);
 
 /// [`classify`] memoised by the (already truncated) User-Agent string.
 pub fn classify_cached(ua: &str) -> Option<BotHit> {
@@ -295,7 +335,9 @@ pub fn parse_rule(input: &str) -> Result<String, String> {
     let s = input.trim();
     let n = s.chars().count();
     if n < MIN_RULE_LEN {
-        return Err(format!("value: не короче {MIN_RULE_LEN} символов (имя бота или часть User-Agent)"));
+        return Err(format!(
+            "value: не короче {MIN_RULE_LEN} символов (имя бота или часть User-Agent)"
+        ));
     }
     if n > MAX_RULE_LEN {
         return Err(format!("value: не длиннее {MAX_RULE_LEN} символов"));
@@ -355,7 +397,11 @@ pub struct BotStats {
 
 impl Default for BotStats {
     fn default() -> Self {
-        BotStats { bots: DashMap::new(), categories: Mutex::new([(0, 0); CATEGORIES]), evicting: AtomicBool::new(false) }
+        BotStats {
+            bots: DashMap::new(),
+            categories: Mutex::new([(0, 0); CATEGORIES]),
+            evicting: AtomicBool::new(false),
+        }
     }
 }
 
@@ -365,7 +411,15 @@ impl BotStats {
         *self.categories.lock() = [(0, 0); CATEGORIES];
     }
 
-    pub fn record(&self, hit: &BotHit, ip: &str, path: &str, ua: &str, blocked: bool, time: DateTime<Utc>) {
+    pub fn record(
+        &self,
+        hit: &BotHit,
+        ip: &str,
+        path: &str,
+        ua: &str,
+        blocked: bool,
+        time: DateTime<Utc>,
+    ) {
         {
             let mut c = self.categories.lock();
             let slot = &mut c[hit.category.index()];
@@ -373,16 +427,19 @@ impl BotStats {
             slot.1 += blocked as u64;
         }
         {
-            let mut a = self.bots.entry((hit.category, hit.name.clone())).or_insert_with(|| BotAgg {
-                category: hit.category,
-                name: hit.name.clone(),
-                requests: 0,
-                blocked: 0,
-                last_seen: time,
-                ips: HashSet::new(),
-                paths: HashMap::new(),
-                samples: Vec::new(),
-            });
+            let mut a = self
+                .bots
+                .entry((hit.category, hit.name.clone()))
+                .or_insert_with(|| BotAgg {
+                    category: hit.category,
+                    name: hit.name.clone(),
+                    requests: 0,
+                    blocked: 0,
+                    last_seen: time,
+                    ips: HashSet::new(),
+                    paths: HashMap::new(),
+                    samples: Vec::new(),
+                });
             a.requests += 1;
             a.blocked += blocked as u64;
             a.last_seen = a.last_seen.max(time);
@@ -394,7 +451,8 @@ impl BotStats {
             } else if a.paths.len() < MAX_BOT_PATHS {
                 a.paths.insert(path.to_string(), 1);
             }
-            if !ua.is_empty() && a.samples.len() < MAX_SAMPLES && !a.samples.iter().any(|s| s == ua) {
+            if !ua.is_empty() && a.samples.len() < MAX_SAMPLES && !a.samples.iter().any(|s| s == ua)
+            {
                 a.samples.push(ua.to_string());
             }
         }
@@ -407,7 +465,11 @@ impl BotStats {
         if self.evicting.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut v: Vec<(DateTime<Utc>, (Category, String))> = self.bots.iter().map(|r| (r.value().last_seen, r.key().clone())).collect();
+        let mut v: Vec<(DateTime<Utc>, (Category, String))> = self
+            .bots
+            .iter()
+            .map(|r| (r.value().last_seen, r.key().clone()))
+            .collect();
         v.sort();
         let excess = v.len().saturating_sub(MAX_BOTS);
         for (_, k) in v.into_iter().take(excess) {
@@ -424,7 +486,12 @@ impl BotStats {
     /// All tracked bots, most requests first.
     pub fn aggregates(&self) -> Vec<BotAgg> {
         let mut v: Vec<BotAgg> = self.bots.iter().map(|r| r.value().clone()).collect();
-        v.sort_by(|a, b| b.requests.cmp(&a.requests).then_with(|| b.last_seen.cmp(&a.last_seen)).then_with(|| a.name.cmp(&b.name)));
+        v.sort_by(|a, b| {
+            b.requests
+                .cmp(&a.requests)
+                .then_with(|| b.last_seen.cmp(&a.last_seen))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         v
     }
 
@@ -489,9 +556,18 @@ mod tests {
     fn heuristic_and_empty() {
         assert_eq!(cat(""), Some(("empty", EMPTY_NAME.to_string())));
         assert_eq!(cat("   "), Some(("empty", EMPTY_NAME.to_string())));
-        assert_eq!(cat("Mozilla/5.0 (compatible; FooBot/1.2; +https://foo.example/bot)"), Some(("other", "FooBot".to_string())));
-        assert_eq!(cat("my-crawler/0.1"), Some(("other", "my-crawler".to_string())));
-        assert_eq!(cat("Mozilla/5.0 (compatible; +https://example.com/spider.html)"), Some(("other", UNKNOWN_NAME.to_string())));
+        assert_eq!(
+            cat("Mozilla/5.0 (compatible; FooBot/1.2; +https://foo.example/bot)"),
+            Some(("other", "FooBot".to_string()))
+        );
+        assert_eq!(
+            cat("my-crawler/0.1"),
+            Some(("other", "my-crawler".to_string()))
+        );
+        assert_eq!(
+            cat("Mozilla/5.0 (compatible; +https://example.com/spider.html)"),
+            Some(("other", UNKNOWN_NAME.to_string()))
+        );
         assert_eq!(cat("Mozilla/5.0 (Linux; Android 10; CUBOT_X30) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"), None);
     }
 
@@ -516,7 +592,13 @@ mod tests {
     fn cached_and_catalog_names() {
         assert_eq!(classify_cached("AhrefsBot/7.0"), classify("AhrefsBot/7.0"));
         assert_eq!(classify_cached("AhrefsBot/7.0").unwrap().name, "AhrefsBot");
-        assert_eq!(catalog_names(Category::Monitoring).iter().filter(|n| **n == "Better Uptime").count(), 1);
+        assert_eq!(
+            catalog_names(Category::Monitoring)
+                .iter()
+                .filter(|n| **n == "Better Uptime")
+                .count(),
+            1
+        );
         for c in Category::ALL {
             assert_eq!(Category::parse(c.id()), Some(c));
         }
@@ -547,7 +629,14 @@ mod tests {
         let now = Utc::now();
         let hit = classify("AhrefsBot/7.0").unwrap();
         for i in 0..(MAX_BOT_IPS + 10) {
-            s.record(&hit, &format!("ip{i}"), &format!("/p{}", i % 200), "AhrefsBot/7.0", i % 2 == 0, now);
+            s.record(
+                &hit,
+                &format!("ip{i}"),
+                &format!("/p{}", i % 200),
+                "AhrefsBot/7.0",
+                i % 2 == 0,
+                now,
+            );
         }
         let a = &s.aggregates()[0];
         assert_eq!(a.requests, (MAX_BOT_IPS + 10) as u64);
@@ -555,10 +644,23 @@ mod tests {
         assert_eq!(a.paths.len(), MAX_BOT_PATHS);
         assert_eq!(a.top_paths().len(), TOP_PATHS);
         assert_eq!(a.samples, vec!["AhrefsBot/7.0".to_string()]);
-        assert_eq!(s.category_totals()[Category::Seo.index()].1, ((MAX_BOT_IPS + 10) / 2) as u64);
+        assert_eq!(
+            s.category_totals()[Category::Seo.index()].1,
+            ((MAX_BOT_IPS + 10) / 2) as u64
+        );
         for i in 0..(MAX_BOTS + EVICT_SLACK + 5) {
-            let h = BotHit { category: Category::Other, name: format!("b{i}") };
-            s.record(&h, "1.1.1.1", "/", "", false, now + chrono::Duration::milliseconds(i as i64));
+            let h = BotHit {
+                category: Category::Other,
+                name: format!("b{i}"),
+            };
+            s.record(
+                &h,
+                "1.1.1.1",
+                "/",
+                "",
+                false,
+                now + chrono::Duration::milliseconds(i as i64),
+            );
         }
         assert!(s.len() <= MAX_BOTS + EVICT_SLACK);
         s.reset();

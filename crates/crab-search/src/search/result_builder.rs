@@ -98,7 +98,11 @@ fn rebuild_magnet(hex: &str, e: &mut MergeEntry) {
     }
     let mut added: IndexSet<String> = IndexSet::new();
     for announce in &e.announce_urls {
-        let tr = if announce.contains('/') || announce.contains(':') { url_encode_form(announce) } else { announce.clone() };
+        let tr = if announce.contains('/') || announce.contains(':') {
+            url_encode_form(announce)
+        } else {
+            announce.clone()
+        };
         if added.insert(tr.clone()) {
             magnet.push_str(&format!("&tr={tr}"));
         }
@@ -112,7 +116,15 @@ fn rebuild_title(e: &mut MergeEntry) {
     };
     let mut title = title.to_string();
     if !e.torrent.voices.is_empty() {
-        title.push_str(&format!(" | {}", e.torrent.voices.iter().cloned().collect::<Vec<_>>().join(" | ")));
+        title.push_str(&format!(
+            " | {}",
+            e.torrent
+                .voices
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ));
     }
     e.torrent.title = title;
 }
@@ -126,7 +138,9 @@ pub fn merge_duplicates(torrents: &TorrentMap, rqnum: bool) -> Vec<TorrentDetail
 
     let mut ordered: Vec<&TorrentDetails> = torrents.values().collect();
     ordered.sort_by(|a, b| {
-        b.createTime.cmp(&a.createTime).then((a.trackerName == "selezen").cmp(&(b.trackerName == "selezen")))
+        b.createTime
+            .cmp(&a.createTime)
+            .then((a.trackerName == "selezen").cmp(&(b.trackerName == "selezen")))
     });
 
     let mut temp: IndexMap<String, MergeEntry> = IndexMap::new();
@@ -142,7 +156,11 @@ pub fn merge_duplicates(torrents: &TorrentMap, rqnum: bool) -> Vec<TorrentDetail
                 hex,
                 MergeEntry {
                     torrent: torrent.clone(),
-                    title: if torrent.trackerName == "kinozal" { Some(torrent.title.clone()) } else { None },
+                    title: if torrent.trackerName == "kinozal" {
+                        Some(torrent.title.clone())
+                    } else {
+                        None
+                    },
                     name: link.name.clone(),
                     announce_urls: link.announce_urls.clone(),
                 },
@@ -154,7 +172,9 @@ pub fn merge_duplicates(torrents: &TorrentMap, rqnum: bool) -> Vec<TorrentDetail
             e.torrent.trackerName = format!("{}, {}", e.torrent.trackerName, torrent.trackerName);
         }
 
-        if e.name.as_deref().map(is_blank).unwrap_or(true) && link.name.as_deref().map(|n| !is_blank(n)).unwrap_or(false) {
+        if e.name.as_deref().map(is_blank).unwrap_or(true)
+            && link.name.as_deref().map(|n| !is_blank(n)).unwrap_or(false)
+        {
             e.name = link.name.clone();
             rebuild_magnet(&hex, e);
         }
@@ -202,7 +222,9 @@ pub fn merge_duplicates(torrents: &TorrentMap, rqnum: bool) -> Vec<TorrentDetail
 }
 
 /// ffprobe streams + audio languages for a row (tracks DB when enabled).
-pub fn ffprobe_and_languages(t: &TorrentDetails) -> (Option<Vec<FfStream>>, Option<IndexSet<String>>) {
+pub fn ffprobe_and_languages(
+    t: &TorrentDetails,
+) -> (Option<Vec<FfStream>>, Option<IndexSet<String>>) {
     if t.ffprobe.is_some() || !conf().tracks {
         let langs = hooks::tracks_languages(t, t.ffprobe.as_deref());
         return (t.ffprobe.clone(), langs);
@@ -217,19 +239,34 @@ pub fn build(torrents: &TorrentMap, apikey: Option<&str>, rqnum: bool) -> Vec<Re
 
     if apikey == Some("rus") {
         rows.retain(|i| {
-            i.languages.contains("rus") || i.types.iter().any(|t| t == "sport" || t == "tvshow" || t == "docuserial")
+            i.languages.contains("rus")
+                || i.types
+                    .iter()
+                    .any(|t| t == "sport" || t == "tvshow" || t == "docuserial")
         });
     }
 
     let mut results = Vec::with_capacity(rows.len());
     for i in rows {
-        let (ffprobe, languages) = if rqnum { (None, None) } else { ffprobe_and_languages(&i) };
+        let (ffprobe, languages) = if rqnum {
+            (None, None)
+        } else {
+            ffprobe_and_languages(&i)
+        };
         let (cats, desc) = category_ids(&i);
         results.push(Result {
             Tracker: opt(&i.trackerName),
-            Details: if i.url.starts_with("http") { Some(i.url.clone()) } else { None },
+            Details: if i.url.starts_with("http") {
+                Some(i.url.clone())
+            } else {
+                None
+            },
             Title: opt(&i.title),
-            Size: if i.size > 0.0 { i.size } else { crab_core::fdb::size_from_name(&i.sizeName) as f64 },
+            Size: if i.size > 0.0 {
+                i.size
+            } else {
+                crab_core::fdb::size_from_name(&i.sizeName) as f64
+            },
             PublishDate: i.createTime,
             Category: Some(cats),
             CategoryDesc: desc,
@@ -249,7 +286,11 @@ pub fn build(torrents: &TorrentMap, apikey: Option<&str>, rqnum: bool) -> Vec<Re
                     videotype: opt(&i.videotype),
                     quality: i.quality,
                     voices: Some(i.voices.clone()),
-                    seasons: if i.seasons.is_empty() { None } else { Some(i.seasons.clone()) },
+                    seasons: if i.seasons.is_empty() {
+                        None
+                    } else {
+                        Some(i.seasons.clone())
+                    },
                     types: Some(i.types.clone()),
                 })
             },
@@ -275,9 +316,21 @@ mod tests {
     fn merge_combines_trackers_magnets_and_voices() {
         crate::test_conf();
         let h = "0123456789abcdef0123456789abcdef01234567";
-        let mut a = row("rutor", "http://a/1", &format!("magnet:?xt=urn:btih:{h}&tr=udp://t1:80"), 5, 1);
+        let mut a = row(
+            "rutor",
+            "http://a/1",
+            &format!("magnet:?xt=urn:btih:{h}&tr=udp://t1:80"),
+            5,
+            1,
+        );
         a.voices.insert("LostFilm".into());
-        let mut b = row("kinozal", "http://b/1", &format!("magnet:?xt=urn:btih:{h}&dn=Name+X&tr=udp://t2:80"), 9, 10);
+        let mut b = row(
+            "kinozal",
+            "http://b/1",
+            &format!("magnet:?xt=urn:btih:{h}&dn=Name+X&tr=udp://t2:80"),
+            9,
+            10,
+        );
         b.voices.insert("HDRezka".into());
         b.languages.insert("rus".into());
         let c = row("selezen", "http://c/1", "not a magnet", 100, 0);
@@ -291,7 +344,12 @@ mod tests {
         let m = &merged[0];
         assert_eq!(m.trackerName, "rutor, kinozal");
         assert_eq!(m.sid, 9);
-        assert_eq!(m.magnet, format!("magnet:?xt=urn:btih:{h}&dn=Name+X&tr=udp%3a%2f%2ft1%3a80&tr=udp%3a%2f%2ft2%3a80"));
+        assert_eq!(
+            m.magnet,
+            format!(
+                "magnet:?xt=urn:btih:{h}&dn=Name+X&tr=udp%3a%2f%2ft1%3a80&tr=udp%3a%2f%2ft2%3a80"
+            )
+        );
         assert_eq!(m.title, "kinozal title | LostFilm | HDRezka");
         assert!(m.languages.contains("rus"));
     }

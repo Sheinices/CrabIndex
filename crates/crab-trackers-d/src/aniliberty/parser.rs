@@ -14,7 +14,10 @@ pub const TRACKER_NAME: &str = "aniliberty";
 
 pub fn map_page_torrents(response: &AnilibertyApiResponse, host: &str) -> Vec<TorrentDetails> {
     match &response.data {
-        Some(data) if !data.is_empty() => data.iter().filter_map(|t| map_api_torrent(t, host)).collect(),
+        Some(data) if !data.is_empty() => data
+            .iter()
+            .filter_map(|t| map_api_torrent(t, host))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -37,15 +40,16 @@ pub fn map_api_torrent(api: &AnilibertyTorrent, host: &str) -> Option<TorrentDet
 
     let quality_info = extract_quality_info(api.label.as_deref().unwrap_or(""));
 
-    let base_title = if !util::is_blank(&name) && !util::is_blank(&originalname) && name != originalname {
-        format!("{name} / {originalname}")
-    } else if !util::is_blank(&name) {
-        name.clone()
-    } else if !util::is_blank(&originalname) {
-        originalname.clone()
-    } else {
-        "Unknown".to_string()
-    };
+    let base_title =
+        if !util::is_blank(&name) && !util::is_blank(&originalname) && name != originalname {
+            format!("{name} / {originalname}")
+        } else if !util::is_blank(&name) {
+            name.clone()
+        } else if !util::is_blank(&originalname) {
+            originalname.clone()
+        } else {
+            "Unknown".to_string()
+        };
 
     let mut title = base_title;
     if let Some(y) = release.year {
@@ -55,13 +59,29 @@ pub fn map_api_torrent(api: &AnilibertyTorrent, host: &str) -> Option<TorrentDet
         title.push_str(&format!(" / {quality_info}"));
     }
 
-    let types = determine_types(release.type_.as_ref().and_then(|t| t.value.as_deref()).unwrap_or(""));
+    let types = determine_types(
+        release
+            .type_
+            .as_ref()
+            .and_then(|t| t.value.as_deref())
+            .unwrap_or(""),
+    );
 
-    let mut create_time = api.created_at.as_deref().filter(|s| !util::is_blank(s)).and_then(parse_any_date).unwrap_or_else(time::min);
+    let mut create_time = api
+        .created_at
+        .as_deref()
+        .filter(|s| !util::is_blank(s))
+        .and_then(parse_any_date)
+        .unwrap_or_else(time::min);
     if time::is_min(&create_time) {
         create_time = time::now();
     }
-    let mut update_time = api.updated_at.as_deref().filter(|s| !util::is_blank(s)).and_then(parse_any_date).unwrap_or_else(time::min);
+    let mut update_time = api
+        .updated_at
+        .as_deref()
+        .filter(|s| !util::is_blank(s))
+        .and_then(parse_any_date)
+        .unwrap_or_else(time::min);
     if time::is_min(&update_time) {
         update_time = create_time;
     }
@@ -83,8 +103,18 @@ pub fn map_api_torrent(api: &AnilibertyTorrent, host: &str) -> Option<TorrentDet
     t.relased = release.year.unwrap_or(0);
     t.magnet = magnet;
     t.sizeName = format_size(api.size);
-    t.quality = parse_quality(api.quality.as_ref().and_then(|q| q.value.as_deref()).unwrap_or(""));
-    t.videotype = api.type_.as_ref().and_then(|t| t.value.as_deref()).map(|v| v.to_lowercase()).unwrap_or_default();
+    t.quality = parse_quality(
+        api.quality
+            .as_ref()
+            .and_then(|q| q.value.as_deref())
+            .unwrap_or(""),
+    );
+    t.videotype = api
+        .type_
+        .as_ref()
+        .and_then(|t| t.value.as_deref())
+        .map(|v| v.to_lowercase())
+        .unwrap_or_default();
     Some(t)
 }
 
@@ -95,16 +125,34 @@ pub fn parse_any_date(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Some(dt.with_timezone(&Utc));
     }
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%:z", "%Y-%m-%dT%H:%M:%S%z"] {
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f%:z",
+        "%Y-%m-%d %H:%M:%S%.f%:z",
+        "%Y-%m-%d %H:%M:%S%:z",
+        "%Y-%m-%dT%H:%M:%S%z",
+    ] {
         if let Ok(dt) = DateTime::parse_from_str(s, fmt) {
             return Some(dt.with_timezone(&Utc));
         }
     }
-    let naive = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"]
-        .iter()
-        .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
-        .or_else(|| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)))?;
-    chrono::Local.from_local_datetime(&naive).earliest().map(|d| d.with_timezone(&Utc))
+    let naive = [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ]
+    .iter()
+    .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+    .or_else(|| {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+    })?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|d| d.with_timezone(&Utc))
 }
 
 pub fn determine_types(type_value: &str) -> &'static [&'static str] {
@@ -163,5 +211,7 @@ pub fn extract_quality_info(label: &str) -> String {
     if util::is_blank(label) {
         return String::new();
     }
-    rx::group(label, r"(\[[^\]]+\](?:\s*\[[^\]]+\])*)\s*$", 1).trim().to_string()
+    rx::group(label, r"(\[[^\]]+\](?:\s*\[[^\]]+\])*)\s*$", 1)
+        .trim()
+        .to_string()
 }

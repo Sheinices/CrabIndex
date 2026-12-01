@@ -27,13 +27,34 @@ pub struct Fix {
 /// Every fix the plan may contain, in execution order: domain merges first (they remove rows),
 /// then id duplicates, then names and sizes.
 const FIXES: [Fix; 7] = [
-    Fix { path: "dev/fixkinozaldomainduplicates", run: domain_dups::fix_kinozal },
-    Fix { path: "dev/fixrutrackerdomainduplicates", run: domain_dups::fix_rutracker },
-    Fix { path: "dev/fixselezendomainduplicates", run: domain_dups::fix_selezen },
-    Fix { path: "dev/fixultradoxdomainduplicates", run: domain_dups::fix_ultradox },
-    Fix { path: "dev/fixslugduplicates", run: slug_dups::fix_slug_duplicates },
-    Fix { path: "dev/fixrutrackernames", run: rutracker_names::fix_rutracker_names },
-    Fix { path: "dev/fixzerosizes", run: maintenance::fix_zero_sizes },
+    Fix {
+        path: "dev/fixkinozaldomainduplicates",
+        run: domain_dups::fix_kinozal,
+    },
+    Fix {
+        path: "dev/fixrutrackerdomainduplicates",
+        run: domain_dups::fix_rutracker,
+    },
+    Fix {
+        path: "dev/fixselezendomainduplicates",
+        run: domain_dups::fix_selezen,
+    },
+    Fix {
+        path: "dev/fixultradoxdomainduplicates",
+        run: domain_dups::fix_ultradox,
+    },
+    Fix {
+        path: "dev/fixslugduplicates",
+        run: slug_dups::fix_slug_duplicates,
+    },
+    Fix {
+        path: "dev/fixrutrackernames",
+        run: rutracker_names::fix_rutracker_names,
+    },
+    Fix {
+        path: "dev/fixzerosizes",
+        run: maintenance::fix_zero_sizes,
+    },
 ];
 
 /// The `/dev` paths a report needs, in [`FIXES`] order: a column fix when its total is above
@@ -49,14 +70,25 @@ pub fn plan(report: &Value) -> Vec<&'static str> {
             }
         }
     }
-    for row in report["trackers"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+    for row in report["trackers"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+    {
         if row["foreignHost"].as_i64().unwrap_or(0) > 0 {
-            if let Some(p) = row["tracker"].as_str().and_then(|t| fixes["foreignHost"][t].as_str()) {
+            if let Some(p) = row["tracker"]
+                .as_str()
+                .and_then(|t| fixes["foreignHost"][t].as_str())
+            {
                 wanted.push(p.to_string());
             }
         }
     }
-    FIXES.iter().filter(|f| wanted.iter().any(|w| w.eq_ignore_ascii_case(f.path))).map(|f| f.path).collect()
+    FIXES
+        .iter()
+        .filter(|f| wanted.iter().any(|w| w.eq_ignore_ascii_case(f.path)))
+        .map(|f| f.path)
+        .collect()
 }
 
 #[derive(Clone, Serialize)]
@@ -96,7 +128,9 @@ pub fn status() -> Value {
     let st = STATE.lock().clone();
     let mut v = serde_json::to_value(&st).unwrap_or(Value::Null);
     if !st.running {
-        v["plan"] = json!(datacheck::last_report().map(|r| plan(&r)).unwrap_or_default());
+        v["plan"] = json!(datacheck::last_report()
+            .map(|r| plan(&r))
+            .unwrap_or_default());
     }
     v
 }
@@ -123,11 +157,22 @@ pub fn start() -> Value {
             running: true,
             started_at: Some(Utc::now()),
             finished_at: None,
-            steps: steps.iter().map(|p| Step { path: p, status: "pending", took_sec: None, result: None }).collect(),
+            steps: steps
+                .iter()
+                .map(|p| Step {
+                    path: p,
+                    status: "pending",
+                    took_sec: None,
+                    result: None,
+                })
+                .collect(),
             phase: Some("fixing"),
         };
     }
-    log::info(cat::FDB, format!("fix all: {} step(s): {}", steps.len(), steps.join(", ")));
+    log::info(
+        cat::FDB,
+        format!("fix all: {} step(s): {}", steps.len(), steps.join(", ")),
+    );
     let planned = steps.clone();
     let Ok(rt) = tokio::runtime::Handle::try_current() else {
         STATE.lock().running = false;
@@ -145,10 +190,20 @@ pub fn start() -> Value {
             match res {
                 Ok(v) => {
                     let ok = v["ok"].as_bool().unwrap_or(true);
-                    st.steps[idx] = Step { path: fix.path, status: if ok { "done" } else { "failed" }, took_sec: Some(took), result: Some(v) };
+                    st.steps[idx] = Step {
+                        path: fix.path,
+                        status: if ok { "done" } else { "failed" },
+                        took_sec: Some(took),
+                        result: Some(v),
+                    };
                 }
                 Err(_) => {
-                    st.steps[idx] = Step { path: fix.path, status: "failed", took_sec: Some(took), result: Some(json!({ "ok": false, "error": "migration panicked" })) };
+                    st.steps[idx] = Step {
+                        path: fix.path,
+                        status: "failed",
+                        took_sec: Some(took),
+                        result: Some(json!({ "ok": false, "error": "migration panicked" })),
+                    };
                 }
             }
         }
@@ -159,7 +214,14 @@ pub fn start() -> Value {
         st.finished_at = Some(Utc::now());
         st.phase = Some("done");
         let failed = st.steps.iter().filter(|s| s.status == "failed").count();
-        log::info(cat::FDB, format!("fix all: finished, steps {} failed {}", st.steps.len(), failed));
+        log::info(
+            cat::FDB,
+            format!(
+                "fix all: finished, steps {} failed {}",
+                st.steps.len(),
+                failed
+            ),
+        );
     });
     json!({ "ok": true, "steps": planned })
 }
@@ -182,7 +244,14 @@ mod tests {
                 "foreignHost": { "rutracker": "dev/fixrutrackerdomainduplicates", "selezen": "dev/fixselezendomainduplicates" }
             }
         });
-        assert_eq!(plan(&report), vec!["dev/fixrutrackerdomainduplicates", "dev/fixrutrackernames", "dev/fixzerosizes"]);
+        assert_eq!(
+            plan(&report),
+            vec![
+                "dev/fixrutrackerdomainduplicates",
+                "dev/fixrutrackernames",
+                "dev/fixzerosizes"
+            ]
+        );
         assert!(plan(&json!({ "total": { "zeroSize": 0 } })).is_empty());
     }
 

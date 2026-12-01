@@ -19,7 +19,14 @@ use super::remote::{self, FfpError};
 use super::{index, selector};
 
 /// Analyze tracks for a magnet (skips bad types, busy hashes and missing config).
-pub async fn add(magnet: &str, current_attempt: i32, types: Option<&[String]>, torrent_key: Option<&str>, typetask: i32, sid: i32) {
+pub async fn add(
+    magnet: &str,
+    current_attempt: i32,
+    types: Option<&[String]>,
+    torrent_key: Option<&str>,
+    typetask: i32,
+    sid: i32,
+) {
     let tt = Some(typetask);
     if crab_core::util::is_blank(magnet) {
         tlog("Ошибка: magnet-ссылка не может быть пустой", tt);
@@ -27,7 +34,13 @@ pub async fn add(magnet: &str, current_attempt: i32, types: Option<&[String]>, t
     }
     if let Some(t) = types {
         if db::the_bad(t) {
-            tlog(format!("Пропуск добавления треков: недопустимый тип контента [{}]", t.join(", ")), tt);
+            tlog(
+                format!(
+                    "Пропуск добавления треков: недопустимый тип контента [{}]",
+                    t.join(", ")
+                ),
+                tt,
+            );
             return;
         }
     }
@@ -46,12 +59,23 @@ pub async fn add(magnet: &str, current_attempt: i32, types: Option<&[String]>, t
     };
 
     let Some(_lock) = remote::try_acquire_hash_lock(&infohash) else {
-        tlog(format!("Торрент {infohash} уже анализируется - пропуск."), tt);
+        tlog(
+            format!("Торрент {infohash} уже анализируется - пропуск."),
+            tt,
+        );
         return;
     };
 
     remote::register_in_flight(&infohash);
-    add_core(magnet, current_attempt, torrent_key, typetask, sid, &infohash).await;
+    add_core(
+        magnet,
+        current_attempt,
+        torrent_key,
+        typetask,
+        sid,
+        &infohash,
+    )
+    .await;
     remote::unregister_in_flight(&infohash);
 }
 
@@ -89,7 +113,14 @@ enum RunErr {
     Other(String),
 }
 
-async fn add_core(magnet: &str, current_attempt: i32, torrent_key: Option<&str>, typetask: i32, sid: i32, infohash: &str) {
+async fn add_core(
+    magnet: &str,
+    current_attempt: i32,
+    torrent_key: Option<&str>,
+    typetask: i32,
+    sid: i32,
+    infohash: &str,
+) {
     let tt = Some(typetask);
     tlog(format!("Начало анализа треков для {infohash}."), tt);
 
@@ -110,12 +141,25 @@ async fn add_core(magnet: &str, current_attempt: i32, torrent_key: Option<&str>,
             let token = CancellationToken::new();
             let deadline = Deadline::new(token.clone(), overall);
 
-            let outcome = analyze(tsuri, magnet, infohash, &expected_category, sid, typetask, &token, &mut run).await;
+            let outcome = analyze(
+                tsuri,
+                magnet,
+                infohash,
+                &expected_category,
+                sid,
+                typetask,
+                &token,
+                &mut run,
+            )
+            .await;
             drop(deadline);
             match outcome {
                 Ok(()) => {}
                 Err(RunErr::Cancelled) => {
-                    let msg = format!("Анализ для инфохаша {infohash} отменен по таймауту (overall {:.0}s)", overall.as_secs_f64());
+                    let msg = format!(
+                        "Анализ для инфохаша {infohash} отменен по таймауту (overall {:.0}s)",
+                        overall.as_secs_f64()
+                    );
                     tlog(&msg, tt);
                     run.error_message = Some(msg);
                     run.api_status_code = 408;
@@ -138,7 +182,10 @@ async fn add_core(magnet: &str, current_attempt: i32, torrent_key: Option<&str>,
     let c = conf();
     if tsuri.is_none() || run.api_status_code == 503 {
         let backoff = c.tracksdelay.max(10_000);
-        tlog(format!("Backoff {backoff}ms (TorrServer down/timeout)."), tt);
+        tlog(
+            format!("Backoff {backoff}ms (TorrServer down/timeout)."),
+            tt,
+        );
         tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
         return;
     }
@@ -148,11 +195,25 @@ async fn add_core(magnet: &str, current_attempt: i32, torrent_key: Option<&str>,
 
     let code = run.api_status_code;
     let success = run.success;
-    update_analysis_results(magnet, torrent_key, infohash, current_attempt, success, run.res, typetask, code, run.error_message).await;
+    update_analysis_results(
+        magnet,
+        torrent_key,
+        infohash,
+        current_attempt,
+        success,
+        run.res,
+        typetask,
+        code,
+        run.error_message,
+    )
+    .await;
 
     if !success && (code == 400 || code == 408 || code == 504 || code >= 500) {
         let backoff = c.tracksdelay.max(5_000);
-        tlog(format!("Backoff {backoff}ms after API {code} for {infohash}"), tt);
+        tlog(
+            format!("Backoff {backoff}ms after API {code} for {infohash}"),
+            tt,
+        );
         tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
     }
 }
@@ -169,7 +230,8 @@ async fn analyze(
     run: &mut Run,
 ) -> Result<(), RunErr> {
     let tt = Some(typetask);
-    let add = remote::add_torrent_to_server(tsuri, magnet, infohash, expected_category, token, tt).await;
+    let add =
+        remote::add_torrent_to_server(tsuri, magnet, infohash, expected_category, token, tt).await;
     // Only the pick → server-reflects-it window needs the in-flight count.
     remote::release_in_flight(tsuri);
     let add = add.map_err(|_| RunErr::Cancelled)?;
@@ -200,8 +262,12 @@ async fn analyze(
         tlog(format!("Торрент {infohash} успешно добавлен в категорию '{expected_category}'. Начинаем анализ..."), tt);
     }
 
-    remote::wait_torrent_ready(tsuri, infohash, token, tt, None).await.map_err(|_| RunErr::Cancelled)?;
-    let can_probe = remote::wait_download_progress(tsuri, infohash, token, tt, None).await.map_err(|_| RunErr::Cancelled)?;
+    remote::wait_torrent_ready(tsuri, infohash, token, tt, None)
+        .await
+        .map_err(|_| RunErr::Cancelled)?;
+    let can_probe = remote::wait_download_progress(tsuri, infohash, token, tt, None)
+        .await
+        .map_err(|_| RunErr::Cancelled)?;
     if !can_probe {
         let msg = "нет данных от сидов - /ffp пропущен".to_string();
         run.api_status_code = 408;
@@ -210,8 +276,12 @@ async fn analyze(
         return Ok(());
     }
 
-    let peer_info = remote::get_torrent_from_server(tsuri, infohash, token, tt).await.map_err(|_| RunErr::Cancelled)?;
-    remote::wait_media_buffer(tsuri, infohash, token, tt, None).await.map_err(|_| RunErr::Cancelled)?;
+    let peer_info = remote::get_torrent_from_server(tsuri, infohash, token, tt)
+        .await
+        .map_err(|_| RunErr::Cancelled)?;
+    remote::wait_media_buffer(tsuri, infohash, token, tt, None)
+        .await
+        .map_err(|_| RunErr::Cancelled)?;
 
     let ffp_timeout = remote::ffp_timeout(sid, peer_info.as_ref());
     let max_files = 1 + remote::ffp_retry_extra();
@@ -221,20 +291,32 @@ async fn analyze(
     if let (Some(fs), Some(first_id)) = (file_stats, file_ids.first()) {
         if let Some(first) = fs.iter().find(|f| f.id == *first_id) {
             tlog(
-                format!("Выбран file id={} path={} length={}", first.id, first.path.as_deref().unwrap_or(""), first.length),
+                format!(
+                    "Выбран file id={} path={} length={}",
+                    first.id,
+                    first.path.as_deref().unwrap_or(""),
+                    first.length
+                ),
                 tt,
             );
         }
     }
 
-    let (res, code, err) = match remote::probe_ffp_with_retries(tsuri, infohash, &file_ids, ffp_timeout, token, tt).await {
-        Ok(v) => v,
-        Err(FfpError::Cancelled) | Err(FfpError::Timeout) => return Err(RunErr::Cancelled),
-        Err(FfpError::Json(e)) => return Err(RunErr::Json(e)),
-        Err(FfpError::Http(e)) => return Err(RunErr::Other(e)),
-    };
+    let (res, code, err) =
+        match remote::probe_ffp_with_retries(tsuri, infohash, &file_ids, ffp_timeout, token, tt)
+            .await
+        {
+            Ok(v) => v,
+            Err(FfpError::Cancelled) | Err(FfpError::Timeout) => return Err(RunErr::Cancelled),
+            Err(FfpError::Json(e)) => return Err(RunErr::Json(e)),
+            Err(FfpError::Http(e)) => return Err(RunErr::Other(e)),
+        };
     run.api_status_code = code;
-    let stream_count = res.as_ref().and_then(|r| r.streams.as_ref()).map(Vec::len).unwrap_or(0);
+    let stream_count = res
+        .as_ref()
+        .and_then(|r| r.streams.as_ref())
+        .map(Vec::len)
+        .unwrap_or(0);
     run.res = res;
 
     if stream_count > 0 {
@@ -277,10 +359,15 @@ async fn update_analysis_results(
     let mut key = torrent_key.filter(|k| !k.is_empty()).map(str::to_string);
 
     if success {
-        if let Some(r) = result.filter(|r| r.streams.as_ref().map(|s| !s.is_empty()).unwrap_or(false)) {
+        if let Some(r) =
+            result.filter(|r| r.streams.as_ref().map(|s| !s.is_empty()).unwrap_or(false))
+        {
             save_track_results(r, infohash, tt);
         }
-        tlog(format!("Анализ треков для {infohash} успешно завершен!"), tt);
+        tlog(
+            format!("Анализ треков для {infohash} успешно завершен!"),
+            tt,
+        );
         if current_attempt == 0 {
             return;
         }
@@ -307,16 +394,28 @@ async fn update_analysis_results(
     if new_attempt != current_attempt {
         update_ffprobe_info(key, magnet.to_string(), new_attempt).await;
     }
-    db::log_analysis_failure(typetask, infohash, api_status_code, (conf().tracksatempt - new_attempt).max(0), error_message.as_deref());
+    db::log_analysis_failure(
+        typetask,
+        infohash,
+        api_status_code,
+        (conf().tracksatempt - new_attempt).max(0),
+        error_message.as_deref(),
+    );
 }
 
 async fn update_ffprobe_info(key: String, magnet: String, attempt: i32) {
-    let _ = tokio::task::spawn_blocking(move || crab_core::fdb::update_torrent_ffprobe_info(&key, &magnet, attempt, None)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        crab_core::fdb::update_torrent_ffprobe_info(&key, &magnet, attempt, None)
+    })
+    .await;
 }
 
 async fn find_torrent_key_by_magnet_async(magnet: &str) -> Option<String> {
     let m = magnet.to_string();
-    tokio::task::spawn_blocking(move || find_torrent_key_by_magnet(&m)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || find_torrent_key_by_magnet(&m))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// FileDB bucket that holds a torrent with the same infohash (full scan).
@@ -325,9 +424,10 @@ pub fn find_torrent_key_by_magnet(magnet: &str) -> Option<String> {
     let _pace = crab_core::fdb::pace::scan();
     for (key, _) in crab_core::fdb::master_db_snapshot() {
         let shard = crab_core::fdb::open_read(&key, false, false);
-        let found = shard
-            .values()
-            .any(|t| !t.magnet.is_empty() && db::infohash_from_magnet(&t.magnet).as_deref() == Some(infohash.as_str()));
+        let found = shard.values().any(|t| {
+            !t.magnet.is_empty()
+                && db::infohash_from_magnet(&t.magnet).as_deref() == Some(infohash.as_str())
+        });
         if found {
             return Some(key);
         }
@@ -337,14 +437,28 @@ pub fn find_torrent_key_by_magnet(magnet: &str) -> Option<String> {
 
 /// Store a successful probe in memory and in `Data/tracks` (removing legacy/uppercase copies).
 pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option<i32>) {
-    let Some(streams) = result.streams.as_ref().filter(|s| !s.is_empty()) else { return };
+    let Some(streams) = result.streams.as_ref().filter(|s| !s.is_empty()) else {
+        return;
+    };
     let infohash = normalize_infohash(infohash);
-    let audio = streams.iter().filter(|s| s.codec_type.as_deref() == Some("audio")).count();
-    let video = streams.iter().filter(|s| s.codec_type.as_deref() == Some("video")).count();
-    tlog(format!("Сохранение данных треков для {infohash}. Аудио: {audio}, видео: {video}"), typetask);
+    let audio = streams
+        .iter()
+        .filter(|s| s.codec_type.as_deref() == Some("audio"))
+        .count();
+    let video = streams
+        .iter()
+        .filter(|s| s.codec_type.as_deref() == Some("video"))
+        .count();
+    tlog(
+        format!("Сохранение данных треков для {infohash}. Аудио: {audio}, видео: {video}"),
+        typetask,
+    );
 
     let mut audio_languages: Vec<String> = Vec::new();
-    for s in streams.iter().filter(|s| s.codec_type.as_deref() == Some("audio")) {
+    for s in streams
+        .iter()
+        .filter(|s| s.codec_type.as_deref() == Some("audio"))
+    {
         if let Some(l) = s.tags.as_ref().and_then(|t| t.language.as_ref()) {
             if !audio_languages.contains(l) {
                 audio_languages.push(l.clone());
@@ -355,9 +469,14 @@ pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option
     let result = Arc::new(result);
     DATABASE.insert(infohash.clone(), result.clone());
 
-    let Some(path) = paths::path_db(&infohash, true) else { return };
+    let Some(path) = paths::path_db(&infohash, true) else {
+        return;
+    };
     if let Err(e) = models::write_track_file(Path::new(&path), &result) {
-        tlog(format!("Ошибка при сохранении данных в файл: {e}"), typetask);
+        tlog(
+            format!("Ошибка при сохранении данных в файл: {e}"),
+            typetask,
+        );
         log_to_file(&format!("StackTrace: {e:?}"), typetask);
         return;
     }
@@ -375,6 +494,12 @@ pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option
     }
 
     if !audio_languages.is_empty() {
-        tlog(format!("Обнаружены аудио дорожки на языках: {}", audio_languages.join(", ")), typetask);
+        tlog(
+            format!(
+                "Обнаружены аудио дорожки на языках: {}",
+                audio_languages.join(", ")
+            ),
+            typetask,
+        );
     }
 }

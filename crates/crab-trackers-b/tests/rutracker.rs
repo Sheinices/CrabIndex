@@ -20,14 +20,16 @@ fn map_has_expected_counts() {
     let ids = categories::ids();
     let uniq: std::collections::HashSet<_> = ids.iter().collect();
     assert_eq!(uniq.len(), categories::MAP.len());
-    assert!(categories::quick_parse_ids().iter().all(|id| categories::MAP.contains_key(id)));
+    assert!(categories::quick_parse_ids()
+        .iter()
+        .all(|id| categories::MAP.contains_key(id)));
 }
 
 #[test]
 fn formerly_missing_sections_are_in_quick_parse() {
     for id in [
-        "1171", "2366", "189", "2100", "812", "718", "1106", "1669", "2393", "625", "1949", "173", "820", "1242", "717", "2412", "1463", "84",
-        "498", "272", "775",
+        "1171", "2366", "189", "2100", "812", "718", "1106", "1669", "2393", "625", "1949", "173",
+        "820", "1242", "717", "2412", "1463", "84", "498", "272", "775",
     ] {
         assert!(categories::MAP.contains_key(id), "{id}");
         assert!(categories::quick_parse_ids().contains(&id), "{id}");
@@ -86,7 +88,8 @@ fn doc_serial_has_docuserial_and_documovie() {
 
 #[test]
 fn forum_tree_snapshot_p0_leaves_are_in_quick_parse() {
-    let json: serde_json::Value = serde_json::from_str(&support::read("Rutracker/forum_tree_snapshot.json")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&support::read("Rutracker/forum_tree_snapshot.json")).unwrap();
     let mut p0: Vec<String> = json["forums"]
         .as_array()
         .unwrap()
@@ -100,7 +103,10 @@ fn forum_tree_snapshot_p0_leaves_are_in_quick_parse() {
     assert!(uniq.contains("1669"));
     let quick = categories::quick_parse_ids();
     for id in &uniq {
-        assert!(categories::MAP.contains_key(id.as_str()), "P0 forum {id} missing from map");
+        assert!(
+            categories::MAP.contains_key(id.as_str()),
+            "P0 forum {id} missing from map"
+        );
         assert!(quick.contains(&id.as_str()));
     }
 }
@@ -114,7 +120,10 @@ fn emptied_sport_archives_are_not_in_map() {
 
 #[test]
 fn sport_is_never_in_quick_parse() {
-    let sports: Vec<_> = categories::MAP.iter().filter(|(_, v)| v.types == ["sport"]).collect();
+    let sports: Vec<_> = categories::MAP
+        .iter()
+        .filter(|(_, v)| v.types == ["sport"])
+        .collect();
     assert_eq!(sports.len(), 95);
     for (_, v) in sports {
         assert!(!v.quick_parse);
@@ -148,7 +157,11 @@ fn parse_torrents_from_page_fixture_yields_typed_torrents() {
         let expected = categories::get(cat).unwrap().types;
         let html = support::read(&format!("Rutracker/{file}"));
         let torrents = parser::parse_torrents_from_page(&html, cat);
-        assert!(torrents.len() >= 8, "expected >=8 torrents for cat {cat}, got {}", torrents.len());
+        assert!(
+            torrents.len() >= 8,
+            "expected >=8 torrents for cat {cat}, got {}",
+            torrents.len()
+        );
         for t in &torrents {
             assert_eq!(t.trackerName, "rutracker");
             assert_eq!(t.types, expected);
@@ -163,8 +176,13 @@ fn parse_torrents_from_page_fixture_yields_typed_torrents() {
 
 #[test]
 fn sport_orphan_fixture_is_typed_sport_not_dropped() {
-    let torrents = parser::parse_torrents_from_page(&support::read("Rutracker/forum_1392.html"), "1392");
-    assert!(torrents.len() >= 20, "expected sport yield, got {}", torrents.len());
+    let torrents =
+        parser::parse_torrents_from_page(&support::read("Rutracker/forum_1392.html"), "1392");
+    assert!(
+        torrents.len() >= 20,
+        "expected sport yield, got {}",
+        torrents.len()
+    );
     for t in &torrents {
         assert_eq!(t.types, ["sport"]);
     }
@@ -172,17 +190,32 @@ fn sport_orphan_fixture_is_typed_sport_not_dropped() {
 
 #[test]
 fn parse_torrents_from_page_unknown_category_returns_empty() {
-    assert!(parser::parse_torrents_from_page(&support::read("Rutracker/forum_1950.html"), "999999").is_empty());
+    assert!(parser::parse_torrents_from_page(
+        &support::read("Rutracker/forum_1950.html"),
+        "999999"
+    )
+    .is_empty());
 }
 
 #[test]
 fn dry_run_sample_fixtures_report_parse_rates() {
     for (cat, file) in SAMPLE_FIXTURES {
-        let torrents = parser::parse_torrents_from_page(&support::read(&format!("Rutracker/{file}")), cat);
+        let torrents =
+            parser::parse_torrents_from_page(&support::read(&format!("Rutracker/{file}")), cat);
         let with_year = torrents.iter().filter(|t| t.relased > 0).count();
-        let with_orig = torrents.iter().filter(|t| !t.originalname.trim().is_empty()).count();
-        println!("DRY-RUN cat={cat:<6} parsed={:>3} withYear={with_year:>3} withOriginal={with_orig:>3}", torrents.len());
-        assert!(torrents.len() >= 8, "dry-run cat {cat}: low yield {}", torrents.len());
+        let with_orig = torrents
+            .iter()
+            .filter(|t| !t.originalname.trim().is_empty())
+            .count();
+        println!(
+            "DRY-RUN cat={cat:<6} parsed={:>3} withYear={with_year:>3} withOriginal={with_orig:>3}",
+            torrents.len()
+        );
+        assert!(
+            torrents.len() >= 8,
+            "dry-run cat {cat}: low yield {}",
+            torrents.len()
+        );
     }
 }
 
@@ -208,17 +241,33 @@ fn effective_page_count_empty_archive_pager_is_one_page() {
     assert!(parser::looks_like_forum_listing(html));
     assert_eq!(parser::effective_page_count(html), 1);
     assert!(!parser::looks_like_forum_listing(""));
-    assert!(!parser::looks_like_forum_listing("<html>Just a moment...</html>"));
+    assert!(!parser::looks_like_forum_listing(
+        "<html>Just a moment...</html>"
+    ));
     assert_eq!(parser::effective_page_count(""), 0);
-    assert_eq!(parser::effective_page_count("<html>Just a moment...</html>"), 0);
+    assert_eq!(
+        parser::effective_page_count("<html>Just a moment...</html>"),
+        0
+    );
 }
 
 #[test]
 fn prune_pages_beyond_page_count_drops_exclusive_tail() {
-    let mut pages = vec![TaskParse::new(0), TaskParse::new(8), TaskParse::new(9), TaskParse::new(10)];
-    assert_eq!(parser::prune_pages_beyond_page_count(Some(&mut pages), 9), 2);
+    let mut pages = vec![
+        TaskParse::new(0),
+        TaskParse::new(8),
+        TaskParse::new(9),
+        TaskParse::new(10),
+    ];
+    assert_eq!(
+        parser::prune_pages_beyond_page_count(Some(&mut pages), 9),
+        2
+    );
     assert_eq!(pages.iter().map(|p| p.page).collect::<Vec<_>>(), vec![0, 8]);
-    assert_eq!(parser::prune_pages_beyond_page_count(Some(&mut pages), 9), 0);
+    assert_eq!(
+        parser::prune_pages_beyond_page_count(Some(&mut pages), 9),
+        0
+    );
     assert_eq!(parser::prune_pages_beyond_page_count(None, 9), 0);
 }
 
@@ -232,7 +281,14 @@ const MAGNET: &str = "magnet:?xt=urn:btih:EE33E008E78DDE68559CDA46AA36C0A6B301DB
 
 fn cached(title: &str, size: &str, magnet: &str) -> TorrentDetails {
     let d = Utc.with_ymd_and_hms(2026, 2, 4, 12, 8, 3).unwrap();
-    TorrentDetails { title: title.into(), sizeName: size.into(), magnet: magnet.into(), createTime: d, updateTime: d, ..Default::default() }
+    TorrentDetails {
+        title: title.into(),
+        sizeName: size.into(),
+        magnet: magnet.into(),
+        createTime: d,
+        updateTime: d,
+        ..Default::default()
+    }
 }
 
 fn listing(title: &str, size: &str, create: Option<chrono::DateTime<Utc>>) -> TorrentDetails {
@@ -246,35 +302,60 @@ fn listing(title: &str, size: &str, create: Option<chrono::DateTime<Utc>>) -> To
 
 #[test]
 fn should_skip_topic_fetch_same_title_size_and_fresh_magnet_skips() {
-    assert!(parser::should_skip_topic_fetch(Some(&cached(TITLE, SIZE, MAGNET)), &listing(TITLE, SIZE, None)));
+    assert!(parser::should_skip_topic_fetch(
+        Some(&cached(TITLE, SIZE, MAGNET)),
+        &listing(TITLE, SIZE, None)
+    ));
 }
 
 #[test]
 fn should_skip_topic_fetch_title_changed_fetches() {
     let l = listing(&format!("{TITLE} [4k]"), SIZE, None);
-    assert!(!parser::should_skip_topic_fetch(Some(&cached(TITLE, SIZE, MAGNET)), &l));
+    assert!(!parser::should_skip_topic_fetch(
+        Some(&cached(TITLE, SIZE, MAGNET)),
+        &l
+    ));
 }
 
 #[test]
 fn should_skip_topic_fetch_size_changed_fetches() {
-    assert!(!parser::should_skip_topic_fetch(Some(&cached(TITLE, SIZE, MAGNET)), &listing(TITLE, "120 GB", None)));
+    assert!(!parser::should_skip_topic_fetch(
+        Some(&cached(TITLE, SIZE, MAGNET)),
+        &listing(TITLE, "120 GB", None)
+    ));
 }
 
 #[test]
 fn should_skip_topic_fetch_listing_newer_than_magnet_write_fetches() {
-    let l = listing(TITLE, SIZE, Some(Utc.with_ymd_and_hms(2026, 7, 5, 1, 51, 0).unwrap()));
-    assert!(!parser::should_skip_topic_fetch(Some(&cached(TITLE, SIZE, MAGNET)), &l));
+    let l = listing(
+        TITLE,
+        SIZE,
+        Some(Utc.with_ymd_and_hms(2026, 7, 5, 1, 51, 0).unwrap()),
+    );
+    assert!(!parser::should_skip_topic_fetch(
+        Some(&cached(TITLE, SIZE, MAGNET)),
+        &l
+    ));
 }
 
 #[test]
 fn should_skip_topic_fetch_empty_magnet_fetches() {
-    assert!(!parser::should_skip_topic_fetch(Some(&cached(TITLE, SIZE, "")), &listing(TITLE, SIZE, None)));
-    assert!(!parser::should_skip_topic_fetch(None, &listing(TITLE, SIZE, None)));
+    assert!(!parser::should_skip_topic_fetch(
+        Some(&cached(TITLE, SIZE, "")),
+        &listing(TITLE, SIZE, None)
+    ));
+    assert!(!parser::should_skip_topic_fetch(
+        None,
+        &listing(TITLE, SIZE, None)
+    ));
 }
 
 #[test]
 fn should_skip_topic_fetch_nbsp_size_still_equal() {
-    assert!(parser::should_skip_topic_fetch(Some(&cached(TITLE, SIZE, MAGNET)), &listing(TITLE, "101.97\u{00a0}GB", None)));
+    assert!(parser::should_skip_topic_fetch(
+        Some(&cached(TITLE, SIZE, MAGNET)),
+        &listing(TITLE, "101.97\u{00a0}GB", None)
+    ));
 }
 
 #[test]
@@ -289,7 +370,10 @@ fn apply_topic_page_details_html_decodes_magnet_ampersands() {
 #[test]
 fn apply_topic_page_details_med_magnet_link_class_matches() {
     let mut t = TorrentDetails::default();
-    assert!(parser::apply_topic_page_details(&mut t, Some("<a href=\"magnet:?xt=urn:btih:AABB\" class=\"med magnet-link\">")));
+    assert!(parser::apply_topic_page_details(
+        &mut t,
+        Some("<a href=\"magnet:?xt=urn:btih:AABB\" class=\"med magnet-link\">")
+    ));
     assert_eq!(t.magnet, "magnet:?xt=urn:btih:AABB");
 }
 
@@ -351,8 +435,18 @@ fn serial_parses_name_orig_year() {
 #[test]
 fn non_standard_parses_name_and_year() {
     let cases = [
-        ("1105", "Благоухающий цветок / Kaoru Hana wa Rin to Saku [2025, TV, 1080p]", "Благоухаюший цветок", 2025),
-        ("24", "Шоу Бенни Хилла - 76 выпусков (Benny Hill Show) [1979, Комедийное шоу, DVDRip]", "Шоу Бенни Хилла - 76 выпусков", 1979),
+        (
+            "1105",
+            "Благоухающий цветок / Kaoru Hana wa Rin to Saku [2025, TV, 1080p]",
+            "Благоухаюший цветок",
+            2025,
+        ),
+        (
+            "24",
+            "Шоу Бенни Хилла - 76 выпусков (Benny Hill Show) [1979, Комедийное шоу, DVDRip]",
+            "Шоу Бенни Хилла - 76 выпусков",
+            1979,
+        ),
     ];
     for (cat, title, name, year) in cases {
         let t = single(title, cat);
@@ -365,8 +459,16 @@ fn non_standard_parses_name_and_year() {
 #[test]
 fn sport_parses_as_sport_with_year_in_brackets() {
     let cases = [
-        ("Футбол. Чемпионат мира [2026, Спорт, WEBRip]", "Футбол. Чемпионат мира", 2026),
-        ("XXXII Летние Олимпийские Игры / Церемония закрытия [2021, Олимпиада, IPTV]", "XXXII Летние Олимпийские Игры", 2021),
+        (
+            "Футбол. Чемпионат мира [2026, Спорт, WEBRip]",
+            "Футбол. Чемпионат мира",
+            2026,
+        ),
+        (
+            "XXXII Летние Олимпийские Игры / Церемония закрытия [2021, Олимпиада, IPTV]",
+            "XXXII Летние Олимпийские Игры",
+            2021,
+        ),
     ];
     for (title, name, year) in cases {
         let t = single(title, "1392");

@@ -22,19 +22,33 @@ fn m(row: &str, pattern: &str, index: usize) -> String {
 pub fn parse_torrent_list_from_html(html: &str, base_host: &str, page: i32) -> Vec<TorrentDetails> {
     let mut torrents = Vec::new();
     let decoded = tparse::replace_bad_names(&html_decode(&html.replace("&nbsp;", "")));
-    for row in decoded.split("class=\"torrent-item torrent-item-medium panel\"").skip(1) {
+    for row in decoded
+        .split("class=\"torrent-item torrent-item-medium panel\"")
+        .skip(1)
+    {
         if is_blank(row) {
             continue;
         }
 
-        let parsed = if rx::is_match(row, "(Добавл|Обновл)[^<]+</span>[0-9]+ [^ ]+ [0-9]{4}") {
-            tparse::parse_create_time(&m(row, ">(Добавл|Обновл)[^<]+</span>([0-9]+ [^ ]+ [0-9]{4})", 2), "dd.MM.yyyy")
+        let parsed = if rx::is_match(row, "(Добавл|Обновл)[^<]+</span>[0-9]+ [^ ]+ [0-9]{4}")
+        {
+            tparse::parse_create_time(
+                &m(
+                    row,
+                    ">(Добавл|Обновл)[^<]+</span>([0-9]+ [^ ]+ [0-9]{4})",
+                    2,
+                ),
+                "dd.MM.yyyy",
+            )
         } else {
             let date = m(row, "(Добавл|Обновл)[^<]+</span>([^\n]+) в", 2);
             if is_blank(&date) {
                 continue;
             }
-            tparse::parse_create_time(&format!("{date} {}", chrono::Local::now().year()), "dd.MM.yyyy")
+            tparse::parse_create_time(
+                &format!("{date} {}", chrono::Local::now().year()),
+                "dd.MM.yyyy",
+            )
         };
         let create_time = match parsed {
             Some(t) => t,
@@ -91,7 +105,12 @@ pub fn parse_torrent_list_from_html(html: &str, base_host: &str, page: i32) -> V
         };
 
         if is_blank(&name) {
-            name = rx::split_i(&title, r"(\[|\/|\(|\|)").into_iter().next().unwrap_or_default().trim().to_string();
+            name = rx::split_i(&title, r"(\[|\/|\(|\|)")
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
         }
 
         if !is_blank(&name) {

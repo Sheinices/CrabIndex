@@ -3,6 +3,7 @@
 
 //! Megapeer browse page parsing and the rate-limited browse fetch.
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use once_cell::sync::Lazy;
@@ -62,7 +63,9 @@ pub fn last_page_from_html(html: &str) -> i32 {
     if html.trim().is_empty() {
         return 0;
     }
-    let Some(total) = rx::captures(html, TOTAL_COUNT_RE).and_then(|c| c.get(1).and_then(|x| x.as_str().parse::<i32>().ok())) else {
+    let Some(total) = rx::captures(html, TOTAL_COUNT_RE)
+        .and_then(|c| c.get(1).and_then(|x| x.as_str().parse::<i32>().ok()))
+    else {
         return 0;
     };
     if total < 0 {
@@ -83,9 +86,16 @@ fn next_parse_delay_ms() -> u64 {
 
 /// Fetch a browse page with the 30/60/90s delay cycle and up to 3 attempts.
 /// Only one browse runs at a time; a concurrent call returns `Ok(None)` immediately.
-pub async fn get_megapeer_browse_page(url: &str, cat: &str, ct: &CancellationToken) -> Result<Option<String>, Cancelled> {
+pub async fn get_megapeer_browse_page(
+    url: &str,
+    cat: &str,
+    ct: &CancellationToken,
+) -> Result<Option<String>, Cancelled> {
     let Ok(_permit) = BROWSE_LOCK.try_acquire() else {
-        parser_log::write("megapeer", "GetMegapeerBrowsePage skipped: browse already in progress");
+        parser_log::write(
+            "megapeer",
+            "GetMegapeerBrowsePage skipped: browse already in progress",
+        );
         return Ok(None);
     };
     let c = conf();
@@ -130,10 +140,17 @@ pub async fn get_megapeer_browse_page(url: &str, cat: &str, ct: &CancellationTok
 /// Fetch + parse one browse page; rows without a cached identical title get a magnet from
 /// their .torrent download. `Ok(false)` when the page could not be fetched.
 pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result<bool, Cancelled> {
-    let url = format!("{}/browse.php?cat={cat}&page={page}", conf().Megapeer.rq_host());
+    let attempt = ListingAttempt::new(super::TRACKER_NAME, Some(&ct));
+    let url = format!(
+        "{}/browse.php?cat={cat}&page={page}",
+        conf().Megapeer.rq_host()
+    );
     let html = get_megapeer_browse_page(&url, &cat, &ct).await?;
-    let Some(html) = html.filter(|h| looks_like_browse_page(h)) else { return Ok(false) };
+    let Some(html) = html.filter(|h| looks_like_browse_page(h)) else {
+        return Ok(false);
+    };
 
+    attempt.finish(true);
     let torrents = parse_torrents_from_page(&html, &cat);
     common::add_or_update_async(torrents, |mut t, cached| async move {
         if let Some(c) = cached {
@@ -142,7 +159,11 @@ pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result
             }
         }
         let host = conf().Megapeer.host.clone();
-        let data = net::download(&format!("{host}/download/{}", t.download_id), &Req::new().referer(host.clone()).timeout(30)).await?;
+        let data = net::download(
+            &format!("{host}/download/{}", t.download_id),
+            &Req::new().referer(host.clone()).timeout(30),
+        )
+        .await?;
         let magnet = bencode::magnet(&data)?;
         if magnet.trim().is_empty() {
             return None;
@@ -158,7 +179,10 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<MegapeerDetails> {
     let mut torrents = Vec::new();
 
     for row in html.split("class=\"table_fon\"").skip(1) {
-        let Some(create_time) = tparse::parse_create_time(&m(row, "<td>([0-9]+ [^ ]+ [0-9]+)</td>\\s*<td[^>]*>", 1), "dd.MM.yy") else {
+        let Some(create_time) = tparse::parse_create_time(
+            &m(row, "<td>([0-9]+ [^ ]+ [0-9]+)</td>\\s*<td[^>]*>", 1),
+            "dd.MM.yy",
+        ) else {
             continue;
         };
 
@@ -167,7 +191,9 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<MegapeerDetails> {
         if !nb(&title) {
             title = m(row, "class=\"url\">([^<]+)</a></td>", 1);
         }
-        let size_name = m(row, "<td align=\"right\">([^<\n\r]+)", 1).trim().to_string();
+        let size_name = m(row, "<td align=\"right\">([^<\n\r]+)", 1)
+            .trim()
+            .to_string();
         if !nb(&title) {
             continue;
         }
@@ -236,15 +262,24 @@ fn parse_title(cat: &str, title: &str) -> (String, String, i32) {
             (x[1].clone(), String::new(), year(&x[2]))
         }
         "6" => {
-            let x = g(title, r"^([^/]+) / [^/]+ / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+            let x = g(
+                title,
+                r"^([^/]+) / [^/]+ / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+            );
             if three_ok(&x, 1, 2, 3) {
                 return (x[1].clone(), x[2].clone(), year(&x[3]));
             }
-            let x = g(title, r"^([^/]+) / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+            let x = g(
+                title,
+                r"^([^/]+) / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+            );
             if three_ok(&x, 1, 2, 3) {
                 return (x[1].clone(), x[2].clone(), year(&x[3]));
             }
-            let x = g(title, r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+            let x = g(
+                title,
+                r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+            );
             (x[1].clone(), x[2].clone(), year(&x[3]))
         }
         "5" => {
@@ -255,11 +290,17 @@ fn parse_title(cat: &str, title: &str) -> (String, String, i32) {
             let brackets = title.contains('[') && title.contains(']');
             if title.contains(" / ") {
                 if brackets {
-                    let x = g(title, r"^([^/]+) / ([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+                    let x = g(
+                        title,
+                        r"^([^/]+) / ([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+                    );
                     if three_ok(&x, 1, 2, 3) {
                         return (x[1].clone(), x[3].clone(), year(&x[4]));
                     }
-                    let x = g(title, r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+                    let x = g(
+                        title,
+                        r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+                    );
                     (x[1].clone(), x[2].clone(), year(&x[3]))
                 } else {
                     let x = g(title, r"^([^/]+) / ([^/]+) / ([^/\(]+) \(([0-9]{4})\)");

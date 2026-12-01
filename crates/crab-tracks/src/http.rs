@@ -85,7 +85,11 @@ pub fn stats_csv(json: &str) -> String {
         let cell = |v: &Value| match v {
             Value::String(s) => {
                 let s = s.replace('"', "\"\"");
-                if s.contains([',', '"', '\n']) { format!("\"{s}\"") } else { s }
+                if s.contains([',', '"', '\n']) {
+                    format!("\"{s}\"")
+                } else {
+                    s
+                }
             }
             Value::Null => String::new(),
             other => other.to_string(),
@@ -107,19 +111,36 @@ pub fn stats_csv(json: &str) -> String {
 }
 
 async fn stats_torrents(Query(q): Query<StatsQuery>) -> Response {
-    let body = if conf().openstats { blocking(stats::read_all_json).await.unwrap_or_else(|| "[]".into()) } else { "[]".into() };
-    if q.format.as_deref().map(|f| f.eq_ignore_ascii_case("csv")).unwrap_or(false) {
+    let body = if conf().openstats {
+        blocking(stats::read_all_json)
+            .await
+            .unwrap_or_else(|| "[]".into())
+    } else {
+        "[]".into()
+    };
+    if q.format
+        .as_deref()
+        .map(|f| f.eq_ignore_ascii_case("csv"))
+        .unwrap_or(false)
+    {
         let csv = stats_csv(&body);
         return (
             [
                 (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
-                (header::CONTENT_DISPOSITION, "attachment; filename=\"crabindex-trackers.csv\"".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"crabindex-trackers.csv\"".to_string(),
+                ),
             ],
             csv,
         )
             .into_response();
     }
-    ([(header::CONTENT_TYPE, "application/json; charset=utf-8")], body).into_response()
+    (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -134,7 +155,9 @@ async fn stats_history(Query(q): Query<HistoryQuery>) -> Response {
         return axum::Json(json!({ "days": [], "trackers": {} })).into_response();
     }
     let n = q.days.unwrap_or(30);
-    let v = blocking(move || stats::history_json(n)).await.unwrap_or(json!({ "days": [], "trackers": {} }));
+    let v = blocking(move || stats::history_json(n))
+        .await
+        .unwrap_or(json!({ "days": [], "trackers": {} }));
     axum::Json(v).into_response()
 }
 
@@ -150,8 +173,14 @@ pub fn tracks_stats_payload(include_torrent_db: bool, refresh: bool) -> Value {
     let stats = stats_cache::get_export_stats(include_torrent_db, refresh);
     obj(vec![
         ("ok", Some(json!(true))),
-        ("updatedAt", date_value(stats_cache::stats_cache_updated_at())),
-        ("fromCache", Some(json!(stats_cache::last_export_stats_from_cache()))),
+        (
+            "updatedAt",
+            date_value(stats_cache::stats_cache_updated_at()),
+        ),
+        (
+            "fromCache",
+            Some(json!(stats_cache::last_export_stats_from_cache())),
+        ),
         ("stats", Some(json!(stats))),
     ])
 }
@@ -173,13 +202,21 @@ async fn stats_meta() -> Response {
     }
     let updated_at = match stats::last_collected_at() {
         Some(d) => Some(d),
-        None => blocking(stats::try_read_stats_meta_updated_at).await.flatten(),
+        None => blocking(stats::try_read_stats_meta_updated_at)
+            .await
+            .flatten(),
     };
     Json(obj(vec![
         ("ok", Some(json!(true))),
         ("updatedAt", date_value(updated_at)),
-        ("updatedAtLocal", updated_at.map(|d| Value::String(format_local(&d)))),
-        ("tracksStatsUpdatedAt", date_value(stats_cache::stats_cache_updated_at())),
+        (
+            "updatedAtLocal",
+            updated_at.map(|d| Value::String(format_local(&d))),
+        ),
+        (
+            "tracksStatsUpdatedAt",
+            date_value(stats_cache::stats_cache_updated_at()),
+        ),
     ]))
     .into_response()
 }
@@ -199,13 +236,20 @@ pub mod admin {
 
     /// Export all tracks to `dir` (`{aa}/{b}/{hash}.json`). `dry_run` = stats only;
     /// otherwise runs in the background unless `background` is false.
-    pub fn export_tracks(dir: &str, dry_run: bool, include_torrent_db: bool, background: bool) -> Result<Value, export::InvalidOutputDir> {
+    pub fn export_tracks(
+        dir: &str,
+        dry_run: bool,
+        include_torrent_db: bool,
+        background: bool,
+    ) -> Result<Value, export::InvalidOutputDir> {
         if dry_run || !background {
             let result = export::export_all(dir, dry_run, include_torrent_db, None)?;
             return Ok(json!({ "ok": true, "result": result }));
         }
         if !export::try_start_export(dir, include_torrent_db)? {
-            return Ok(json!({ "ok": false, "alreadyRunning": true, "status": export::get_export_job_status() }));
+            return Ok(
+                json!({ "ok": false, "alreadyRunning": true, "status": export::get_export_job_status() }),
+            );
         }
         Ok(json!({ "ok": true, "started": true, "status": export::get_export_job_status() }))
     }
@@ -216,7 +260,12 @@ pub mod admin {
 
     /// Backfill `Data/tracks` (legacy migration + missing tracks from FileDB).
     pub fn backfill_tracks(dry_run: bool, migrate_legacy: bool, include_torrent_db: bool) -> Value {
-        let result = export::backfill_tracks(paths::TRACKS_DIR, dry_run, include_torrent_db, migrate_legacy);
+        let result = export::backfill_tracks(
+            paths::TRACKS_DIR,
+            dry_run,
+            include_torrent_db,
+            migrate_legacy,
+        );
         json!({ "ok": true, "result": result })
     }
 }
@@ -240,7 +289,10 @@ struct ExportQuery {
 }
 
 async fn dev_export_tracks(Query(q): Query<ExportQuery>) -> Response {
-    let dir = q.dir.clone().unwrap_or_else(|| DEFAULT_EXPORT_DIR.to_string());
+    let dir = q
+        .dir
+        .clone()
+        .unwrap_or_else(|| DEFAULT_EXPORT_DIR.to_string());
     let dry_run = qbool(&q.dryrun, false);
     let include = qbool(&q.includetorrentdb, true);
     let background = qbool(&q.background, true);

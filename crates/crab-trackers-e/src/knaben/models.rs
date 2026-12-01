@@ -34,7 +34,10 @@ pub struct KnabenApiRequest {
     pub hide_unsafe: bool,
     #[serde(rename = "hide_xxx")]
     pub hide_xxx: bool,
-    #[serde(rename = "seconds_since_last_seen", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "seconds_since_last_seen",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub seconds_since_last_seen: Option<i32>,
 }
 
@@ -93,7 +96,11 @@ pub struct KnabenHit {
 
 fn opt_hits<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<KnabenHit>>, D::Error> {
     Ok(match Value::deserialize(d)? {
-        Value::Array(a) => Some(a.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect()),
+        Value::Array(a) => Some(
+            a.into_iter()
+                .filter_map(|x| serde_json::from_value(x).ok())
+                .collect(),
+        ),
         _ => None,
     })
 }
@@ -144,7 +151,10 @@ pub struct KnabenBackfillState {
     pub TotalAdded: i32,
     #[serde(deserialize_with = "de::i32")]
     pub TotalUpdated: i32,
-    #[serde(serialize_with = "ser_updated_at", deserialize_with = "crab_core::time::net::deserialize")]
+    #[serde(
+        serialize_with = "ser_updated_at",
+        deserialize_with = "crab_core::time::net::deserialize"
+    )]
     pub UpdatedAt: DateTime<Utc>,
 }
 

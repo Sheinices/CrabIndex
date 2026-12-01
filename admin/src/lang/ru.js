@@ -957,6 +957,8 @@ export default {
   issue_login_missing_text: 'У трекера не заданы ни cookie, ни логин с паролем. Без них страницы раздач недоступны, новые раздачи не добавляются.',
   issue_login_failed_title: '{tracker}: вход не удался',
   issue_login_failed_text: '{error}',
+  issue_parser_pages_failed_title: '{tracker}: ошибки чтения страниц ({failures} подряд)',
+  issue_parser_pages_failed_text: 'Проверьте журнал парсера. Сигнал снимается после успешной обработки страницы.',
   issue_tracker_stale_title: '{tracker}: нет новых раздач {days} дн.',
   issue_tracker_stale_text: 'Трекер включён и парсится здесь, но новых раздач давно нет. Проверьте лог трекера и расписание cron.',
   issue_fs_tab_crashes_title: 'FlareSolverr: падают вкладки у {host}',

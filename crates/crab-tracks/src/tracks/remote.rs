@@ -45,7 +45,11 @@ pub(crate) enum Outcome<T> {
 }
 
 /// Run `fut` bounded by `dur` and the caller's token.
-pub(crate) async fn guarded<F: Future>(token: &CancellationToken, dur: Duration, fut: F) -> Outcome<F::Output> {
+pub(crate) async fn guarded<F: Future>(
+    token: &CancellationToken,
+    dur: Duration,
+    fut: F,
+) -> Outcome<F::Output> {
     tokio::select! {
         biased;
         _ = token.cancelled() => Outcome::Cancelled,
@@ -89,7 +93,11 @@ pub fn ffp_timeout(sid: i32, peer_info: Option<&TorrentInfo>) -> Duration {
             return secs(c.tracksffptimeoutnosid);
         }
     }
-    secs(if sid > 0 { c.tracksffptimeout } else { c.tracksffptimeoutnosid })
+    secs(if sid > 0 {
+        c.tracksffptimeout
+    } else {
+        c.tracksffptimeoutnosid
+    })
 }
 
 pub fn ffp_retry_extra() -> usize {
@@ -102,11 +110,15 @@ pub fn min_buffer_bytes() -> i64 {
 
 pub fn analyze_overall_timeout(sid: i32) -> Duration {
     let extra = ffp_retry_extra() as u32;
-    tracks_read_timeout() + tracks_peer_wait_timeout() * 2 + ffp_timeout(sid, None) * (1 + extra) + Duration::from_secs(30)
+    tracks_read_timeout()
+        + tracks_peer_wait_timeout() * 2
+        + ffp_timeout(sid, None) * (1 + extra)
+        + Duration::from_secs(30)
 }
 
 fn has_download_progress(info: Option<&TorrentInfo>) -> bool {
-    info.map(|i| i.bytes_read > 0 || i.connected_seeders > 0).unwrap_or(false)
+    info.map(|i| i.bytes_read > 0 || i.connected_seeders > 0)
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +147,9 @@ pub fn try_acquire_hash_lock(infohash: &str) -> Option<HashLock> {
         return Some(HashLock { key: None });
     }
     let key = infohash.to_lowercase();
-    HASH_LOCKS.insert(key.clone()).then(|| HashLock { key: Some(key) })
+    HASH_LOCKS
+        .insert(key.clone())
+        .then(|| HashLock { key: Some(key) })
 }
 
 pub fn get_in_flight_hashes() -> HashSet<String> {
@@ -154,7 +168,8 @@ pub fn unregister_in_flight(infohash: &str) {
     }
 }
 
-static ANALYZE_GATE: Lazy<Mutex<(Arc<Semaphore>, usize)>> = Lazy::new(|| Mutex::new((Arc::new(Semaphore::new(2)), 0)));
+static ANALYZE_GATE: Lazy<Mutex<(Arc<Semaphore>, usize)>> =
+    Lazy::new(|| Mutex::new((Arc::new(Semaphore::new(2)), 0)));
 
 fn analyze_semaphore() -> Arc<Semaphore> {
     let limit = conf().tracksconcurrency.max(1) as usize;
@@ -200,7 +215,9 @@ pub fn normalize_tsuri_key(tsuri: &str) -> String {
             if let Some(p) = u.port() {
                 authority.push_str(&format!(":{p}"));
             }
-            format!("{}://{}{}", u.scheme(), authority, u.path()).trim_end_matches('/').to_lowercase()
+            format!("{}://{}{}", u.scheme(), authority, u.path())
+                .trim_end_matches('/')
+                .to_lowercase()
         }
         Err(_) => tsuri.to_lowercase(),
     }
@@ -208,13 +225,22 @@ pub fn normalize_tsuri_key(tsuri: &str) -> String {
 
 /// Split `user:pass@` out of the URL (sent as Basic auth instead).
 fn split_userinfo(tsuri: &str) -> (String, Option<(String, String)>) {
-    let Some(scheme_end) = tsuri.find("://") else { return (tsuri.to_string(), None) };
+    let Some(scheme_end) = tsuri.find("://") else {
+        return (tsuri.to_string(), None);
+    };
     let rest = &tsuri[scheme_end + 3..];
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
-    let Some(at) = authority.rfind('@') else { return (tsuri.to_string(), None) };
+    let Some(at) = authority.rfind('@') else {
+        return (tsuri.to_string(), None);
+    };
     let userinfo = &authority[..at];
-    let base = format!("{}{}{}", &tsuri[..scheme_end + 3], &authority[at + 1..], &rest[auth_end..]);
+    let base = format!(
+        "{}{}{}",
+        &tsuri[..scheme_end + 3],
+        &authority[at + 1..],
+        &rest[auth_end..]
+    );
     let parts: Vec<&str> = userinfo.split(':').collect();
     let auth = (parts.len() == 2).then(|| (parts[0].to_string(), parts[1].to_string()));
     (base, auth)
@@ -227,11 +253,13 @@ fn ts_client(tsuri: &str) -> Arc<TsClient> {
     }
     let (base, auth) = split_userinfo(tsuri);
     let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(reqwest::header::ACCEPT, reqwest::header::HeaderValue::from_static("application/json"));
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/json"),
+    );
     let client = reqwest::Client::builder()
         .default_headers(headers)
         .no_proxy()
-        .danger_accept_invalid_certs(true)
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
     let c = Arc::new(TsClient { client, base, auth });
@@ -243,7 +271,10 @@ impl TsClient {
         let mut rb = self
             .client
             .post(format!("{}/torrents", self.base))
-            .header(reqwest::header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            )
             .body(body.to_string());
         if let Some((u, p)) = &self.auth {
             rb = rb.basic_auth(u, Some(p));
@@ -273,8 +304,10 @@ struct ListCacheEntry {
     server_error: bool,
 }
 
-static LIST_CACHE: Lazy<Mutex<HashMap<String, ListCacheEntry>>> = Lazy::new(|| Mutex::new(HashMap::new()));
-static IN_FLIGHT_COUNTS: Lazy<Mutex<HashMap<String, i32>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static LIST_CACHE: Lazy<Mutex<HashMap<String, ListCacheEntry>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static IN_FLIGHT_COUNTS: Lazy<Mutex<HashMap<String, i32>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn invalidate_list_cache(tsuri: &str) {
     LIST_CACHE.lock().remove(&normalize_tsuri_key(tsuri));
@@ -283,7 +316,11 @@ fn invalidate_list_cache(tsuri: &str) {
 pub type ListResult = (Option<Arc<Vec<TorrentInfo>>>, bool);
 
 /// TorrServer torrent list (cached 10s unless `force_refresh`). `(torrents, server_error)`.
-pub async fn get_torrent_list(tsuri: &str, token: &CancellationToken, force_refresh: bool) -> Result<ListResult, Cancelled> {
+pub async fn get_torrent_list(
+    tsuri: &str,
+    token: &CancellationToken,
+    force_refresh: bool,
+) -> Result<ListResult, Cancelled> {
     let key = normalize_tsuri_key(tsuri);
     if !force_refresh {
         if let Some(c) = LIST_CACHE.lock().get(&key) {
@@ -295,7 +332,11 @@ pub async fn get_torrent_list(tsuri: &str, token: &CancellationToken, force_refr
 
     let client = ts_client(tsuri);
     let fut = async {
-        let resp = client.post_torrents(json!({ "action": "list" })).send().await.ok()?;
+        let resp = client
+            .post_torrents(json!({ "action": "list" }))
+            .send()
+            .await
+            .ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -317,19 +358,31 @@ pub async fn get_torrent_list(tsuri: &str, token: &CancellationToken, force_refr
     Ok((entry.torrents, entry.server_error))
 }
 
-pub fn find_torrent_in_list<'a>(torrents: &'a [TorrentInfo], infohash: &str) -> Option<&'a TorrentInfo> {
+pub fn find_torrent_in_list<'a>(
+    torrents: &'a [TorrentInfo],
+    infohash: &str,
+) -> Option<&'a TorrentInfo> {
     if infohash.is_empty() {
         return None;
     }
     let lower = infohash.to_lowercase();
     torrents.iter().find(|t| {
-        t.hash.as_deref().map(|h| !h.is_empty() && h.eq_ignore_ascii_case(infohash)).unwrap_or(false)
-            || t.name.as_deref().map(|n| !n.is_empty() && n.to_lowercase().ends_with(&lower)).unwrap_or(false)
+        t.hash
+            .as_deref()
+            .map(|h| !h.is_empty() && h.eq_ignore_ascii_case(infohash))
+            .unwrap_or(false)
+            || t.name
+                .as_deref()
+                .map(|n| !n.is_empty() && n.to_lowercase().ends_with(&lower))
+                .unwrap_or(false)
     })
 }
 
 fn category_matches(t: &TorrentInfo, expected: &str) -> bool {
-    t.category.as_deref().map(|c| !c.is_empty() && c.eq_ignore_ascii_case(expected)).unwrap_or(false)
+    t.category
+        .as_deref()
+        .map(|c| !c.is_empty() && c.eq_ignore_ascii_case(expected))
+        .unwrap_or(false)
 }
 
 /// Server with the fewest torrents in `trackscategory` (in-flight picks included, random tiebreak).
@@ -344,7 +397,12 @@ pub async fn select_best_server(token: &CancellationToken) -> Result<Option<Stri
         async move {
             let (torrents, err) = get_torrent_list(server, token, false).await?;
             Ok::<_, Cancelled>(match torrents {
-                Some(list) if !err => Some((server.clone(), list.iter().filter(|t| category_matches(t, &expected)).count() as i64)),
+                Some(list) if !err => Some((
+                    server.clone(),
+                    list.iter()
+                        .filter(|t| category_matches(t, &expected))
+                        .count() as i64,
+                )),
                 _ => None,
             })
         }
@@ -363,7 +421,13 @@ pub async fn select_best_server(token: &CancellationToken) -> Result<Option<Stri
     let mut rng = rand::thread_rng();
     let mut ranked: Vec<(i64, u32, String)> = valid
         .into_iter()
-        .map(|(s, n)| (n + *counts.get(&normalize_tsuri_key(&s)).unwrap_or(&0) as i64, rng.gen::<u32>(), s))
+        .map(|(s, n)| {
+            (
+                n + *counts.get(&normalize_tsuri_key(&s)).unwrap_or(&0) as i64,
+                rng.gen::<u32>(),
+                s,
+            )
+        })
         .collect();
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let chosen = ranked.swap_remove(0).2;
@@ -386,7 +450,10 @@ async fn check_torrent_exists_with_category(
 ) -> Result<(bool, Option<String>, bool), Cancelled> {
     let (torrents, server_error) = get_torrent_list(tsuri, token, false).await?;
     if server_error {
-        tlog("Сервер вернул ошибку при запросе списка торрентов", typetask);
+        tlog(
+            "Сервер вернул ошибку при запросе списка торрентов",
+            typetask,
+        );
         return Ok((false, None, true));
     }
     let Some(torrents) = torrents else {
@@ -419,13 +486,22 @@ pub async fn add_torrent_to_server(
     token: &CancellationToken,
     typetask: Option<i32>,
 ) -> Result<AddOutcome, Cancelled> {
-    let (exists, actual, server_error) = check_torrent_exists_with_category(tsuri, infohash, token, typetask).await?;
+    let (exists, actual, server_error) =
+        check_torrent_exists_with_category(tsuri, infohash, token, typetask).await?;
     if server_error {
-        return Ok(AddOutcome { server_error: true, ..Default::default() });
+        return Ok(AddOutcome {
+            server_error: true,
+            ..Default::default()
+        });
     }
     if exists {
-        let correct = actual.map(|a| a.eq_ignore_ascii_case(expected_category)).unwrap_or(false);
-        return Ok(AddOutcome { exists_in_correct_category: correct, ..Default::default() });
+        let correct = actual
+            .map(|a| a.eq_ignore_ascii_case(expected_category))
+            .unwrap_or(false);
+        return Ok(AddOutcome {
+            exists_in_correct_category: correct,
+            ..Default::default()
+        });
     }
 
     let client = ts_client(tsuri);
@@ -443,25 +519,49 @@ pub async fn add_torrent_to_server(
         Outcome::Timeout => {
             tlog("Таймаут при добавлении торрента на сервер", typetask);
             // The add may have landed before the timeout - the hash still needs a rem.
-            Ok(AddOutcome { server_error: true, add_attempted: true, ..Default::default() })
+            Ok(AddOutcome {
+                server_error: true,
+                add_attempted: true,
+                ..Default::default()
+            })
         }
         Outcome::Done(Err(e)) => {
-            tlog(format!("Ошибка при добавлении торрента на сервере: {e}"), typetask);
-            Ok(AddOutcome { server_error: true, add_attempted: true, ..Default::default() })
+            tlog(
+                format!("Ошибка при добавлении торрента на сервере: {e}"),
+                typetask,
+            );
+            Ok(AddOutcome {
+                server_error: true,
+                add_attempted: true,
+                ..Default::default()
+            })
         }
         Outcome::Done(Ok(status)) if status.is_success() => {
             invalidate_list_cache(tsuri);
-            Ok(AddOutcome { added: true, add_attempted: true, ..Default::default() })
+            Ok(AddOutcome {
+                added: true,
+                add_attempted: true,
+                ..Default::default()
+            })
         }
         Outcome::Done(Ok(status)) => {
-            tlog(format!("Ошибка при добавлении торрента ({})", status.as_u16()), typetask);
-            Ok(AddOutcome { add_attempted: true, ..Default::default() })
+            tlog(
+                format!("Ошибка при добавлении торрента ({})", status.as_u16()),
+                typetask,
+            );
+            Ok(AddOutcome {
+                add_attempted: true,
+                ..Default::default()
+            })
         }
     }
 }
 
 /// Fresh list for the orphan sweep.
-pub async fn get_torrent_list_for_cleanup(tsuri: &str, token: &CancellationToken) -> Result<ListResult, Cancelled> {
+pub async fn get_torrent_list_for_cleanup(
+    tsuri: &str,
+    token: &CancellationToken,
+) -> Result<ListResult, Cancelled> {
     get_torrent_list(tsuri, token, true).await
 }
 
@@ -470,7 +570,8 @@ pub async fn rem_torrent_on_server(tsuri: &str, infohash: &str, typetask: Option
     let client = ts_client(tsuri);
     let post_rem = || async {
         let body = json!({ "action": "rem", "hash": infohash });
-        match tokio::time::timeout(Duration::from_secs(30), client.post_torrents(body).send()).await {
+        match tokio::time::timeout(Duration::from_secs(30), client.post_torrents(body).send()).await
+        {
             Ok(Ok(resp)) => Ok(resp.status().is_success()),
             Ok(Err(e)) => Err(e.to_string()),
             Err(_) => Err("The operation was canceled.".to_string()),
@@ -511,8 +612,18 @@ pub async fn analyze_with_external_api(
     file_id: i32,
 ) -> Result<(Option<FfprobeModel>, i32), FfpError> {
     let timeout = ffp_timeout.unwrap_or_else(|| self::ffp_timeout(1, None));
-    let api_url = format!("{}/ffp/{}/{file_id}", ts_client(tsuri).base, infohash.to_uppercase());
-    tlog(format!("Запрос /ffp/{file_id} для {infohash} (таймаут {:.0}s)...", timeout.as_secs_f64()), typetask);
+    let api_url = format!(
+        "{}/ffp/{}/{file_id}",
+        ts_client(tsuri).base,
+        infohash.to_uppercase()
+    );
+    tlog(
+        format!(
+            "Запрос /ffp/{file_id} для {infohash} (таймаут {:.0}s)...",
+            timeout.as_secs_f64()
+        ),
+        typetask,
+    );
 
     let client = ts_client(tsuri);
     let fut = async {
@@ -530,7 +641,9 @@ pub async fn analyze_with_external_api(
         Outcome::Done(Err(e)) => return Err(FfpError::Http(e.to_string())),
         Outcome::Done(Ok(v)) => v,
     };
-    let Some(body) = body.filter(|b| !crab_core::util::is_blank(b)) else { return Ok((None, status)) };
+    let Some(body) = body.filter(|b| !crab_core::util::is_blank(b)) else {
+        return Ok((None, status));
+    };
     match models::parse_ffprobe(&body) {
         Ok(model) => Ok((model, status)),
         Err(e) => Err(FfpError::Json(e.to_string())),
@@ -547,16 +660,34 @@ pub async fn probe_ffp_with_retries(
     token: &CancellationToken,
     typetask: Option<i32>,
 ) -> Result<(Option<FfprobeModel>, i32, Option<String>), FfpError> {
-    let ids: Vec<i32> = if file_ids.is_empty() { vec![1] } else { file_ids.to_vec() };
+    let ids: Vec<i32> = if file_ids.is_empty() {
+        vec![1]
+    } else {
+        file_ids.to_vec()
+    };
     let mut last_code = 0;
     for file_id in ids {
         if token.is_cancelled() {
             return Err(FfpError::Cancelled);
         }
-        match analyze_with_external_api(tsuri, infohash, token, typetask, Some(ffp_timeout), file_id).await {
+        match analyze_with_external_api(
+            tsuri,
+            infohash,
+            token,
+            typetask,
+            Some(ffp_timeout),
+            file_id,
+        )
+        .await
+        {
             Ok((result, code)) => {
                 last_code = code;
-                if result.as_ref().and_then(|r| r.streams.as_ref()).map(|s| !s.is_empty()).unwrap_or(false) {
+                if result
+                    .as_ref()
+                    .and_then(|r| r.streams.as_ref())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+                {
                     return Ok((result, code, None));
                 }
                 if code != 400 {
@@ -567,7 +698,11 @@ pub async fn probe_ffp_with_retries(
             Err(e) => return Err(e),
         }
     }
-    Ok((None, if last_code > 0 { last_code } else { 400 }, Some("no probeable media file".into())))
+    Ok((
+        None,
+        if last_code > 0 { last_code } else { 400 },
+        Some("no probeable media file".into()),
+    ))
 }
 
 fn poll_delay(deadline: Instant) -> Option<Duration> {
@@ -588,7 +723,13 @@ pub async fn wait_torrent_ready(
 ) -> Result<bool, Cancelled> {
     let timeout = ready_timeout.unwrap_or_else(tracks_read_timeout);
     let deadline = Instant::now() + timeout;
-    tlog(format!("Ожидание готовности торрента {infohash} (до {:.0}s)...", timeout.as_secs_f64()), typetask);
+    tlog(
+        format!(
+            "Ожидание готовности торрента {infohash} (до {:.0}s)...",
+            timeout.as_secs_f64()
+        ),
+        typetask,
+    );
 
     while Instant::now() < deadline {
         if token.is_cancelled() {
@@ -597,7 +738,14 @@ pub async fn wait_torrent_ready(
         let info = get_torrent_from_server(tsuri, infohash, token, typetask).await?;
         if let Some(i) = &info {
             if let Some(fs) = i.file_stats.as_ref().filter(|f| !f.is_empty()) {
-                tlog(format!("Торрент {infohash} готов: file_stats={}, stat={}", fs.len(), i.stat), typetask);
+                tlog(
+                    format!(
+                        "Торрент {infohash} готов: file_stats={}, stat={}",
+                        fs.len(),
+                        i.stat
+                    ),
+                    typetask,
+                );
                 return Ok(true);
             }
             if i.stat == 3 {
@@ -612,7 +760,10 @@ pub async fn wait_torrent_ready(
     }
 
     tlog(
-        format!("Торрент {infohash} не получил file_stats за {:.0}s - проверяем сиды перед /ffp", timeout.as_secs_f64()),
+        format!(
+            "Торрент {infohash} не получил file_stats за {:.0}s - проверяем сиды перед /ffp",
+            timeout.as_secs_f64()
+        ),
         typetask,
     );
     Ok(false)
@@ -628,7 +779,13 @@ pub async fn wait_download_progress(
 ) -> Result<bool, Cancelled> {
     let timeout = progress_timeout.unwrap_or_else(tracks_peer_wait_timeout);
     let deadline = Instant::now() + timeout;
-    tlog(format!("Проверка прогресса загрузки {infohash} (до {:.0}s)...", timeout.as_secs_f64()), typetask);
+    tlog(
+        format!(
+            "Проверка прогресса загрузки {infohash} (до {:.0}s)...",
+            timeout.as_secs_f64()
+        ),
+        typetask,
+    );
 
     while Instant::now() < deadline {
         if token.is_cancelled() {
@@ -638,7 +795,10 @@ pub async fn wait_download_progress(
         if has_download_progress(info.as_ref()) {
             if let Some(i) = &info {
                 tlog(
-                    format!("Торрент {infohash}: прогресс загрузки (seeders={}, bytes_read={})", i.connected_seeders, i.bytes_read),
+                    format!(
+                        "Торрент {infohash}: прогресс загрузки (seeders={}, bytes_read={})",
+                        i.connected_seeders, i.bytes_read
+                    ),
                     typetask,
                 );
             }
@@ -648,7 +808,10 @@ pub async fn wait_download_progress(
         sleep(d, token).await?;
     }
 
-    tlog(format!("Торрент {infohash}: нет сидов/данных - пропуск /ffp"), typetask);
+    tlog(
+        format!("Торрент {infohash}: нет сидов/данных - пропуск /ffp"),
+        typetask,
+    );
     Ok(false)
 }
 
@@ -669,17 +832,30 @@ pub async fn wait_media_buffer(
     let mut last_loaded: i64 = -1;
     let mut stall_polls = 0;
 
-    tlog(format!("Ожидание буфера {infohash} (мин. {min_bytes} bytes, до {:.0}s)...", timeout.as_secs_f64()), typetask);
+    tlog(
+        format!(
+            "Ожидание буфера {infohash} (мин. {min_bytes} bytes, до {:.0}s)...",
+            timeout.as_secs_f64()
+        ),
+        typetask,
+    );
 
     while Instant::now() < deadline {
         if token.is_cancelled() {
             return Err(Cancelled);
         }
         let info = get_torrent_from_server(tsuri, infohash, token, typetask).await?;
-        let loaded = info.as_ref().map(|i| i.loaded_size.max(i.bytes_read)).unwrap_or(0).max(0);
+        let loaded = info
+            .as_ref()
+            .map(|i| i.loaded_size.max(i.bytes_read))
+            .unwrap_or(0)
+            .max(0);
 
         if loaded >= min_bytes {
-            tlog(format!("Торрент {infohash}: буфер готов (loaded={loaded})"), typetask);
+            tlog(
+                format!("Торрент {infohash}: буфер готов (loaded={loaded})"),
+                typetask,
+            );
             return Ok(true);
         }
 
@@ -687,14 +863,23 @@ pub async fn wait_media_buffer(
             Some(i) if i.connected_seeders == 0 && i.download_speed == 0 && loaded > 0 => {
                 stall_polls += 1;
                 if stall_polls >= 3 {
-                    tlog(format!("Торрент {infohash}: загрузка остановилась (loaded={loaded})"), typetask);
+                    tlog(
+                        format!("Торрент {infohash}: загрузка остановилась (loaded={loaded})"),
+                        typetask,
+                    );
                     return Ok(loaded > 0);
                 }
             }
             _ => stall_polls = 0,
         }
 
-        if loaded == last_loaded && info.as_ref().map(|i| i.connected_seeders == 0).unwrap_or(false) && loaded == 0 {
+        if loaded == last_loaded
+            && info
+                .as_ref()
+                .map(|i| i.connected_seeders == 0)
+                .unwrap_or(false)
+            && loaded == 0
+        {
             break;
         }
         last_loaded = loaded;
@@ -703,7 +888,10 @@ pub async fn wait_media_buffer(
         sleep(d, token).await?;
     }
 
-    tlog(format!("Торрент {infohash}: буфер не достигнут ({min_bytes} bytes)"), typetask);
+    tlog(
+        format!("Торрент {infohash}: буфер не достигнут ({min_bytes} bytes)"),
+        typetask,
+    );
     Ok(false)
 }
 
@@ -716,7 +904,11 @@ pub async fn get_torrent_from_server(
 ) -> Result<Option<TorrentInfo>, Cancelled> {
     let client = ts_client(tsuri);
     let fut = async {
-        let resp = client.post_torrents(json!({ "action": "get", "hash": infohash })).send().await.map_err(|e| e.to_string())?;
+        let resp = client
+            .post_torrents(json!({ "action": "get", "hash": infohash }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -746,13 +938,24 @@ pub async fn get_torrent_from_server(
 }
 
 /// Remove the torrent from TorrServer when we own it (added it or it was already in our category).
-pub async fn cleanup_torrent(tsuri: &str, infohash: &str, typetask: Option<i32>, owned_in_category: bool) {
+pub async fn cleanup_torrent(
+    tsuri: &str,
+    infohash: &str,
+    typetask: Option<i32>,
+    owned_in_category: bool,
+) {
     if !owned_in_category {
-        tlog(format!("Торрент {infohash}: rem пропущен (не добавляли / чужая категория)."), typetask);
+        tlog(
+            format!("Торрент {infohash}: rem пропущен (не добавляли / чужая категория)."),
+            typetask,
+        );
         return;
     }
     if rem_torrent_on_server(tsuri, infohash, typetask).await {
-        tlog(format!("Торрент {infohash} успешно удален с сервера"), typetask);
+        tlog(
+            format!("Торрент {infohash} успешно удален с сервера"),
+            typetask,
+        );
     } else {
         tlog(format!("Ошибка при удалении торрента {infohash}"), typetask);
     }
@@ -774,7 +977,13 @@ mod tests {
 
     #[test]
     fn tsuri_key() {
-        assert_eq!(normalize_tsuri_key("http://127.0.0.1:8090/"), "http://127.0.0.1:8090");
-        assert_eq!(normalize_tsuri_key("HTTP://Host:8090/X/"), "http://host:8090/x");
+        assert_eq!(
+            normalize_tsuri_key("http://127.0.0.1:8090/"),
+            "http://127.0.0.1:8090"
+        );
+        assert_eq!(
+            normalize_tsuri_key("HTTP://Host:8090/X/"),
+            "http://host:8090/x"
+        );
     }
 }

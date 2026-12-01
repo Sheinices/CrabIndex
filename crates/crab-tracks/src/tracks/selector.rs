@@ -5,14 +5,26 @@
 
 use super::models::TorrentFileStat;
 
-const VIDEO_EXTENSIONS: [&str; 10] = [".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".wmv", ".webm", ".mov", ".mpg", ".mpeg"];
+const VIDEO_EXTENSIONS: [&str; 10] = [
+    ".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".wmv", ".webm", ".mov", ".mpg", ".mpeg",
+];
 
-const EXCLUDED_PATH_FRAGMENTS: [&str; 7] = [".sample.", "/sample/", "\\sample\\", "proof", "trailer", "preview", "screenshot"];
+const EXCLUDED_PATH_FRAGMENTS: [&str; 7] = [
+    ".sample.",
+    "/sample/",
+    "\\sample\\",
+    "proof",
+    "trailer",
+    "preview",
+    "screenshot",
+];
 
 /// Up to `max_count` file ids ordered by probe priority (largest video first).
 /// Falls back to the largest file, then to id 1.
 pub fn select_file_ids(file_stats: Option<&[TorrentFileStat]>, max_count: usize) -> Vec<i32> {
-    let Some(files) = file_stats.filter(|f| !f.is_empty()) else { return vec![1] };
+    let Some(files) = file_stats.filter(|f| !f.is_empty()) else {
+        return vec![1];
+    };
     let limit = max_count.max(1);
 
     let mut ranked: Vec<&TorrentFileStat> = files
@@ -48,7 +60,10 @@ pub fn select_file_ids(file_stats: Option<&[TorrentFileStat]>, max_count: usize)
 }
 
 fn path_len(f: &TorrentFileStat) -> usize {
-    f.path.as_deref().map(|p| p.encode_utf16().count()).unwrap_or(0)
+    f.path
+        .as_deref()
+        .map(|p| p.encode_utf16().count())
+        .unwrap_or(0)
 }
 
 pub fn is_video_candidate(path: &str) -> bool {

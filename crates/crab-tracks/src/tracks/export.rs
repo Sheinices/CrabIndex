@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use super::db::{self, DATABASE};
 use super::models::{
-    self, format_utc, ErrorSample, TracksBackfillResult, TracksExportJobStatus, TracksExportResult, TracksExportStats,
+    self, format_utc, ErrorSample, TracksBackfillResult, TracksExportJobStatus, TracksExportResult,
+    TracksExportStats,
 };
 use super::paths::{self, is_valid_infohash};
 use super::{index, stats_cache};
@@ -39,15 +40,22 @@ impl std::fmt::Display for InvalidOutputDir {
 /// Absolute export directory; must stay under `Data/`.
 pub fn resolve_export_output_dir(output_dir: &str) -> Result<String, InvalidOutputDir> {
     if crab_core::util::is_blank(output_dir) {
-        return Err(InvalidOutputDir("Export output directory is required.".into()));
+        return Err(InvalidOutputDir(
+            "Export output directory is required.".into(),
+        ));
     }
     if output_dir.contains('\0') {
-        return Err(InvalidOutputDir("Export output directory contains invalid path characters.".into()));
+        return Err(InvalidOutputDir(
+            "Export output directory contains invalid path characters.".into(),
+        ));
     }
-    let full = paths::full_path(output_dir).ok_or_else(|| InvalidOutputDir("Export output directory is not a valid path.".into()))?;
+    let full = paths::full_path(output_dir)
+        .ok_or_else(|| InvalidOutputDir("Export output directory is not a valid path.".into()))?;
     let full = full.to_string_lossy().to_string();
     if !paths::is_path_within_directory("Data", &full) {
-        return Err(InvalidOutputDir("Export output directory must be inside Data.".into()));
+        return Err(InvalidOutputDir(
+            "Export output directory must be inside Data.".into(),
+        ));
     }
     Ok(full)
 }
@@ -62,12 +70,22 @@ pub fn collect_all(include_torrent_db: bool) -> TrackMap {
     result
 }
 
-pub fn collect_all_into(result: &mut TrackMap, mut stats: Option<&mut TracksExportStats>, include_torrent_db: bool) {
+pub fn collect_all_into(
+    result: &mut TrackMap,
+    mut stats: Option<&mut TracksExportStats>,
+    include_torrent_db: bool,
+) {
     collect_from_tracks_dir(paths::TRACKS_DIR, result, stats.as_deref_mut());
 
     for e in DATABASE.iter() {
         let key = e.key().to_lowercase();
-        if e.value().streams.as_ref().map(|s| !s.is_empty()).unwrap_or(false) && !result.contains_key(&key) {
+        if e.value()
+            .streams
+            .as_ref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+            && !result.contains_key(&key)
+        {
             result.insert(key, e.value().clone());
             if let Some(s) = stats.as_deref_mut() {
                 s.fromMemory += 1;
@@ -80,7 +98,11 @@ pub fn collect_all_into(result: &mut TrackMap, mut stats: Option<&mut TracksExpo
     }
 }
 
-fn collect_from_tracks_dir(tracks_dir: &str, result: &mut TrackMap, mut stats: Option<&mut TracksExportStats>) {
+fn collect_from_tracks_dir(
+    tracks_dir: &str,
+    result: &mut TrackMap,
+    mut stats: Option<&mut TracksExportStats>,
+) {
     paths::walk_tracks_dir(tracks_dir, |e| {
         if let Some(s) = stats.as_deref_mut() {
             s.filesScanned += 1;
@@ -94,26 +116,30 @@ fn collect_from_tracks_dir(tracks_dir: &str, result: &mut TrackMap, mut stats: O
             }
             return;
         }
-        let parsed = std::fs::read_to_string(&e.path).ok().and_then(|t| models::parse_ffprobe(&t).ok());
+        let parsed = std::fs::read_to_string(&e.path)
+            .ok()
+            .and_then(|t| models::parse_ffprobe(&t).ok());
         match parsed {
             None => {
                 if let Some(s) = stats.as_deref_mut() {
                     s.readErrors += 1;
                 }
             }
-            Some(m) => match m.filter(|m| m.streams.as_ref().map(|s| !s.is_empty()).unwrap_or(false)) {
-                None => {
-                    if let Some(s) = stats.as_deref_mut() {
-                        s.emptyStreams += 1;
+            Some(m) => {
+                match m.filter(|m| m.streams.as_ref().map(|s| !s.is_empty()).unwrap_or(false)) {
+                    None => {
+                        if let Some(s) = stats.as_deref_mut() {
+                            s.emptyStreams += 1;
+                        }
+                    }
+                    Some(m) => {
+                        result.insert(e.infohash, Arc::new(m));
+                        if let Some(s) = stats.as_deref_mut() {
+                            s.fromTracksFiles += 1;
+                        }
                     }
                 }
-                Some(m) => {
-                    result.insert(e.infohash, Arc::new(m));
-                    if let Some(s) = stats.as_deref_mut() {
-                        s.fromTracksFiles += 1;
-                    }
-                }
-            },
+            }
         }
     });
 }
@@ -126,11 +152,14 @@ fn collect_from_torrent_db(result: &mut TrackMap, mut stats: Option<&mut TracksE
             if let Some(s) = stats.as_deref_mut() {
                 s.torrentsScanned += 1;
             }
-            let Some(ff) = t.ffprobe.as_ref().filter(|f| !f.is_empty()) else { continue };
+            let Some(ff) = t.ffprobe.as_ref().filter(|f| !f.is_empty()) else {
+                continue;
+            };
             if t.magnet.is_empty() {
                 continue;
             }
-            let Some(h) = db::infohash_from_magnet(&t.magnet).filter(|h| is_valid_infohash(h)) else {
+            let Some(h) = db::infohash_from_magnet(&t.magnet).filter(|h| is_valid_infohash(h))
+            else {
                 if let Some(s) = stats.as_deref_mut() {
                     s.magnetErrors += 1;
                 }
@@ -139,7 +168,12 @@ fn collect_from_torrent_db(result: &mut TrackMap, mut stats: Option<&mut TracksE
             if result.contains_key(&h) {
                 continue;
             }
-            result.insert(h, Arc::new(FfprobeModel { streams: Some(ff.clone()) }));
+            result.insert(
+                h,
+                Arc::new(FfprobeModel {
+                    streams: Some(ff.clone()),
+                }),
+            );
             if let Some(s) = stats.as_deref_mut() {
                 s.fromTorrentDb += 1;
             }
@@ -154,7 +188,10 @@ pub fn get_export_job_status() -> TracksExportJobStatus {
 }
 
 /// Start `export_all` in a background thread. `Ok(false)` when an export is already running.
-pub fn try_start_export(output_dir: &str, include_torrent_db: bool) -> Result<bool, InvalidOutputDir> {
+pub fn try_start_export(
+    output_dir: &str,
+    include_torrent_db: bool,
+) -> Result<bool, InvalidOutputDir> {
     let output_dir = resolve_export_output_dir(output_dir)?;
 
     let job = {
@@ -174,32 +211,34 @@ pub fn try_start_export(output_dir: &str, include_torrent_db: bool) -> Result<bo
         job
     };
 
-    let spawn = std::thread::Builder::new().name("tracks-export".into()).spawn({
-        let job = job.clone();
-        move || {
-            let res = export_all(&output_dir, false, include_torrent_db, Some(&job));
-            {
-                let mut g = job.lock();
-                g.running = false;
-                g.completedAt = Some(crab_core::time::now());
-                match res {
-                    Ok(result) => {
-                        g.phase = Some("done".into());
-                        g.written = result.written;
-                        g.writeErrors = result.writeErrors;
-                        g.total = result.stats.as_ref().map(|s| s.total).unwrap_or(0);
-                        g.result = Some(result);
-                    }
-                    Err(e) => {
-                        g.phase = Some("error".into());
-                        g.error = Some(e.0.clone());
-                        log::error(cat::TRACKS_EXPORT, e.0);
+    let spawn = std::thread::Builder::new()
+        .name("tracks-export".into())
+        .spawn({
+            let job = job.clone();
+            move || {
+                let res = export_all(&output_dir, false, include_torrent_db, Some(&job));
+                {
+                    let mut g = job.lock();
+                    g.running = false;
+                    g.completedAt = Some(crab_core::time::now());
+                    match res {
+                        Ok(result) => {
+                            g.phase = Some("done".into());
+                            g.written = result.written;
+                            g.writeErrors = result.writeErrors;
+                            g.total = result.stats.as_ref().map(|s| s.total).unwrap_or(0);
+                            g.result = Some(result);
+                        }
+                        Err(e) => {
+                            g.phase = Some("error".into());
+                            g.error = Some(e.0.clone());
+                            log::error(cat::TRACKS_EXPORT, e.0);
+                        }
                     }
                 }
+                EXPORT_RUNNING.store(false, Ordering::SeqCst);
             }
-            EXPORT_RUNNING.store(false, Ordering::SeqCst);
-        }
-    });
+        });
     if let Err(e) = spawn {
         let mut g = job.lock();
         g.running = false;
@@ -259,7 +298,9 @@ pub fn export_all(
     let _ = std::fs::create_dir_all(&output_dir);
 
     for (hash, model) in &data {
-        let Some(path) = paths::track_layout_path(&output_dir, hash, true).filter(|_| is_valid_infohash(hash)) else {
+        let Some(path) =
+            paths::track_layout_path(&output_dir, hash, true).filter(|_| is_valid_infohash(hash))
+        else {
             result.writeErrors += 1;
             continue;
         };
@@ -279,7 +320,10 @@ pub fn export_all(
             Err(e) => {
                 result.writeErrors += 1;
                 if result.errorSamples.len() < 10 {
-                    result.errorSamples.push(ErrorSample { hash: hash.clone(), error: e.to_string() });
+                    result.errorSamples.push(ErrorSample {
+                        hash: hash.clone(),
+                        error: e.to_string(),
+                    });
                 }
                 if let Some(p) = progress {
                     p.lock().writeErrors = result.writeErrors;
@@ -305,7 +349,12 @@ pub fn export_all(
 }
 
 /// Backfill `tracks_dir`: migrate legacy layouts and write missing tracks from memory/FileDB (blocking).
-pub fn backfill_tracks(tracks_dir: &str, dry_run: bool, include_torrent_db: bool, migrate_legacy: bool) -> TracksBackfillResult {
+pub fn backfill_tracks(
+    tracks_dir: &str,
+    dry_run: bool,
+    include_torrent_db: bool,
+    migrate_legacy: bool,
+) -> TracksBackfillResult {
     let mut result = TracksBackfillResult {
         tracksDir: tracks_dir.to_string(),
         dryRun: dry_run,
@@ -343,8 +392,12 @@ pub fn backfill_tracks(tracks_dir: &str, dry_run: bool, include_torrent_db: bool
             continue;
         }
         let write = (|| {
-            let path = paths::track_layout_path(tracks_dir, hash, true)
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid infohash. (Parameter 'infohash')"))?;
+            let path = paths::track_layout_path(tracks_dir, hash, true).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Invalid infohash. (Parameter 'infohash')",
+                )
+            })?;
             if let Some(dir) = Path::new(&path).parent() {
                 std::fs::create_dir_all(dir)?;
             }
@@ -359,7 +412,10 @@ pub fn backfill_tracks(tracks_dir: &str, dry_run: bool, include_torrent_db: bool
             Err(e) => {
                 result.writeErrors += 1;
                 if result.errorSamples.len() < 10 {
-                    result.errorSamples.push(ErrorSample { hash: hash.clone(), error: e.to_string() });
+                    result.errorSamples.push(ErrorSample {
+                        hash: hash.clone(),
+                        error: e.to_string(),
+                    });
                 }
             }
         }
@@ -377,7 +433,8 @@ pub fn backfill_tracks(tracks_dir: &str, dry_run: bool, include_torrent_db: bool
         "writeErrors": result.writeErrors,
     });
     if let Ok(text) = serde_json::to_string_pretty(&manifest) {
-        let _ = models::write_text_bom(&Path::new(tracks_dir).join("backfill-manifest.json"), &text);
+        let _ =
+            models::write_text_bom(&Path::new(tracks_dir).join("backfill-manifest.json"), &text);
     }
 
     result

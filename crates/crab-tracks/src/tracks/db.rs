@@ -24,7 +24,9 @@ pub fn the_bad(types: &[String]) -> bool {
     if types.is_empty() {
         return true;
     }
-    types.iter().any(|t| t == "sport" || t == "tvshow" || t == "docuserial")
+    types
+        .iter()
+        .any(|t| t == "sport" || t == "tvshow" || t == "docuserial")
 }
 
 /// Lowercase v1 infohash from a magnet link.
@@ -74,7 +76,12 @@ pub fn languages(t: &TorrentDetails, streams: Option<&[FfStream]>) -> Option<Ind
             if s.codec_type.as_deref() != Some("audio") {
                 continue;
             }
-            if let Some(l) = s.tags.as_ref().and_then(|t| t.language.as_ref()).filter(|l| !l.is_empty()) {
+            if let Some(l) = s
+                .tags
+                .as_ref()
+                .and_then(|t| t.language.as_ref())
+                .filter(|l| !l.is_empty())
+            {
                 langs.insert(l.clone());
             }
         }
@@ -95,8 +102,14 @@ pub fn has_track_for_torrent(t: &TorrentDetails) -> bool {
     if t.magnet.is_empty() {
         return false;
     }
-    let Some(infohash) = infohash_from_magnet(&t.magnet) else { return false };
-    if DATABASE.get(&infohash).map(|m| has_streams(&m)).unwrap_or(false) {
+    let Some(infohash) = infohash_from_magnet(&t.magnet) else {
+        return false;
+    };
+    if DATABASE
+        .get(&infohash)
+        .map(|m| has_streams(&m))
+        .unwrap_or(false)
+    {
         return true;
     }
     if index::contains(&infohash) {
@@ -118,7 +131,10 @@ pub fn is_track_index_ready_for_stats() -> bool {
         return true;
     }
     match std::fs::read_dir(dir) {
-        Ok(mut rd) => !rd.any(|e| e.map(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).unwrap_or(false)),
+        Ok(mut rd) => !rd.any(|e| {
+            e.map(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .unwrap_or(false)
+        }),
         Err(_) => false,
     }
 }
@@ -128,7 +144,13 @@ pub fn next_failure_attempt(current_attempt: i32) -> i32 {
     current_attempt + 1
 }
 
-pub fn log_analysis_failure(typetask: i32, infohash: &str, api_status_code: i32, remaining: i32, error_message: Option<&str>) {
+pub fn log_analysis_failure(
+    typetask: i32,
+    infohash: &str,
+    api_status_code: i32,
+    remaining: i32,
+    error_message: Option<&str>,
+) {
     let detail = format!(
         "Анализ треков для {infohash} без результата. Код ответа API: {api_status_code}. Осталось {remaining} попыток."
     );
@@ -175,7 +197,11 @@ impl crab_core::hooks::TracksLookup for Lookup {
         get(magnet, types, memory_only)
     }
 
-    fn languages(&self, t: &TorrentDetails, streams: Option<&[FfStream]>) -> Option<IndexSet<String>> {
+    fn languages(
+        &self,
+        t: &TorrentDetails,
+        streams: Option<&[FfStream]>,
+    ) -> Option<IndexSet<String>> {
         languages(t, streams)
     }
 

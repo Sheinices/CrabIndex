@@ -13,7 +13,10 @@ use axum::Router;
 use crab_core::models::TaskMap;
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
-use crab_core::trackers::{self, cycle, Cancelled, LatestLock, ParseAllStarter, ParseLock, WorkFlag};
+use crab_core::trackers::parse_status::ListingAttempt;
+use crab_core::trackers::{
+    self, cycle, Cancelled, LatestLock, ParseAllStarter, ParseLock, WorkFlag,
+};
 use crab_core::{conf, rx, util};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -33,7 +36,8 @@ fn cycle_path() -> String {
     cycle::cycle_path_for_tracker(TRACKER_NAME)
 }
 
-static TASK_PARSE: Lazy<Mutex<TaskMap>> = Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
+static TASK_PARSE: Lazy<Mutex<TaskMap>> =
+    Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
 static PARSE_ALL_TASK_WORK: WorkFlag = WorkFlag::new();
@@ -64,7 +68,9 @@ fn cookie() -> Option<String> {
 
 async fn take_login() -> bool {
     let c = conf();
-    let Some(client) = common::login_client(10) else { return false };
+    let Some(client) = common::login_client(10) else {
+        return false;
+    };
     let form = [
         ("username", c.Toloka.login.u.clone().unwrap_or_default()),
         ("password", c.Toloka.login.p.clone().unwrap_or_default()),
@@ -73,7 +79,13 @@ async fn take_login() -> bool {
         ("redirect", "index.php?".into()),
         ("login", "Вхід".into()),
     ];
-    let Ok(resp) = client.post(format!("{}/login.php", c.Toloka.host)).header("user-agent", LOGIN_UA).form(&form).send().await else {
+    let Ok(resp) = client
+        .post(format!("{}/login.php", c.Toloka.host))
+        .header("user-agent", LOGIN_UA)
+        .form(&form)
+        .send()
+        .await
+    else {
         return false;
     };
     let (mut sid, mut data) = (String::new(), String::new());
@@ -89,7 +101,11 @@ async fn take_login() -> bool {
         }
     }
     if !util::is_blank(&sid) && !util::is_blank(&data) {
-        common::cache_set(COOKIE_KEY, format!("toloka_sid={sid}; toloka_ssl=1; toloka_data={data};"), Duration::from_secs(3600));
+        common::cache_set(
+            COOKIE_KEY,
+            format!("toloka_sid={sid}; toloka_ssl=1; toloka_data={data};"),
+            Duration::from_secs(3600),
+        );
         return true;
     }
     false
@@ -115,15 +131,28 @@ pub async fn parse(page: i32) -> String {
         let mut log = String::new();
         let sw = Instant::now();
         let base_url = conf().Toloka.host.clone();
-        parser_log::write(TRACKER_NAME, format!("Starting parse page={page}, base: {base_url}"));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Starting parse page={page}, base: {base_url}"),
+        );
         let never = CancellationToken::new();
         for cat in ["16", "96", "19", "139", "32", "173", "174", "44"] {
-            let page_url = if page == 0 { format!("{base_url}/f{cat}") } else { format!("{base_url}/f{cat}-{}?sort=8", page * 45) };
+            let page_url = if page == 0 {
+                format!("{base_url}/f{cat}")
+            } else {
+                format!("{base_url}/f{cat}-{}?sort=8", page * 45)
+            };
             parser_log::write(TRACKER_NAME, format!("Category {cat}: {page_url}"));
             let _ = parse_page(cat, page, &never).await;
             log.push_str(&format!("{cat} - {page}\n"));
         }
-        parser_log::write(TRACKER_NAME, format!("Parse completed successfully (took {:.1}s)", sw.elapsed().as_secs_f64()));
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "Parse completed successfully (took {:.1}s)",
+                sw.elapsed().as_secs_f64()
+            ),
+        );
         if log.trim().is_empty() {
             "ok".into()
         } else {
@@ -135,10 +164,8 @@ pub async fn parse(page: i32) -> String {
 
 const UPDATE_CATS: [&str; 22] = [
     // Українське озвучення
-    "16", "32", "19", "44", "127",
-    // Українське кіно
-    "84", "42", "124", "125",
-    // HD українською
+    "16", "32", "19", "44", "127", // Українське кіно
+    "84", "42", "124", "125", // HD українською
     "96", "173", "139", "174", "140",
     // Документальні фільми українською
     "12", "131", "230", "226", "227", "228", "229",
@@ -151,42 +178,66 @@ pub async fn update_tasks_parse() -> String {
         return "TakeLogin == null".into();
     }
 
-    trackers::run_update_tasks_parse_in_background(TRACKER_NAME, &UPDATE_TASKS_WORK, false, |ct| async move {
-        for cat in UPDATE_CATS {
-            trackers::check(&ct)?;
-            let req = Req::new().timeout(10).cookie_opt(cookie()).cancel(&ct);
-            let Some(html) = net::get(&format!("{}/f{cat}", conf().Toloka.host), &req).await else { continue };
+    trackers::run_update_tasks_parse_in_background(
+        TRACKER_NAME,
+        &UPDATE_TASKS_WORK,
+        false,
+        |ct| async move {
+            for cat in UPDATE_CATS {
+                trackers::check(&ct)?;
+                let req = Req::new().timeout(10).cookie_opt(cookie()).cancel(&ct);
+                let Some(html) = net::get(&format!("{}/f{cat}", conf().Toloka.host), &req).await
+                else {
+                    continue;
+                };
 
-            let page_count = parser::last_page_from_html(&html).max(1);
-            let mut map = TASK_PARSE.lock();
-            let val = map.entry(cat.to_string()).or_default();
-            common::ensure_pages(val, page_count);
-            let pruned = parser::prune_pages_beyond_page_count(Some(val), page_count);
-            if pruned > 0 {
-                parser_log::write(TRACKER_NAME, format!("UpdateTasksParse cat={cat}: pageCount={page_count}, pruned={pruned}, total={}", val.len()));
+                let page_count = parser::last_page_from_html(&html).max(1);
+                let mut map = TASK_PARSE.lock();
+                let val = map.entry(cat.to_string()).or_default();
+                common::ensure_pages(val, page_count);
+                let pruned = parser::prune_pages_beyond_page_count(Some(val), page_count);
+                if pruned > 0 {
+                    parser_log::write(TRACKER_NAME, format!("UpdateTasksParse cat={cat}: pageCount={page_count}, pruned={pruned}, total={}", val.len()));
+                }
             }
-        }
-        persist_task_parse();
-        Ok(())
-    })
+            persist_task_parse();
+            Ok(())
+        },
+    )
 }
 
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(TRACKER_NAME, &PARSE_ALL_TASK_WORK, false, |ct| async move {
-        let res = parse_all_inner(&ct).await;
-        persist_task_parse();
-        res
-    })
+    trackers::run_parse_all_task_in_background(
+        TRACKER_NAME,
+        &PARSE_ALL_TASK_WORK,
+        false,
+        |ct| async move {
+            let res = parse_all_inner(&ct).await;
+            persist_task_parse();
+            res
+        },
+    )
 }
 
 async fn parse_all_inner(ct: &CancellationToken) -> anyhow::Result<()> {
     let (cy, pending) = {
         let mut map = TASK_PARSE.lock();
         let (cy, map_count, pending_count) = cycle::begin_flat_full_run(TRACKER_NAME, &mut map);
-        parser_log::write(TRACKER_NAME, format!("ParseAllTask start {}", cycle::format_start_log(&cy, pending_count, map_count)));
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "ParseAllTask start {}",
+                cycle::format_start_log(&cy, pending_count, map_count)
+            ),
+        );
         let pending: Vec<(String, i32)> = map
             .iter()
-            .flat_map(|(k, v)| v.iter().filter(|p| cycle::is_pending_in_cycle(p, &cy)).map(|p| (k.clone(), p.page)).collect::<Vec<_>>())
+            .flat_map(|(k, v)| {
+                v.iter()
+                    .filter(|p| cycle::is_pending_in_cycle(p, &cy))
+                    .map(|p| (k.clone(), p.page))
+                    .collect::<Vec<_>>()
+            })
             .collect();
         (cy, pending)
     };
@@ -197,17 +248,40 @@ async fn parse_all_inner(ct: &CancellationToken) -> anyhow::Result<()> {
 
     for (c, page) in pending {
         trackers::check(ct)?;
-        trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER_NAME, conf().Toloka.parse_delay(), ct).await?;
+        trackers::yield_to_hourly_parse_and_throttle(
+            &PARSE_LOCK,
+            TRACKER_NAME,
+            conf().Toloka.parse_delay(),
+            ct,
+        )
+        .await?;
         let res = parse_page(&c, page, ct).await?;
         trackers::note_request(TRACKER_NAME);
 
         let mut map = TASK_PARSE.lock();
-        if let Some(slot) = map.get_mut(&c).and_then(|v| v.iter_mut().find(|p| p.page == page)) {
+        if let Some(slot) = map
+            .get_mut(&c)
+            .and_then(|v| v.iter_mut().find(|p| p.page == page))
+        {
             cycle::note_attempt(TRACKER_NAME, slot, &cy, res);
         }
         done += 1;
-        trackers::report_progress(TRACKER_NAME, "ParseAllTask", done, total, Some(&c), Some(page));
-        cycle::persist_after_page_if_needed(&cycle_path(), Some(&cy), TASK_PARSE_PATH, &*map, done, total);
+        trackers::report_progress(
+            TRACKER_NAME,
+            "ParseAllTask",
+            done,
+            total,
+            Some(&c),
+            Some(page),
+        );
+        cycle::persist_after_page_if_needed(
+            &cycle_path(),
+            Some(&cy),
+            TASK_PARSE_PATH,
+            &*map,
+            done,
+            total,
+        );
     }
     Ok(())
 }
@@ -247,7 +321,13 @@ pub async fn parse_latest(pages: i32) -> String {
             None => {
                 persist_task_parse();
                 cycle::save_state(&cycle_path(), &cy);
-                parser_log::write(TRACKER_NAME, format!("ParseLatest completed successfully (took {:.1}s)", sw.elapsed().as_secs_f64()));
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!(
+                        "ParseLatest completed successfully (took {:.1}s)",
+                        sw.elapsed().as_secs_f64()
+                    ),
+                );
             }
             Some(e) => parser_log::write(TRACKER_NAME, format!("ParseLatest Error: {e}")),
         }
@@ -256,13 +336,28 @@ pub async fn parse_latest(pages: i32) -> String {
     .await
 }
 
-async fn latest_step(c: &str, page: i32, ct: &CancellationToken, cy: &cycle::ParseAllCycleState, log: &mut String) -> Result<(), Cancelled> {
-    trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER_NAME, conf().Toloka.parse_delay(), ct).await?;
+async fn latest_step(
+    c: &str,
+    page: i32,
+    ct: &CancellationToken,
+    cy: &cycle::ParseAllCycleState,
+    log: &mut String,
+) -> Result<(), Cancelled> {
+    trackers::yield_to_hourly_parse_and_throttle(
+        &PARSE_LOCK,
+        TRACKER_NAME,
+        conf().Toloka.parse_delay(),
+        ct,
+    )
+    .await?;
     let res = parse_page(c, page, ct).await?;
     trackers::note_request(TRACKER_NAME);
     if res {
         let mut map = TASK_PARSE.lock();
-        if let Some(slot) = map.get_mut(c).and_then(|v| v.iter_mut().find(|p| p.page == page)) {
+        if let Some(slot) = map
+            .get_mut(c)
+            .and_then(|v| v.iter_mut().find(|p| p.page == page))
+        {
             cycle::mark_done_in_cycle(slot, cy);
         }
         log.push_str(&format!("{c} - {page}\n"));
@@ -271,16 +366,28 @@ async fn latest_step(c: &str, page: i32, ct: &CancellationToken, cy: &cycle::Par
 }
 
 async fn parse_page(cat: &str, page: i32, ct: &CancellationToken) -> Result<bool, Cancelled> {
+    let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
     if !ensure_login().await {
         return Ok(false);
     }
 
     let host = conf().Toloka.host.clone();
-    let suffix = if page == 0 { String::new() } else { format!("-{}", page * 45) };
-    let html = net::get(&format!("{host}/f{cat}{suffix}?sort=8"), &Req::new().cookie_opt(cookie()).cancel(ct)).await;
+    let suffix = if page == 0 {
+        String::new()
+    } else {
+        format!("-{}", page * 45)
+    };
+    let html = net::get(
+        &format!("{host}/f{cat}{suffix}?sort=8"),
+        &Req::new().cookie_opt(cookie()).cancel(ct),
+    )
+    .await;
     trackers::check(ct)?;
-    let Some(html) = html.filter(|h| parser::looks_like_forum_listing(h)) else { return Ok(false) };
+    let Some(html) = html.filter(|h| parser::looks_like_forum_listing(h)) else {
+        return Ok(false);
+    };
 
+    attempt.finish(true);
     let torrents = parser::parse_torrents_from_page(&html, cat);
     let host = &host;
 
@@ -288,8 +395,13 @@ async fn parse_page(cat: &str, page: i32, ct: &CancellationToken) -> Result<bool
         if cached.map(|c| c.title == t.t.title).unwrap_or(false) {
             return Some(t);
         }
-        let req = Req::new().timeout(30).cookie_opt(cookie()).referer(host.clone()).cancel(ct);
-        let torrent = net::download(&format!("{host}/download.php?id={}", t.download_id), &req).await;
+        let req = Req::new()
+            .timeout(30)
+            .cookie_opt(cookie())
+            .referer(host.clone())
+            .cancel(ct);
+        let torrent =
+            net::download(&format!("{host}/download.php?id={}", t.download_id), &req).await;
         let magnet = torrent.as_deref().and_then(bencode::magnet);
         match magnet {
             Some(m) => {
@@ -340,7 +452,16 @@ async fn h_parse_latest(Query(q): Query<LatestQ>) -> String {
 pub fn router() -> Router {
     Router::new()
         .route("/cron/toloka/parse", get(h_parse).post(h_parse))
-        .route("/cron/toloka/updatetasksparse", get(h_update_tasks_parse).post(h_update_tasks_parse))
-        .route("/cron/toloka/parsealltask", get(h_parse_all_task).post(h_parse_all_task))
-        .route("/cron/toloka/parselatest", get(h_parse_latest).post(h_parse_latest))
+        .route(
+            "/cron/toloka/updatetasksparse",
+            get(h_update_tasks_parse).post(h_update_tasks_parse),
+        )
+        .route(
+            "/cron/toloka/parsealltask",
+            get(h_parse_all_task).post(h_parse_all_task),
+        )
+        .route(
+            "/cron/toloka/parselatest",
+            get(h_parse_latest).post(h_parse_latest),
+        )
 }

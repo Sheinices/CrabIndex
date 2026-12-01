@@ -73,7 +73,11 @@ pub fn restart_requested() -> bool {
 
 /// Version without the `+sha` build suffix.
 pub fn current_version() -> String {
-    version::VERSION.split('+').next().unwrap_or(version::VERSION).to_string()
+    version::VERSION
+        .split('+')
+        .next()
+        .unwrap_or(version::VERSION)
+        .to_string()
 }
 
 /// `1.2.3`, `v1.2.3-next` → (1, 2, 3). Pre-release suffixes are ignored: a `-next` build of
@@ -81,7 +85,11 @@ pub fn current_version() -> String {
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let core = s.trim().trim_start_matches('v').split(['-', '+']).next()?;
     let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
-    Some((it.next()??, it.next().flatten().unwrap_or(0), it.next().flatten().unwrap_or(0)))
+    Some((
+        it.next()??,
+        it.next().flatten().unwrap_or(0),
+        it.next().flatten().unwrap_or(0),
+    ))
 }
 
 pub fn is_newer(latest: &str, current: &str) -> bool {
@@ -113,10 +121,19 @@ pub fn self_update_support() -> Result<PathBuf, String> {
     if std::env::var_os("INVOCATION_ID").is_none() {
         return Err("CrabIndex запущен не как служба systemd: после обновления его некому перезапустить. Обновите установщиком: sudo bash install.sh --update".into());
     }
-    let exe = std::env::current_exe().map_err(|e| format!("не удалось определить путь к программе: {e}"))?;
-    let dir = exe.parent().map(Path::to_path_buf).ok_or("не удалось определить каталог программы")?;
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("не удалось определить путь к программе: {e}"))?;
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or("не удалось определить каталог программы")?;
     let probe = dir.join(".update-write-test");
-    std::fs::write(&probe, b"x").map_err(|_| format!("Нет прав на запись в {}: обновите установщиком (sudo bash install.sh --update).", dir.display()))?;
+    std::fs::write(&probe, b"x").map_err(|_| {
+        format!(
+            "Нет прав на запись в {}: обновите установщиком (sudo bash install.sh --update).",
+            dir.display()
+        )
+    })?;
     let _ = std::fs::remove_file(&probe);
     Ok(dir)
 }
@@ -148,10 +165,25 @@ fn parse_release(v: &Value) -> Option<Release> {
         .unwrap_or_default();
     Some(Release {
         version: tag.trim_start_matches('v').to_string(),
-        name: v.get("name").and_then(|s| s.as_str()).unwrap_or(&tag).to_string(),
-        published_at: v.get("published_at").and_then(|s| s.as_str()).and_then(|s| s.parse().ok()),
-        notes: v.get("body").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-        url: v.get("html_url").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        name: v
+            .get("name")
+            .and_then(|s| s.as_str())
+            .unwrap_or(&tag)
+            .to_string(),
+        published_at: v
+            .get("published_at")
+            .and_then(|s| s.as_str())
+            .and_then(|s| s.parse().ok()),
+        notes: v
+            .get("body")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
+        url: v
+            .get("html_url")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
         tag,
         assets,
         checked_at: Utc::now(),
@@ -177,7 +209,10 @@ async fn latest_release(force: bool) -> Result<Release, String> {
     if !resp.status().is_success() {
         return Err(format!("GitHub ответил {}", resp.status().as_u16()));
     }
-    let v: Value = resp.json().await.map_err(|e| format!("неверный ответ GitHub: {e}"))?;
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("неверный ответ GitHub: {e}"))?;
     let r = parse_release(&v).ok_or("в ответе GitHub нет релиза")?;
     *CACHE.lock() = Some((Instant::now(), r.clone()));
     Ok(r)
@@ -191,7 +226,9 @@ pub async fn check(force: bool) -> Value {
     match latest_release(force).await {
         Ok(r) => {
             let available = is_newer(&r.version, &current);
-            let asset = asset_name().and_then(|n| r.assets.iter().find(|a| a.name == n)).cloned();
+            let asset = asset_name()
+                .and_then(|n| r.assets.iter().find(|a| a.name == n))
+                .cloned();
             json!({
                 "current": current,
                 "latest": r,
@@ -202,7 +239,9 @@ pub async fn check(force: bool) -> Value {
                 "state": state,
             })
         }
-        Err(e) => json!({ "current": current, "latest": null, "available": false, "error": e, "canSelfUpdate": false, "state": state }),
+        Err(e) => {
+            json!({ "current": current, "latest": null, "available": false, "error": e, "canSelfUpdate": false, "state": state })
+        }
     }
 }
 
@@ -224,23 +263,48 @@ pub async fn apply() -> Result<Value, String> {
         return Err(format!("Установлена актуальная версия {current}"));
     }
     let name = asset_name().ok_or("нет архива для этой платформы")?;
-    let asset = release.assets.iter().find(|a| a.name == name).cloned().ok_or("в релизе нет архива для этой платформы")?;
-    let sums = release.assets.iter().find(|a| a.name == "SHA256SUMS").cloned().ok_or("в релизе нет SHA256SUMS, обновление без проверки не выполняется")?;
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == name)
+        .cloned()
+        .ok_or("в релизе нет архива для этой платформы")?;
+    let sums = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS")
+        .cloned()
+        .ok_or("в релизе нет SHA256SUMS, обновление без проверки не выполняется")?;
     {
         let mut s = STATE.lock();
-        if matches!(s.stage.as_str(), "downloading" | "verifying" | "installing" | "restarting") {
+        if matches!(
+            s.stage.as_str(),
+            "downloading" | "verifying" | "installing" | "restarting"
+        ) {
             return Err("Обновление уже выполняется".into());
         }
         s.target = Some(release.version.clone());
     }
     set_state("downloading", format!("Загрузка {}", asset.name));
-    log::warn(cat::HOST, format!("update: {current} -> {} started from the admin panel", release.version));
+    log::warn(
+        cat::HOST,
+        format!(
+            "update: {current} -> {} started from the admin panel",
+            release.version
+        ),
+    );
     let version = release.version.clone();
     tokio::spawn(async move {
         match run(dir, asset, sums, &version).await {
             Ok(()) => {
-                set_state("restarting", format!("Версия {version} установлена, перезапуск"));
-                log::warn(cat::HOST, format!("update: {version} installed, restarting"));
+                set_state(
+                    "restarting",
+                    format!("Версия {version} установлена, перезапуск"),
+                );
+                log::warn(
+                    cat::HOST,
+                    format!("update: {version} installed, restarting"),
+                );
                 tokio::time::sleep(Duration::from_millis(1500)).await;
                 RESTART.store(true, Ordering::SeqCst);
                 crab_core::trackers::app_stopping().cancel();
@@ -255,11 +319,18 @@ pub async fn apply() -> Result<Value, String> {
 }
 
 async fn download(url: &str) -> Result<Vec<u8>, String> {
-    let resp = client().get(url).send().await.map_err(|e| format!("загрузка {url}: {e}"))?;
+    let resp = client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("загрузка {url}: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("загрузка {url}: HTTP {}", resp.status().as_u16()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("загрузка {url}: {e}"))?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("загрузка {url}: {e}"))?;
     if bytes.len() > MAX_ARCHIVE_BYTES {
         return Err("архив слишком большой".into());
     }
@@ -280,14 +351,17 @@ async fn run(dir: PathBuf, asset: Asset, sums: Asset, version: &str) -> Result<(
     let archive = download(&asset.url).await?;
     set_state("verifying", "Проверка контрольной суммы");
     let sums_text = String::from_utf8_lossy(&download(&sums.url).await?).to_string();
-    let expected = expected_sha256(&sums_text, &asset.name).ok_or("в SHA256SUMS нет строки для архива")?;
+    let expected =
+        expected_sha256(&sums_text, &asset.name).ok_or("в SHA256SUMS нет строки для архива")?;
     let actual = hex::encode(Sha256::digest(&archive));
     if actual != expected {
         return Err(format!("контрольная сумма не совпала (ожидалась {expected}, получена {actual}), обновление отменено"));
     }
     set_state("installing", format!("Установка версии {version}"));
     let dir2 = dir.clone();
-    tokio::task::spawn_blocking(move || install(&dir2, &archive)).await.map_err(|e| format!("установка: {e}"))??;
+    tokio::task::spawn_blocking(move || install(&dir2, &archive))
+        .await
+        .map_err(|e| format!("установка: {e}"))??;
     reinstall_crontab(&dir).await;
     Ok(())
 }
@@ -304,12 +378,16 @@ fn install(dir: &Path, archive: &[u8]) -> Result<(), String> {
         for entry in tar.entries().map_err(|e| format!("архив: {e}"))? {
             let mut entry = entry.map_err(|e| format!("архив: {e}"))?;
             // unpack_in refuses absolute paths and `..` components
-            entry.unpack_in(&staging).map_err(|e| format!("распаковка: {e}"))?;
+            entry
+                .unpack_in(&staging)
+                .map_err(|e| format!("распаковка: {e}"))?;
         }
         let root = bundle_root(&staging).ok_or("в архиве нет файла crabindex")?;
         let bin = root.join("crabindex");
         let mut head = [0u8; 4];
-        std::fs::File::open(&bin).and_then(|mut f| f.read_exact(&mut head)).map_err(|e| format!("новый бинарник: {e}"))?;
+        std::fs::File::open(&bin)
+            .and_then(|mut f| f.read_exact(&mut head))
+            .map_err(|e| format!("новый бинарник: {e}"))?;
         if head != *b"\x7fELF" {
             return Err("новый бинарник не является программой Linux".to_string());
         }
@@ -328,7 +406,11 @@ fn install(dir: &Path, archive: &[u8]) -> Result<(), String> {
         for f in DATA_FILES {
             let src = root.join("Data").join(f);
             if src.is_file() {
-                replace_file(&src, &dir.join("Data").join(f), if f.ends_with(".sh") { 0o755 } else { 0o644 })?;
+                replace_file(
+                    &src,
+                    &dir.join("Data").join(f),
+                    if f.ends_with(".sh") { 0o755 } else { 0o644 },
+                )?;
             }
         }
         Ok(())
@@ -341,7 +423,11 @@ fn bundle_root(staging: &Path) -> Option<PathBuf> {
     if staging.join("crabindex").is_file() {
         return Some(staging.to_path_buf());
     }
-    std::fs::read_dir(staging).ok()?.flatten().map(|e| e.path()).find(|p| p.join("crabindex").is_file())
+    std::fs::read_dir(staging)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("crabindex").is_file())
 }
 
 fn replace_file(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
@@ -360,7 +446,9 @@ fn replace_file(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
 /// The new `Data/crontab` may add jobs: install it for the service user, with the actual port
 /// and install directory (same rewrite as the installer). Failures are only logged.
 async fn reinstall_crontab(dir: &Path) {
-    let Ok(tab) = std::fs::read_to_string(dir.join("Data/crontab")) else { return };
+    let Ok(tab) = std::fs::read_to_string(dir.join("Data/crontab")) else {
+        return;
+    };
     let port = crate::conf().listenport;
     let mut text = tab;
     if port != 9117 {
@@ -370,9 +458,15 @@ async fn reinstall_crontab(dir: &Path) {
     if d != "/opt/crabindex" {
         text = text.replace("/opt/crabindex/", &format!("{d}/"));
     }
-    let child = tokio::process::Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).spawn();
+    let child = tokio::process::Command::new("crontab")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .spawn();
     let Ok(mut child) = child else {
-        log::warn(cat::HOST, "update: crontab not available, jobs not reinstalled");
+        log::warn(
+            cat::HOST,
+            "update: crontab not available, jobs not reinstalled",
+        );
         return;
     };
     if let Some(mut stdin) = child.stdin.take() {
@@ -381,7 +475,10 @@ async fn reinstall_crontab(dir: &Path) {
     }
     match child.wait().await {
         Ok(s) if s.success() => log::info(cat::HOST, "update: crontab reinstalled"),
-        _ => log::warn(cat::HOST, "update: crontab reinstall failed (keep the old one)"),
+        _ => log::warn(
+            cat::HOST,
+            "update: crontab reinstall failed (keep the old one)",
+        ),
     }
 }
 
@@ -403,9 +500,19 @@ mod tests {
 
     #[test]
     fn sha256sums_lookup() {
-        let s = format!("{}  crabindex-linux-x86_64.tar.gz\n{} *crabindex-linux-arm64.tar.gz\n", "a".repeat(64), "B".repeat(64));
-        assert_eq!(expected_sha256(&s, "crabindex-linux-x86_64.tar.gz"), Some("a".repeat(64)));
-        assert_eq!(expected_sha256(&s, "crabindex-linux-arm64.tar.gz"), Some("b".repeat(64)));
+        let s = format!(
+            "{}  crabindex-linux-x86_64.tar.gz\n{} *crabindex-linux-arm64.tar.gz\n",
+            "a".repeat(64),
+            "B".repeat(64)
+        );
+        assert_eq!(
+            expected_sha256(&s, "crabindex-linux-x86_64.tar.gz"),
+            Some("a".repeat(64))
+        );
+        assert_eq!(
+            expected_sha256(&s, "crabindex-linux-arm64.tar.gz"),
+            Some("b".repeat(64))
+        );
         assert_eq!(expected_sha256(&s, "crabindex-macos-arm64.tar.gz"), None);
     }
 
@@ -449,7 +556,10 @@ mod tests {
         }
         install(&tmp, &buf).unwrap();
         assert_eq!(std::fs::read(tmp.join("crabindex")).unwrap(), b"\x7fELFnew");
-        assert_eq!(std::fs::read(tmp.join("wwwroot/index.html")).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(tmp.join("wwwroot/index.html")).unwrap(),
+            b"new"
+        );
         assert_eq!(std::fs::read(tmp.join("Data/crontab")).unwrap(), b"# new");
         assert!(!tmp.join(".update-staging").exists());
         assert!(!tmp.join("wwwroot.prev").exists());

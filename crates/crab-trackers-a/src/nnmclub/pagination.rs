@@ -35,7 +35,9 @@ pub fn is_portal_limit_faq(html: &str) -> bool {
     if html.is_empty() {
         return false;
     }
-    if html.contains(&format!("t={PORTAL_LIMIT_FAQ_TOPIC_ID}")) || html.contains(&format!("viewtopic.php?t={PORTAL_LIMIT_FAQ_TOPIC_ID}")) {
+    if html.contains(&format!("t={PORTAL_LIMIT_FAQ_TOPIC_ID}"))
+        || html.contains(&format!("viewtopic.php?t={PORTAL_LIMIT_FAQ_TOPIC_ID}"))
+    {
         return true;
     }
     let lower = html.to_lowercase();
@@ -73,5 +75,10 @@ pub fn classify_page(html: Option<&str>, torrent_count: usize) -> PageParseStatu
 }
 
 pub fn should_settle_task(status: PageParseStatus) -> bool {
-    matches!(status, PageParseStatus::OkWithTorrents | PageParseStatus::PortalLimitFaq | PageParseStatus::EmptyPortal)
+    matches!(
+        status,
+        PageParseStatus::OkWithTorrents
+            | PageParseStatus::PortalLimitFaq
+            | PageParseStatus::EmptyPortal
+    )
 }

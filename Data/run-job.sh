@@ -29,7 +29,7 @@ if ! flock -n 9; then
   exit 0
 fi
 
-log "START ${JOB_NAME} url=${JOB_URL} max_time=${MAX_TIME}s"
+log "START ${JOB_NAME} url=${JOB_URL%%\?*} max_time=${MAX_TIME}s"
 start_ts="$(date +%s)"
 
 # Body on stdout; HTTP code via -w. Overall --max-time prevents infinite hangs.
@@ -70,6 +70,11 @@ case "$body" in
     exit 1
     ;;
 esac
+
+if [[ "$http_code" != 2[0-9][0-9] ]]; then
+  log "ERROR ${JOB_NAME}: unexpected HTTP ${http_code} (${elapsed}s)"
+  exit 1
+fi
 
 log "DONE  ${JOB_NAME}: ${body:-empty} (http=${http_code} ${elapsed}s)"
 exit 0

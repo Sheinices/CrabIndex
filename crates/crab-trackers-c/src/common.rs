@@ -34,7 +34,9 @@ pub(crate) fn secs(start: Instant) -> String {
 
 /// Lenient integer query parameter (unparsable → default).
 pub(crate) fn int_param(v: &Option<String>, default: i32) -> i32 {
-    v.as_deref().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(default)
+    v.as_deref()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(default)
 }
 
 /// Group rows by FileDB bucket key, keeping first-seen order.
@@ -62,7 +64,10 @@ pub(crate) fn split_multi<'a>(s: &'a str, seps: &[&str]) -> Vec<&'a str> {
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
-        if let Some(sep) = seps.iter().find(|sep| !sep.is_empty() && rest.starts_with(**sep)) {
+        if let Some(sep) = seps
+            .iter()
+            .find(|sep| !sep.is_empty() && rest.starts_with(**sep))
+        {
             out.push(&s[last..i]);
             i += sep.len();
             last = i;
@@ -86,7 +91,9 @@ pub(crate) struct Expiring {
 
 impl Expiring {
     pub(crate) const fn new() -> Self {
-        Expiring { inner: parking_lot::const_mutex(None) }
+        Expiring {
+            inner: parking_lot::const_mutex(None),
+        }
     }
 
     pub(crate) fn get(&self) -> Option<String> {
@@ -110,10 +117,9 @@ impl Expiring {
     }
 }
 
-/// Plain reqwest client for login POSTs: no redirects, no cookie store, invalid certs accepted.
+/// Login client with TLS verification, manual redirects and no cookie store.
 pub(crate) fn login_client(timeout_secs: u64) -> Option<reqwest::Client> {
     reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
@@ -144,7 +150,10 @@ mod tests {
 
     #[test]
     fn split_multi_works() {
-        assert_eq!(split_multi("a<x>b<y>c", &["<x>", "<y>"]), vec!["a", "b", "c"]);
+        assert_eq!(
+            split_multi("a<x>b<y>c", &["<x>", "<y>"]),
+            vec!["a", "b", "c"]
+        );
         assert_eq!(split_multi("абв", &["б"]), vec!["а", "в"]);
         assert_eq!(split_multi("abc", &["z"]), vec!["abc"]);
     }

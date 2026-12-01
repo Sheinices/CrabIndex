@@ -39,12 +39,27 @@ pub fn spawn_id_index(ct: CancellationToken) {
         }
         loop {
             let started = std::time::Instant::now();
-            let (n, dups) = tokio::task::spawn_blocking(crab_core::fdb::id_index::build).await.unwrap_or((0, Vec::new()));
-            log::info(cat::FDB, format!("id index: {n} rows in {:.0}s, duplicate ids {}", started.elapsed().as_secs_f64(), dups.len()));
+            let (n, dups) = tokio::task::spawn_blocking(crab_core::fdb::id_index::build)
+                .await
+                .unwrap_or((0, Vec::new()));
+            log::info(
+                cat::FDB,
+                format!(
+                    "id index: {n} rows in {:.0}s, duplicate ids {}",
+                    started.elapsed().as_secs_f64(),
+                    dups.len()
+                ),
+            );
             if !dups.is_empty() {
                 // copies written while the index was not ready yet: newest row wins
-                let removed = tokio::task::spawn_blocking(move || crab_core::fdb::dedupe_ids(&dups)).await.unwrap_or(0);
-                log::info(cat::FDB, format!("id index: removed {removed} duplicate rows"));
+                let removed =
+                    tokio::task::spawn_blocking(move || crab_core::fdb::dedupe_ids(&dups))
+                        .await
+                        .unwrap_or(0);
+                log::info(
+                    cat::FDB,
+                    format!("id index: removed {removed} duplicate rows"),
+                );
             }
             tokio::select! {
                 _ = ct.cancelled() => break,
@@ -60,12 +75,18 @@ pub fn spawn_filedb(ct: CancellationToken) {
     let c1 = ct.clone();
     tokio::spawn(async move {
         if let Err(e) = tokio::spawn(crab_core::fdb::cron(c1)).await {
-            log::error(cat::FDB, format!("fdb cron worker terminated unexpectedly: {e}"));
+            log::error(
+                cat::FDB,
+                format!("fdb cron worker terminated unexpectedly: {e}"),
+            );
         }
     });
     tokio::spawn(async move {
         if let Err(e) = tokio::spawn(crab_core::fdb::cron_fast(ct)).await {
-            log::error(cat::FDB, format!("fdb cron fast worker terminated unexpectedly: {e}"));
+            log::error(
+                cat::FDB,
+                format!("fdb cron fast worker terminated unexpectedly: {e}"),
+            );
         }
     });
 }
@@ -78,7 +99,8 @@ pub fn spawn_config_reload(ct: CancellationToken) {
                 _ = ct.cancelled() => break,
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {}
             }
-            let _ = tokio::task::spawn_blocking(|| crab_core::config::refresh_if_changed(None)).await;
+            let _ =
+                tokio::task::spawn_blocking(|| crab_core::config::refresh_if_changed(None)).await;
         }
     });
 }

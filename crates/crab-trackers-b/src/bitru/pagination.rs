@@ -41,7 +41,10 @@ pub fn try_parse_unix(value: &Value) -> Option<i64> {
 pub fn build_request_params(limit: i32, older_than_unix: Option<i64>) -> Map<String, Value> {
     let mut p = Map::new();
     p.insert("limit".into(), Value::from(clamp_limit(limit)));
-    p.insert("category".into(), Value::from(categories::REQUEST_CATEGORIES.to_vec()));
+    p.insert(
+        "category".into(),
+        Value::from(categories::REQUEST_CATEGORIES.to_vec()),
+    );
     if let Some(u) = older_than_unix {
         p.insert(AFTER_DATE_PARAM.into(), Value::from(u.to_string()));
     }
@@ -49,7 +52,10 @@ pub fn build_request_params(limit: i32, older_than_unix: Option<i64>) -> Map<Str
 }
 
 /// Cursor for the next older page; `None` when missing, zero or unchanged vs `previous_cursor`.
-pub fn try_get_next_older_page_cursor(result: Option<&BitruApiResult>, previous_cursor: Option<i64>) -> Option<i64> {
+pub fn try_get_next_older_page_cursor(
+    result: Option<&BitruApiResult>,
+    previous_cursor: Option<i64>,
+) -> Option<i64> {
     let next = try_parse_unix(&result?.before_date)?;
     if previous_cursor == Some(next) {
         return None;
@@ -59,7 +65,9 @@ pub fn try_get_next_older_page_cursor(result: Option<&BitruApiResult>, previous_
 
 /// True when every id of `current` was already on the previous page.
 pub fn is_duplicate_page(previous: Option<&HashSet<i64>>, current: Option<&HashSet<i64>>) -> bool {
-    let (Some(prev), Some(cur)) = (previous, current) else { return false };
+    let (Some(prev), Some(cur)) = (previous, current) else {
+        return false;
+    };
     if cur.is_empty() || prev.is_empty() {
         return false;
     }
@@ -75,5 +83,7 @@ pub fn try_extract_torrent_id(url: &str) -> Option<i64> {
 }
 
 pub fn collect_torrent_ids<'a>(urls: impl IntoIterator<Item = &'a str>) -> HashSet<i64> {
-    urls.into_iter().filter_map(try_extract_torrent_id).collect()
+    urls.into_iter()
+        .filter_map(try_extract_torrent_id)
+        .collect()
 }

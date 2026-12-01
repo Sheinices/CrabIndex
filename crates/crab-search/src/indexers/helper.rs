@@ -24,19 +24,34 @@ pub struct Bound {
 
 impl Bound {
     pub fn none() -> Self {
-        Bound { is_serial: -1, ..Default::default() }
+        Bound {
+            is_serial: -1,
+            ..Default::default()
+        }
     }
 }
 
-pub fn build_request(query: &QueryCollection, apikey: Option<&str>, rqnum: bool, bound: Bound) -> IndexerSearchRequest {
+pub fn build_request(
+    query: &QueryCollection,
+    apikey: Option<&str>,
+    rqnum: bool,
+    bound: Bound,
+) -> IndexerSearchRequest {
     let mut resolved_query = bound.query.clone();
     if resolved_query.as_deref().map(is_blank).unwrap_or(true) {
         resolved_query = params::resolve_search_query(query);
     }
 
     let title = bound.title.clone().unwrap_or_else(|| query.get("title"));
-    let title_original = bound.title_original.clone().unwrap_or_else(|| query.get("title_original"));
-    let year = if bound.year > 0 { bound.year } else { params::year_from_query(query) };
+    let title_original = bound
+        .title_original
+        .clone()
+        .unwrap_or_else(|| query.get("title_original"));
+    let year = if bound.year > 0 {
+        bound.year
+    } else {
+        params::year_from_query(query)
+    };
 
     let mut is_serial = bound.is_serial;
     let has_is_serial = query.contains_key("is_serial");
@@ -49,12 +64,20 @@ pub fn build_request(query: &QueryCollection, apikey: Option<&str>, rqnum: bool,
     let categories = params::categories_from_query(query);
     is_serial = apply_category_is_serial_hint(is_serial, &categories);
 
-    let genres = if query.contains_key("genres") { Some(query.get("genres")) } else { None };
+    let genres = if query.contains_key("genres") {
+        Some(query.get("genres"))
+    } else {
+        None
+    };
 
     let card_mode = params::is_card_metadata_search(
         Some(&title),
         Some(&title_original),
-        if has_is_serial || bound.is_serial >= 0 { Some(is_serial) } else { None },
+        if has_is_serial || bound.is_serial >= 0 {
+            Some(is_serial)
+        } else {
+            None
+        },
         &categories,
         genres.as_deref(),
     );
@@ -85,7 +108,11 @@ pub fn apply_category_is_serial_hint(is_serial: i32, categories: &[i32]) -> i32 
     if is_serial != 0 || categories.is_empty() {
         return is_serial;
     }
-    let cat = categories.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+    let cat = categories
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
     if cat.contains("5020") || cat.contains("2010") {
         return 3;
     }
@@ -111,7 +138,10 @@ pub fn category_param(query: &QueryCollection) -> String {
         return cat;
     }
     let cats = params::categories_from_query(query);
-    cats.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",")
+    cats.iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub fn apply_post_filters(
@@ -158,7 +188,9 @@ mod tests {
 
     #[test]
     fn build_request_basic() {
-        let q = QueryCollection::parse("q=%22Fight+Club%22&cat=2000,5000&season=2&ep=3&tracker[]=rutor&year=1999");
+        let q = QueryCollection::parse(
+            "q=%22Fight+Club%22&cat=2000,5000&season=2&ep=3&tracker[]=rutor&year=1999",
+        );
         let r = build_request(&q, Some("k"), false, Bound::none());
         assert_eq!(r.query.as_deref(), Some("Fight Club"));
         assert_eq!(r.categories, vec![2000, 5000]);
@@ -180,7 +212,13 @@ mod tests {
 
     #[test]
     fn category_param_prefers_cat() {
-        assert_eq!(category_param(&QueryCollection::parse("cat=5000,2000")), "5000,2000");
-        assert_eq!(category_param(&QueryCollection::parse("category[]=5000&category[]=2000")), "5000,2000");
+        assert_eq!(
+            category_param(&QueryCollection::parse("cat=5000,2000")),
+            "5000,2000"
+        );
+        assert_eq!(
+            category_param(&QueryCollection::parse("category[]=5000&category[]=2000")),
+            "5000,2000"
+        );
     }
 }

@@ -29,8 +29,20 @@ const SAMPLE_URLS: usize = 5;
 
 /// Trackers whose numeric id names one torrent page (same list as `slug_dups`).
 const ID_TRACKERS: [&str; 14] = [
-    "rutor", "megapeer", "torrentby", "selezen", "nnmclub", "anibelka", "korsars", "anistar", "leproduction", "viruseproject", "baibako",
-    "rudub", "kinozal", "rutracker",
+    "rutor",
+    "megapeer",
+    "torrentby",
+    "selezen",
+    "nnmclub",
+    "anibelka",
+    "korsars",
+    "anistar",
+    "leproduction",
+    "viruseproject",
+    "baibako",
+    "rudub",
+    "kinozal",
+    "rutracker",
 ];
 
 #[derive(Default, Clone)]
@@ -57,7 +69,11 @@ fn configured_hosts() -> HashMap<String, String> {
     crab_core::config::TRACKER_SLUGS
         .iter()
         .filter(|slug| !NO_HOST_CHECK.contains(slug))
-        .filter_map(|slug| c.tracker(slug).and_then(|t| host_of(&t.host)).map(|h| (slug.to_string(), h)))
+        .filter_map(|slug| {
+            c.tracker(slug)
+                .and_then(|t| host_of(&t.host))
+                .map(|h| (slug.to_string(), h))
+        })
         .collect()
 }
 
@@ -65,7 +81,12 @@ fn configured_hosts() -> HashMap<String, String> {
 /// A rutracker row whose `originalname` repeats `name` although the title parser (the same one
 /// `FixRutrackerNames` uses) finds a distinct original. Sport / documentary / TV-show rows are
 /// name-only by design and never count, so the number is exactly what the migration would fix.
-pub fn rutracker_name_suspect(types: &[String], title: &str, name: &str, originalname: &str) -> bool {
+pub fn rutracker_name_suspect(
+    types: &[String],
+    title: &str,
+    name: &str,
+    originalname: &str,
+) -> bool {
     use crab_core::parsing::rutracker_title::{self, Kind};
     if util::is_blank(name) || name != originalname || !title.contains(" / ") {
         return false;
@@ -116,13 +137,25 @@ pub fn run_with_trigger(trigger: &str) -> Value {
     if let Ok(s) = serde_json::to_string_pretty(&report) {
         let _ = std::fs::write(REPORT_PATH, s);
     }
-    log::info(cat::FDB, format!("data check ({trigger}): issues {} in {}s", report["total"]["issues"], report["tookSec"]));
+    log::info(
+        cat::FDB,
+        format!(
+            "data check ({trigger}): issues {} in {}s",
+            report["total"]["issues"], report["tookSec"]
+        ),
+    );
     RUNNING.store(false, Ordering::SeqCst);
     // autoFixData: a check the operator or cron started (not the re-check after a migration,
     // which would loop) hands its plan to Fix all
-    if conf().autoFixData && matches!(trigger, "manual" | "cron") && !super::fixall::plan(&report).is_empty() {
+    if conf().autoFixData
+        && matches!(trigger, "manual" | "cron")
+        && !super::fixall::plan(&report).is_empty()
+    {
         let started = super::fixall::start();
-        log::info(cat::FDB, format!("data check ({trigger}): autoFixData -> fix all: {started}"));
+        log::info(
+            cat::FDB,
+            format!("data check ({trigger}): autoFixData -> fix all: {started}"),
+        );
         report["autoFix"] = started;
     }
     report
@@ -150,7 +183,8 @@ fn run_inner() -> Value {
             }
             let c = per.entry(tracker.clone()).or_default();
             c.rows += 1;
-            if t.size <= 0.0 && !util::is_blank(&t.sizeName) && fdb::size_from_name(&t.sizeName) > 0 {
+            if t.size <= 0.0 && !util::is_blank(&t.sizeName) && fdb::size_from_name(&t.sizeName) > 0
+            {
                 c.zero_size += 1;
             }
             if let (Some(want), Some(have)) = (hosts.get(&tracker), host_of(&url)) {
@@ -177,7 +211,9 @@ fn run_inner() -> Value {
                     }
                 }
             }
-            if tracker == "rutracker" && rutracker_name_suspect(&t.types, &t.title, &t.name, &t.originalname) {
+            if tracker == "rutracker"
+                && rutracker_name_suspect(&t.types, &t.title, &t.name, &t.originalname)
+            {
                 c.bad_names += 1;
             }
         }
@@ -235,13 +271,38 @@ mod tests {
     fn rutracker_name_suspects() {
         let movie = vec!["movie".to_string()];
         let sport = vec!["sport".to_string()];
-        assert!(rutracker_name_suspect(&movie, "Матрица / The Matrix (Братья Вачовски) [1999, США]", "Матрица", "Матрица"));
-        assert!(!rutracker_name_suspect(&movie, "Матрица / The Matrix (…) [1999]", "Матрица", "The Matrix"));
-        assert!(!rutracker_name_suspect(&movie, "Дневной дозор (Тимур Бекмамбетов) [2006]", "Дневной дозор", "Дневной дозор"));
-        assert!(!rutracker_name_suspect(&movie, "Что-то (Автор / Author) [2020]", "Что-то", "Что-то"));
+        assert!(rutracker_name_suspect(
+            &movie,
+            "Матрица / The Matrix (Братья Вачовски) [1999, США]",
+            "Матрица",
+            "Матрица"
+        ));
+        assert!(!rutracker_name_suspect(
+            &movie,
+            "Матрица / The Matrix (…) [1999]",
+            "Матрица",
+            "The Matrix"
+        ));
+        assert!(!rutracker_name_suspect(
+            &movie,
+            "Дневной дозор (Тимур Бекмамбетов) [2006]",
+            "Дневной дозор",
+            "Дневной дозор"
+        ));
+        assert!(!rutracker_name_suspect(
+            &movie,
+            "Что-то (Автор / Author) [2020]",
+            "Что-то",
+            "Что-то"
+        ));
         // sport broadcasts split event parts with ` / `: name-only by design
         let t = "Единая лига ВТБ 2024-2025 / Плей-офф / Финал / ЦСКА (Москва) — Зенит (Санкт-Петербург) / Матч! ТВ HD [09.06.2025, Баскетбол, HD/720p/50fps]";
-        assert!(!rutracker_name_suspect(&sport, t, "Единая лига ВТБ 2024-2025", "Единая лига ВТБ 2024-2025"));
+        assert!(!rutracker_name_suspect(
+            &sport,
+            t,
+            "Единая лига ВТБ 2024-2025",
+            "Единая лига ВТБ 2024-2025"
+        ));
         // documentary cycle with episodes only: nothing to extract
         let d = vec!["docuserial".to_string(), "documovie".to_string()];
         assert!(!rutracker_name_suspect(&d, "Освобождение Европы. Документальный Цикл / Серии: 1-5 (из 5) [2016, Документальный, HDTVRip 720p]", "Освобождение Европы. Документальный Цикл", "Освобождение Европы. Документальный Цикл"));

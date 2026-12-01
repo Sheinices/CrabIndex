@@ -124,7 +124,9 @@ pub fn build() -> (usize, Vec<Duplicate>) {
                 n += 1;
                 if let Some(prev) = fresh.insert(sl, idx) {
                     if prev != idx {
-                        let mut e = dups.entry(sl).or_insert_with(|| (t.trackerName.to_lowercase(), id, vec![prev]));
+                        let mut e = dups
+                            .entry(sl)
+                            .or_insert_with(|| (t.trackerName.to_lowercase(), id, vec![prev]));
                         if !e.2.contains(&idx) {
                             e.2.push(idx);
                         }
@@ -158,7 +160,11 @@ pub fn build() -> (usize, Vec<Duplicate>) {
     BUILDING.store(false, Ordering::SeqCst);
     let list = dups
         .into_iter()
-        .map(|(_, (tracker, id, idxs))| Duplicate { tracker, id, keys: idxs.into_iter().filter_map(key_of).collect() })
+        .map(|(_, (tracker, id, idxs))| Duplicate {
+            tracker,
+            id,
+            keys: idxs.into_iter().filter_map(key_of).collect(),
+        })
         .filter(|d| d.keys.len() > 1)
         .collect();
     (n, list)
@@ -173,7 +179,10 @@ mod tests {
         READY.store(true, Ordering::SeqCst);
         record("Rutor", 405179, "друзья:друзья");
         record("rutor", 405179, "друзья:друзья1939");
-        assert_eq!(lookup("rutor", 405179).as_deref(), Some("друзья:друзья1939"));
+        assert_eq!(
+            lookup("rutor", 405179).as_deref(),
+            Some("друзья:друзья1939")
+        );
         assert_eq!(lookup("kinozal", 405179), None);
         assert_eq!(intern("друзья:друзья"), intern("друзья:друзья"));
         forget("rutor", 405179);

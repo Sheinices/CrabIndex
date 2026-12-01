@@ -30,7 +30,9 @@ fn key_ci(m: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 fn str_at<'a>(m: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    key_ci(m, key).and_then(|k| m.get(&k)).and_then(Value::as_str)
+    key_ci(m, key)
+        .and_then(|k| m.get(&k))
+        .and_then(Value::as_str)
 }
 
 /// Fill missing admin values in a raw config document. Returns `None` when nothing is missing.
@@ -43,9 +45,13 @@ pub fn apply_to_document(doc: &mut Value, env_path: Option<&str>) -> Option<Gene
     if !root.get(&admin_key).map(Value::is_object).unwrap_or(false) {
         root.insert(admin_key.clone(), Value::Object(Map::new()));
     }
-    let need_devkey = str_at(root, "devkey").map(|s| s.trim().is_empty()).unwrap_or(true);
+    let need_devkey = str_at(root, "devkey")
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true);
     let admin = root.get_mut(&admin_key)?.as_object_mut()?;
-    let need_token = str_at(admin, "token").map(|s| s.trim().is_empty()).unwrap_or(true);
+    let need_token = str_at(admin, "token")
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true);
     if !need_devkey && !need_token {
         return None;
     }
@@ -59,7 +65,9 @@ pub fn apply_to_document(doc: &mut Value, env_path: Option<&str>) -> Option<Gene
             None
         }
     });
-    out.path = from_env.or(configured).unwrap_or_else(|| config::DEFAULT_ADMIN_PATH.to_string());
+    out.path = from_env
+        .or(configured)
+        .unwrap_or_else(|| config::DEFAULT_ADMIN_PATH.to_string());
     let path_key = key_ci(admin, "path").unwrap_or_else(|| "path".into());
     admin.insert(path_key, Value::String(out.path.clone()));
     if need_token {
@@ -85,10 +93,13 @@ pub fn bootstrap_file(path: &str, env_path: Option<&str>) -> Result<Option<Gener
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
         Err(e) => return Err(e.to_string()),
     };
-    let Some(generated) = apply_to_document(&mut doc, env_path) else { return Ok(None) };
+    let Some(generated) = apply_to_document(&mut doc, env_path) else {
+        return Ok(None);
+    };
     // Refuse to write a document the loader would reject.
     config::options_from_value(doc.clone())?;
-    config::write_atomically(path, &config::render_config_value(&doc, format)).map_err(|e| e.to_string())?;
+    config::write_atomically(path, &config::render_config_value(&doc, format))
+        .map_err(|e| e.to_string())?;
     Ok(Some(generated))
 }
 
@@ -96,19 +107,37 @@ pub fn bootstrap_file(path: &str, env_path: Option<&str>) -> Result<Option<Gener
 /// reload it and log the entry URL + devkey once.
 pub fn run_startup() {
     let c = crab_core::conf();
-    let has_devkey = c.devkey.as_deref().map(|d| !d.trim().is_empty()).unwrap_or(false);
+    let has_devkey = c
+        .devkey
+        .as_deref()
+        .map(|d| !d.trim().is_empty())
+        .unwrap_or(false);
     if !c.admin.token.trim().is_empty() && has_devkey {
         if config::normalize_admin_path(&c.admin.path).is_err() {
-            log::warn("admin", format!("admin.path '{}' is invalid, using {}", c.admin.path, c.admin_path()));
+            log::warn(
+                "admin",
+                format!(
+                    "admin.path '{}' is invalid, using {}",
+                    c.admin.path,
+                    c.admin_path()
+                ),
+            );
         }
         return;
     }
-    let path = config::get_config_source().map(|(p, _)| p).unwrap_or_else(|| config::CONFIG_FILE_YAML.to_string());
-    let env = std::env::var(ADMIN_PATH_ENV).ok().filter(|v| !v.trim().is_empty());
+    let path = config::get_config_source()
+        .map(|(p, _)| p)
+        .unwrap_or_else(|| config::CONFIG_FILE_YAML.to_string());
+    let env = std::env::var(ADMIN_PATH_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty());
     match bootstrap_file(&path, env.as_deref()) {
         Ok(Some(_)) => {
             if let Err(e) = config::reload_from_disk(&path) {
-                log::error("admin", format!("{path}: reload after bootstrap failed: {e}"));
+                log::error(
+                    "admin",
+                    format!("{path}: reload after bootstrap failed: {e}"),
+                );
                 return;
             }
             let c = crab_core::conf();
@@ -118,7 +147,10 @@ pub fn run_startup() {
             }
         }
         Ok(None) => {}
-        Err(e) => log::error("admin", format!("{path}: cannot write admin credentials: {e}")),
+        Err(e) => log::error(
+            "admin",
+            format!("{path}: cannot write admin credentials: {e}"),
+        ),
     }
 }
 
@@ -142,16 +174,28 @@ pub fn display_host(listenip: &str) -> String {
 fn primary_ip() -> Option<IpAddr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.0.2.1:9").ok()?;
-    s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+    s.local_addr()
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_unspecified())
 }
 
 pub fn entry_url(c: &AppOptions) -> String {
-    format!("http://{}:{}{}?{}", display_host(&c.listenip), c.listenport, c.admin_path(), c.admin.token)
+    format!(
+        "http://{}:{}{}?{}",
+        display_host(&c.listenip),
+        c.listenport,
+        c.admin_path(),
+        c.admin.token
+    )
 }
 
 /// `http://<host>:9117/admin?<token>` and `devkey: …` (without the `admin: ` log prefix).
 pub fn credential_lines(c: &AppOptions) -> [String; 2] {
-    [entry_url(c), format!("devkey: {}", c.devkey.as_deref().unwrap_or(""))]
+    [
+        entry_url(c),
+        format!("devkey: {}", c.devkey.as_deref().unwrap_or("")),
+    ]
 }
 
 /// `crabindex admin`: print the entry URL and devkey from the config file and exit.
@@ -166,7 +210,12 @@ pub fn print_cli() -> i32 {
         },
         None => AppOptions::default(),
     };
-    if c.admin.token.trim().is_empty() || c.devkey.as_deref().map(|d| d.trim().is_empty()).unwrap_or(true) {
+    if c.admin.token.trim().is_empty()
+        || c.devkey
+            .as_deref()
+            .map(|d| d.trim().is_empty())
+            .unwrap_or(true)
+    {
         eprintln!("admin: credentials are not generated yet - start the server once (or run scripts/install.sh)");
         return 1;
     }
@@ -194,7 +243,11 @@ mod tests {
     fn yaml_config_is_filled_and_stays_yaml() {
         let d = temp_dir("yaml");
         let p = d.join("init.yaml");
-        std::fs::write(&p, "---\n# comment\nlistenport: 9200\napikey: abc\ndevkey: \"\"\nrutor:\n  log: false\n").unwrap();
+        std::fs::write(
+            &p,
+            "---\n# comment\nlistenport: 9200\napikey: abc\ndevkey: \"\"\nrutor:\n  log: false\n",
+        )
+        .unwrap();
         let p = p.to_str().unwrap();
         let g = bootstrap_file(p, None).unwrap().unwrap();
         assert_eq!(g.path, "/admin");
@@ -251,7 +304,8 @@ mod tests {
 
     #[test]
     fn invalid_env_path_and_broken_file() {
-        let mut doc = serde_json::json!({ "admin": { "path": "/api", "token": "" }, "devkey": "k" });
+        let mut doc =
+            serde_json::json!({ "admin": { "path": "/api", "token": "" }, "devkey": "k" });
         let g = apply_to_document(&mut doc, Some("/Bad Path")).unwrap();
         assert_eq!(g.path, "/admin");
         assert_eq!(doc["admin"]["path"], "/admin");
@@ -259,7 +313,10 @@ mod tests {
         let p = d.join("init.yaml");
         std::fs::write(&p, "listenport: [unclosed\n").unwrap();
         assert!(bootstrap_file(p.to_str().unwrap(), None).is_err());
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "listenport: [unclosed\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "listenport: [unclosed\n"
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -270,7 +327,13 @@ mod tests {
         c.admin.token = "Z0mt0N7r2hoUM2TuOk".into();
         c.admin.path = "/panel".into();
         c.devkey = Some("dk".into());
-        assert_eq!(credential_lines(&c), ["http://10.1.2.3:9117/panel?Z0mt0N7r2hoUM2TuOk".to_string(), "devkey: dk".to_string()]);
+        assert_eq!(
+            credential_lines(&c),
+            [
+                "http://10.1.2.3:9117/panel?Z0mt0N7r2hoUM2TuOk".to_string(),
+                "devkey: dk".to_string()
+            ]
+        );
         assert_eq!(display_host("::1"), "[::1]");
         assert!(!display_host("any").is_empty());
     }

@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use axum::extract::Query;
 use axum::routing::get;
 use axum::Router;
+use crab_core::trackers::parse_status::ListingAttempt;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -21,7 +22,9 @@ use tokio_util::sync::CancellationToken;
 use crab_core::models::TaskMap;
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
-use crab_core::trackers::{self, cycle, Cancelled, LatestLock, ParseAllStarter, ParseLock, WorkFlag};
+use crab_core::trackers::{
+    self, cycle, Cancelled, LatestLock, ParseAllStarter, ParseLock, WorkFlag,
+};
 use crab_core::{conf, fdb, util};
 
 use crate::common::{self, cached_row, group_by_key, log_kv, q_int, same_trimmed, secs_f1, Counts};
@@ -29,7 +32,8 @@ use parser::{AnibelkaDetails, TRACKER_NAME as TRACKER};
 
 const TASK_PARSE_PATH: &str = "Data/temp/anibelka_taskParse.json";
 
-static TASK_PARSE: Lazy<Mutex<TaskMap>> = Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
+static TASK_PARSE: Lazy<Mutex<TaskMap>> =
+    Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
 static PARSE_ALL_TASK_WORK: WorkFlag = WorkFlag::new();
@@ -58,7 +62,10 @@ fn parse_delay() -> i32 {
 }
 
 fn get_req(ct: &CancellationToken) -> Req {
-    Req::new().encoding(encoding_rs::UTF_8).useproxy(useproxy()).cancel(ct)
+    Req::new()
+        .encoding(encoding_rs::UTF_8)
+        .useproxy(useproxy())
+        .cancel(ct)
 }
 
 const CONFIG_MISSING: &str = "Config missing - add Anibelka.host";
@@ -76,7 +83,11 @@ pub async fn parse(page: i32) -> String {
         let sw = Instant::now();
         let mut total = Counts::default();
 
-        log_kv(TRACKER, "Starting parse", &[("page", page.to_string()), ("host", host.clone())]);
+        log_kv(
+            TRACKER,
+            "Starting parse",
+            &[("page", page.to_string()), ("host", host.clone())],
+        );
 
         for cat in categories::MAP {
             let delay = parse_delay();
@@ -126,58 +137,91 @@ pub async fn parse(page: i32) -> String {
 
 /// Refresh the section → pages map from each section's first listing page (background).
 pub fn update_tasks_parse() -> String {
-    trackers::run_update_tasks_parse_in_background(TRACKER, &UPDATE_TASKS_WORK, true, |ct| async move {
-        let host = host();
-        if util::is_blank(&host) {
-            parser_log::write(TRACKER, CONFIG_MISSING);
-            return Ok(());
-        }
-        for cat in categories::MAP {
-            trackers::check(&ct)?;
-            let html = net::get(&parser::forum_url(&host, cat.id, 0), &get_req(&ct)).await;
-            let Some(html) = html.filter(|h| !h.is_empty()) else {
-                parser_log::write(TRACKER, format!("UpdateTasksParse f={}: empty response", cat.id));
-                continue;
-            };
-            let max_page = parser::last_page_from_html(&html);
-            let (pruned, total) = {
-                let mut g = TASK_PARSE.lock();
-                let pruned = common::merge_forum_pages(&mut g, cat.id, max_page);
-                (pruned, g.get(cat.id).map(|v| v.len()).unwrap_or(0))
-            };
-            let tail = if pruned > 0 { format!(", pruned={pruned}") } else { String::new() };
-            parser_log::write(TRACKER, format!("UpdateTasksParse f={}: maxPage={max_page}, total={total}{tail}", cat.id));
-        }
-        persist_task_parse();
-        Ok(())
-    })
+    trackers::run_update_tasks_parse_in_background(
+        TRACKER,
+        &UPDATE_TASKS_WORK,
+        true,
+        |ct| async move {
+            let host = host();
+            if util::is_blank(&host) {
+                parser_log::write(TRACKER, CONFIG_MISSING);
+                return Ok(());
+            }
+            for cat in categories::MAP {
+                trackers::check(&ct)?;
+                let html = net::get(&parser::forum_url(&host, cat.id, 0), &get_req(&ct)).await;
+                let Some(html) = html.filter(|h| !h.is_empty()) else {
+                    parser_log::write(
+                        TRACKER,
+                        format!("UpdateTasksParse f={}: empty response", cat.id),
+                    );
+                    continue;
+                };
+                let max_page = parser::last_page_from_html(&html);
+                let (pruned, total) = {
+                    let mut g = TASK_PARSE.lock();
+                    let pruned = common::merge_forum_pages(&mut g, cat.id, max_page);
+                    (pruned, g.get(cat.id).map(|v| v.len()).unwrap_or(0))
+                };
+                let tail = if pruned > 0 {
+                    format!(", pruned={pruned}")
+                } else {
+                    String::new()
+                };
+                parser_log::write(
+                    TRACKER,
+                    format!(
+                        "UpdateTasksParse f={}: maxPage={max_page}, total={total}{tail}",
+                        cat.id
+                    ),
+                );
+            }
+            persist_task_parse();
+            Ok(())
+        },
+    )
 }
 
 /// Resumable full crawl of every mapped page (background).
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(TRACKER, &PARSE_ALL_TASK_WORK, true, |ct| async move {
-        let host = host();
-        if util::is_blank(&host) {
-            parser_log::write(TRACKER, CONFIG_MISSING);
-            return Ok(());
-        }
-        if TASK_PARSE.lock().is_empty() {
-            rebuild_tasks(&host, &ct).await?;
-        }
-        let res = run_parse_all(&host, &ct).await;
-        persist_task_parse();
-        res.map_err(Into::into)
-    })
+    trackers::run_parse_all_task_in_background(
+        TRACKER,
+        &PARSE_ALL_TASK_WORK,
+        true,
+        |ct| async move {
+            let host = host();
+            if util::is_blank(&host) {
+                parser_log::write(TRACKER, CONFIG_MISSING);
+                return Ok(());
+            }
+            if TASK_PARSE.lock().is_empty() {
+                rebuild_tasks(&host, &ct).await?;
+            }
+            let res = run_parse_all(&host, &ct).await;
+            persist_task_parse();
+            res.map_err(Into::into)
+        },
+    )
 }
 
 async fn run_parse_all(host: &str, ct: &CancellationToken) -> Result<(), Cancelled> {
     let (cycle, pending) = {
         let mut g = TASK_PARSE.lock();
         let (cycle, map_count, pending_count) = cycle::begin_flat_full_run(TRACKER, &mut g);
-        parser_log::write(TRACKER, format!("ParseAllTask start {}", cycle::format_start_log(&cycle, pending_count, map_count)));
+        parser_log::write(
+            TRACKER,
+            format!(
+                "ParseAllTask start {}",
+                cycle::format_start_log(&cycle, pending_count, map_count)
+            ),
+        );
         let pending: Vec<(String, i32)> = g
             .iter()
-            .flat_map(|(k, v)| v.iter().filter(|p| cycle::is_pending_in_cycle(p, &cycle)).map(move |p| (k.clone(), p.page)))
+            .flat_map(|(k, v)| {
+                v.iter()
+                    .filter(|p| cycle::is_pending_in_cycle(p, &cycle))
+                    .map(move |p| (k.clone(), p.page))
+            })
             .collect();
         (cycle, pending)
     };
@@ -187,7 +231,8 @@ async fn run_parse_all(host: &str, ct: &CancellationToken) -> Result<(), Cancell
 
     for (cat, page) in pending {
         trackers::check(ct)?;
-        trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER, parse_delay(), ct).await?;
+        trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER, parse_delay(), ct)
+            .await?;
 
         parse_section_page(host, &cat, page, ct).await?;
         // Empty listings still count as done.
@@ -206,7 +251,10 @@ async fn run_parse_all(host: &str, ct: &CancellationToken) -> Result<(), Cancell
 
 fn note_attempt(cat: &str, page: i32, cycle: &cycle::ParseAllCycleState, ok: bool) {
     let mut g = TASK_PARSE.lock();
-    if let Some(slot) = g.get_mut(cat).and_then(|v| v.iter_mut().find(|p| p.page == page)) {
+    if let Some(slot) = g
+        .get_mut(cat)
+        .and_then(|v| v.iter_mut().find(|p| p.page == page))
+    {
         cycle::note_attempt(TRACKER, slot, cycle, ok);
     }
 }
@@ -247,19 +295,33 @@ pub async fn parse_latest(pages: i32) -> String {
 
         for (cat, list) in work {
             for page in list {
-                if trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER, parse_delay(), &ct).await.is_err() {
+                if trackers::yield_to_hourly_parse_and_throttle(
+                    &PARSE_LOCK,
+                    TRACKER,
+                    parse_delay(),
+                    &ct,
+                )
+                .await
+                .is_err()
+                {
                     break;
                 }
                 match parse_section_page(&host, &cat, page, &ct).await {
                     Ok(_) => {
                         let mut g = TASK_PARSE.lock();
-                        if let Some(slot) = g.get_mut(&cat).and_then(|v| v.iter_mut().find(|p| p.page == page)) {
+                        if let Some(slot) = g
+                            .get_mut(&cat)
+                            .and_then(|v| v.iter_mut().find(|p| p.page == page))
+                        {
                             cycle::mark_done_in_cycle(slot, &cycle);
                         }
                         drop(g);
                         log.push_str(&format!("{cat} - {page}\n"));
                     }
-                    Err(e) => parser_log::write(TRACKER, format!("ParseLatest f={cat} page={page} error: {e}")),
+                    Err(e) => parser_log::write(
+                        TRACKER,
+                        format!("ParseLatest f={cat} page={page} error: {e}"),
+                    ),
                 }
                 trackers::note_request(TRACKER);
             }
@@ -267,7 +329,10 @@ pub async fn parse_latest(pages: i32) -> String {
 
         persist_task_parse();
         cycle::save_state(&cycle_path(), &cycle);
-        parser_log::write(TRACKER, format!("ParseLatest completed successfully (took {}s)", secs_f1(sw)));
+        parser_log::write(
+            TRACKER,
+            format!("ParseLatest completed successfully (took {}s)", secs_f1(sw)),
+        );
 
         if log.is_empty() {
             "ok".to_string()
@@ -282,7 +347,9 @@ async fn rebuild_tasks(host: &str, ct: &CancellationToken) -> Result<(), Cancell
     for cat in categories::MAP {
         trackers::check(ct)?;
         let html = net::get(&parser::forum_url(host, cat.id, 0), &get_req(ct)).await;
-        let Some(html) = html.filter(|h| !h.is_empty()) else { continue };
+        let Some(html) = html.filter(|h| !h.is_empty()) else {
+            continue;
+        };
         let max_page = parser::last_page_from_html(&html);
         common::merge_forum_pages(&mut TASK_PARSE.lock(), cat.id, max_page);
     }
@@ -290,16 +357,31 @@ async fn rebuild_tasks(host: &str, ct: &CancellationToken) -> Result<(), Cancell
     Ok(())
 }
 
-async fn parse_section_page(host: &str, section_id: &str, page: i32, ct: &CancellationToken) -> Result<Counts, Cancelled> {
+async fn parse_section_page(
+    host: &str,
+    section_id: &str,
+    page: i32,
+    ct: &CancellationToken,
+) -> Result<Counts, Cancelled> {
+    let attempt = ListingAttempt::new(TRACKER, Some(ct));
     let list_url = parser::forum_url(host, section_id, page);
     let list_html = net::get(&list_url, &get_req(ct)).await;
     trackers::check(ct)?;
     let Some(list_html) = list_html.filter(|h| !h.is_empty()) else {
-        log_kv(TRACKER, "Listing fetch failed", &[("f", section_id.to_string()), ("page", page.to_string()), ("url", list_url)]);
+        log_kv(
+            TRACKER,
+            "Listing fetch failed",
+            &[
+                ("f", section_id.to_string()),
+                ("page", page.to_string()),
+                ("url", list_url),
+            ],
+        );
         return Ok(Counts::default());
     };
 
     let items = parser::parse_listing_html(&list_html);
+    attempt.finish(!items.is_empty() || list_html.contains("id=\"pagecontent\""));
     if items.is_empty() {
         return Ok(Counts::default());
     }
@@ -314,7 +396,11 @@ async fn parse_section_page(host: &str, section_id: &str, page: i32, ct: &Cancel
         }
         let topic_html = net::get(&topic_url, &get_req(ct).referer(list_url.clone())).await;
         trackers::check(ct)?;
-        let Some(info) = topic_html.as_deref().filter(|h| !h.is_empty()).and_then(parser::try_parse_topic_html) else {
+        let Some(info) = topic_html
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            .and_then(parser::try_parse_topic_html)
+        else {
             continue;
         };
         let (name, original, year) = parser::parse_title(&item.title);
@@ -322,36 +408,56 @@ async fn parse_section_page(host: &str, section_id: &str, page: i32, ct: &Cancel
             continue;
         }
         let now = crab_core::time::now();
-        let mut t = crab_core::models::TorrentDetails::new(TRACKER, &["anime"], topic_url, item.title.clone());
+        let mut t = crab_core::models::TorrentDetails::new(
+            TRACKER,
+            &["anime"],
+            topic_url,
+            item.title.clone(),
+        );
         t.sid = info.sid;
         t.pir = info.pir;
         t.sizeName = info.size_name.clone();
-        t.createTime = if crab_core::time::is_min(&info.create_time) { now } else { info.create_time };
+        t.createTime = if crab_core::time::is_min(&info.create_time) {
+            now
+        } else {
+            info.create_time
+        };
         t.updateTime = now;
         t.name = name;
         t.originalname = original;
         t.relased = year;
-        torrents.push(AnibelkaDetails { t, download_id: info.torrent_id });
+        torrents.push(AnibelkaDetails {
+            t,
+            download_id: info.torrent_id,
+        });
     }
 
     save_torrents(torrents, host, ct).await
 }
 
-async fn save_torrents(torrents: Vec<AnibelkaDetails>, host: &str, ct: &CancellationToken) -> Result<Counts, Cancelled> {
+async fn save_torrents(
+    torrents: Vec<AnibelkaDetails>,
+    host: &str,
+    ct: &CancellationToken,
+) -> Result<Counts, Cancelled> {
     let mut c = Counts::default();
     if torrents.is_empty() {
         return Ok(c);
     }
     // Drop records with empty names before the DB merge.
-    let torrents: Vec<AnibelkaDetails> =
-        torrents.into_iter().filter(|t| !util::is_blank(&t.t.name) && !util::is_blank(&t.download_id)).collect();
+    let torrents: Vec<AnibelkaDetails> = torrents
+        .into_iter()
+        .filter(|t| !util::is_blank(&t.t.name) && !util::is_blank(&t.download_id))
+        .collect();
     c.fetched = torrents.len() as i32;
     if c.fetched == 0 {
         return Ok(Counts::default());
     }
 
     for (key, list) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in list {
             let cached = cached_row(&w, &t.t.url);
             let need_magnet = match &cached {
@@ -374,7 +480,11 @@ async fn save_torrents(torrents: Vec<AnibelkaDetails>, host: &str, ct: &Cancella
                 // Anonymous download - never send cookies/login.
                 let file = net::download(
                     &parser::torrent_download_url(host, &t.download_id),
-                    &Req::new().referer(host).useproxy(useproxy()).timeout(30).cancel(ct),
+                    &Req::new()
+                        .referer(host)
+                        .useproxy(useproxy())
+                        .timeout(30)
+                        .cancel(ct),
                 )
                 .await;
                 trackers::check(ct)?;
@@ -383,7 +493,9 @@ async fn save_torrents(torrents: Vec<AnibelkaDetails>, host: &str, ct: &Cancella
                     if let Some(magnet) = bencode::magnet(&file).filter(|m| !util::is_blank(m)) {
                         t.t.magnet = magnet;
                         if util::is_blank(&t.t.sizeName) {
-                            if let Some(sn) = bencode::size_name(&file).filter(|s| !util::is_blank(s)) {
+                            if let Some(sn) =
+                                bencode::size_name(&file).filter(|s| !util::is_blank(s))
+                            {
                                 t.t.sizeName = sn;
                             }
                         }
@@ -457,7 +569,16 @@ async fn parse_latest_h(Query(q): Query<PagesQ>) -> String {
 pub fn router() -> Router {
     Router::new()
         .route("/cron/anibelka/parse", get(parse_h).post(parse_h))
-        .route("/cron/anibelka/updatetasksparse", get(update_tasks_parse_h).post(update_tasks_parse_h))
-        .route("/cron/anibelka/parsealltask", get(parse_all_task_h).post(parse_all_task_h))
-        .route("/cron/anibelka/parselatest", get(parse_latest_h).post(parse_latest_h))
+        .route(
+            "/cron/anibelka/updatetasksparse",
+            get(update_tasks_parse_h).post(update_tasks_parse_h),
+        )
+        .route(
+            "/cron/anibelka/parsealltask",
+            get(parse_all_task_h).post(parse_all_task_h),
+        )
+        .route(
+            "/cron/anibelka/parselatest",
+            get(parse_latest_h).post(parse_latest_h),
+        )
 }

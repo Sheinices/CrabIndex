@@ -52,42 +52,66 @@ static HOSTS: Lazy<DashMap<String, HostState>> = Lazy::new(DashMap::new);
 fn settings() -> (bool, i64, i64) {
     let c = crab_core::conf();
     let f = &c.flaresolverr;
-    (f.backoff, f.backoffMinutes.max(1) as i64, f.backoffMaxMinutes.max(f.backoffMinutes.max(1)) as i64)
+    (
+        f.backoff,
+        f.backoffMinutes.max(1) as i64,
+        f.backoffMaxMinutes.max(f.backoffMinutes.max(1)) as i64,
+    )
 }
 
 fn window(st: &mut HostState, now: DateTime<Utc>) -> (usize, usize) {
     let cutoff = now - Duration::minutes(WINDOW_MINUTES);
-    while st.outcomes.front().map(|(t, _)| *t < cutoff).unwrap_or(false) {
+    while st
+        .outcomes
+        .front()
+        .map(|(t, _)| *t < cutoff)
+        .unwrap_or(false)
+    {
         st.outcomes.pop_front();
     }
     let ok = st.outcomes.iter().filter(|(_, ok)| *ok).count();
     (st.outcomes.len(), ok)
 }
 
-/// Should a browser request to `host` be skipped right now? `Some(until)` while backing off;
-/// after `until` one probe is let through (the next call skips again until it reports).
-pub fn skip(host: &str) -> Option<DateTime<Utc>> {
+/// Owns the single trial request after a pause. If it exits before a browser
+/// outcome is recorded (for example, session allocation fails), defer the next trial.
+#[derive(Debug)]
+pub(crate) struct Probe {
+    host: String,
+    until: DateTime<Utc>,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        record(&self.host, false, Some(self.until));
+    }
+}
+
+/// An active pause rejects the request. After expiry, exactly one caller owns the probe.
+pub(crate) fn admit(host: &str) -> Result<Option<Probe>, DateTime<Utc>> {
     let (enabled, _, _) = settings();
     if !enabled {
-        return None;
+        return Ok(None);
     }
     let key = host.trim().to_lowercase();
-    let mut st = HOSTS.entry(key).or_default();
-    let until = st.until?;
-    let now = Utc::now();
-    if now < until {
-        return Some(until);
-    }
-    if st.probing {
-        return Some(until);
+    let mut st = HOSTS.entry(key.clone()).or_default();
+    let Some(until) = st.until else {
+        return Ok(None);
+    };
+    if Utc::now() < until || st.probing {
+        return Err(until);
     }
     st.probing = true;
-    None
+    Ok(Some(Probe { host: key, until }))
 }
 
 /// Record a browser outcome (also the probe's); returns `true` when the host just entered or
 /// extended a backoff, so the caller can log it once.
 pub fn note(host: &str, ok: bool) -> bool {
+    record(host, ok, None)
+}
+
+fn record(host: &str, ok: bool, unfinished_probe: Option<DateTime<Utc>>) -> bool {
     let (enabled, base_min, max_min) = settings();
     let key = host.trim().to_lowercase();
     if key.is_empty() {
@@ -95,6 +119,11 @@ pub fn note(host: &str, ok: bool) -> bool {
     }
     let now = Utc::now();
     let mut st = HOSTS.entry(key).or_default();
+    if let Some(until) = unfinished_probe {
+        if !st.probing || st.until != Some(until) {
+            return false;
+        }
+    }
     st.outcomes.push_back((now, ok));
     while st.outcomes.len() > KEEP {
         st.outcomes.pop_front();
@@ -150,7 +179,11 @@ pub fn active() -> Vec<BackoffInfo> {
             since: st.since.unwrap_or(until),
             until,
             level: st.level,
-            ok_ratio: if n > 0 { (oks as f64 / n as f64 * 100.0).round() / 100.0 } else { 0.0 },
+            ok_ratio: if n > 0 {
+                (oks as f64 / n as f64 * 100.0).round() / 100.0
+            } else {
+                0.0
+            },
             window_requests: n,
             entered: st.entered,
         });
@@ -203,26 +236,33 @@ mod tests {
         for _ in 0..7 {
             assert!(!note(h, false));
         }
-        assert!(skip(h).is_none(), "no decision below MIN_REQUESTS");
+        assert!(
+            admit(h).unwrap().is_none(),
+            "no decision below MIN_REQUESTS"
+        );
         assert!(note(h, false), "8th failure with 0% ok enters backoff");
-        let until = skip(h).expect("backing off");
+        let until = admit(h).unwrap_err();
         assert!(until > Utc::now() + Duration::minutes(14));
         let a = active();
         assert_eq!((a.len(), a[0].level, a[0].window_requests), (1, 0, 8));
 
         // time passes: emulate by moving `until` into the past
         HOSTS.get_mut(h).unwrap().until = Some(Utc::now() - Duration::seconds(1));
-        assert!(skip(h).is_none(), "one probe allowed");
-        assert!(skip(h).is_some(), "second caller still waits while the probe is out");
-        assert!(note(h, false), "failed probe extends");
+        let probe = admit(h).unwrap().unwrap();
+        assert!(
+            admit(h).is_err(),
+            "second caller still waits while the probe is out"
+        );
+        drop(probe); // session setup failed before recording an outcome
         let a = active();
         assert_eq!(a[0].level, 1);
         assert!(a[0].until > Utc::now() + Duration::minutes(29));
 
         HOSTS.get_mut(h).unwrap().until = Some(Utc::now() - Duration::seconds(1));
-        assert!(skip(h).is_none());
+        let probe = admit(h).unwrap().unwrap();
         assert!(!note(h, true), "a good probe ends the pause");
-        assert!(skip(h).is_none());
+        drop(probe);
+        assert!(admit(h).unwrap().is_none());
         assert!(active().is_empty());
     }
 
@@ -233,12 +273,12 @@ mod tests {
         for i in 0..20 {
             note("ok.test", i % 3 != 0);
         }
-        assert!(skip("ok.test").is_none());
+        assert!(admit("ok.test").unwrap().is_none());
         configure(false);
         for _ in 0..20 {
             note("off.test", false);
         }
-        assert!(skip("off.test").is_none());
+        assert!(admit("off.test").unwrap().is_none());
         assert!(!clear("off.test"));
     }
 }

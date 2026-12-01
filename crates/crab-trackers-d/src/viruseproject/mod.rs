@@ -45,12 +45,23 @@ pub async fn parse(limit_page: i32) -> String {
         let sw = Instant::now();
         let mut total = Counts::default();
 
-        log_kv(TRACKER, "Starting parse", &[("limitPage", limit_page.to_string()), ("host", host.clone())]);
+        log_kv(
+            TRACKER,
+            "Starting parse",
+            &[
+                ("limitPage", limit_page.to_string()),
+                ("host", host.clone()),
+            ],
+        );
 
         for cat in categories::MAP {
             let step = parser::get_page_step(cat.slug);
             let first_url = format!("{host}/releases/{}?start=0", cat.slug);
-            let Some(first_body) = net::get(&first_url, &get_req()).await.filter(|b| !b.is_empty()) else {
+            let first_body = net::get(&first_url, &get_req())
+                .await
+                .filter(|b| !b.is_empty());
+            let Some(first_body) = first_body else {
+                crab_core::trackers::parse_status::record(TRACKER, false);
                 continue;
             };
 
@@ -68,10 +79,17 @@ pub async fn parse(limit_page: i32) -> String {
                     if delay > 0 {
                         tokio::time::sleep(Duration::from_millis(delay as u64)).await;
                     }
-                    let page_url = format!("{host}/releases/{}?start={}", cat.slug, (page - 1) * step);
-                    match net::get(&page_url, &get_req()).await.filter(|b| !b.is_empty()) {
+                    let page_url =
+                        format!("{host}/releases/{}?start={}", cat.slug, (page - 1) * step);
+                    let body = net::get(&page_url, &get_req())
+                        .await
+                        .filter(|b| !b.is_empty());
+                    match body {
                         Some(b) => (b, page_url),
-                        None => continue,
+                        None => {
+                            crab_core::trackers::parse_status::record(TRACKER, false);
+                            continue;
+                        }
                     }
                 };
 
@@ -112,26 +130,37 @@ pub async fn parse(limit_page: i32) -> String {
 
 async fn parse_listing(body: &str, page_url: &str, host: &str, types: &[&str]) -> Counts {
     let post_urls = parser::extract_post_urls(body, host);
+    crab_core::trackers::parse_status::record(
+        TRACKER,
+        !post_urls.is_empty() || body.contains("itemListView"),
+    );
     if post_urls.is_empty() {
         return Counts::default();
     }
     let mut torrents: Vec<ViruseprojectDetails> = Vec::new();
     for post_url in &post_urls {
         let detail = net::get(post_url, &get_req().referer(page_url)).await;
-        let Some(detail) = detail.filter(|h| !h.is_empty()) else { continue };
+        let Some(detail) = detail.filter(|h| !h.is_empty()) else {
+            continue;
+        };
         torrents.extend(parser::parse_detail_html(&detail, post_url, host, types));
     }
     save_torrents(torrents, host).await
 }
 
 async fn save_torrents(torrents: Vec<ViruseprojectDetails>, host: &str) -> Counts {
-    let mut c = Counts { fetched: torrents.len() as i32, ..Default::default() };
+    let mut c = Counts {
+        fetched: torrents.len() as i32,
+        ..Default::default()
+    };
     if torrents.is_empty() {
         return Counts::default();
     }
 
     for (key, list) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in list {
             let cached = cached_row(&w, &t.t.url);
             let need_magnet = match &cached {
@@ -147,12 +176,18 @@ async fn save_torrents(torrents: Vec<ViruseprojectDetails>, host: &str) -> Count
             }
 
             if !util::is_blank(&t.download_uri) {
-                let file = net::download(&t.download_uri, &Req::new().referer(host).useproxy(useproxy()).timeout(30)).await;
+                let file = net::download(
+                    &t.download_uri,
+                    &Req::new().referer(host).useproxy(useproxy()).timeout(30),
+                )
+                .await;
                 if let Some(file) = file.filter(|f| !f.is_empty()) {
                     if let Some(magnet) = bencode::magnet(&file).filter(|m| !util::is_blank(m)) {
                         t.t.magnet = magnet;
                         if util::is_blank(&t.t.sizeName) {
-                            if let Some(sn) = bencode::size_name(&file).filter(|s| !util::is_blank(s)) {
+                            if let Some(sn) =
+                                bencode::size_name(&file).filter(|s| !util::is_blank(s))
+                            {
                                 t.t.sizeName = sn;
                             }
                         }
@@ -162,7 +197,9 @@ async fn save_torrents(torrents: Vec<ViruseprojectDetails>, host: &str) -> Count
 
             if util::is_blank(&t.t.magnet) {
                 match &cached {
-                    Some(cached) if !util::is_blank(&cached.magnet) => t.t.magnet = cached.magnet.clone(),
+                    Some(cached) if !util::is_blank(&cached.magnet) => {
+                        t.t.magnet = cached.magnet.clone()
+                    }
                     _ => {
                         c.failed += 1;
                         parser_log::write_failed(TRACKER, &t.t, Some("could not get magnet"));

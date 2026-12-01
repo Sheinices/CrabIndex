@@ -52,7 +52,9 @@ pub fn fix_serial_types() -> Value {
                 if !util::is_blank(&originalname) {
                     t.originalname = originalname;
                 } else if tail_in_orig {
-                    t.originalname = rx::replace(&t.originalname, r"\s*\[[^\]]*\]", "").trim().to_string();
+                    t.originalname = rx::replace(&t.originalname, r"\s*\[[^\]]*\]", "")
+                        .trim()
+                        .to_string();
                 }
                 if relased > 0 {
                     t.relased = relased;

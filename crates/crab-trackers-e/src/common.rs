@@ -30,7 +30,11 @@ pub fn bool_text(b: bool) -> &'static str {
 
 /// Round-trip timestamp with 7 fractional digits and `Z` (e.g. `2026-09-25T10:11:12.1234567Z`).
 pub fn iso_o(dt: &DateTime<Utc>) -> String {
-    format!("{}.{:07}Z", dt.format("%Y-%m-%dT%H:%M:%S"), dt.nanosecond() % 1_000_000_000 / 100)
+    format!(
+        "{}.{:07}Z",
+        dt.format("%Y-%m-%dT%H:%M:%S"),
+        dt.nanosecond() % 1_000_000_000 / 100
+    )
 }
 
 /// Same as [`iso_o`] but with trailing fractional zeros trimmed (JSON checkpoint style).
@@ -65,7 +69,9 @@ where
 pub type QueryMap = HashMap<String, String>;
 
 pub fn q_i32(q: &QueryMap, name: &str, default: i32) -> i32 {
-    q.get(name).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(default)
+    q.get(name)
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(default)
 }
 
 pub fn q_bool(q: &QueryMap, name: &str, default: bool) -> bool {

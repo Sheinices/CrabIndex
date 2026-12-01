@@ -11,6 +11,7 @@ pub mod backfill;
 pub mod models;
 pub mod parser;
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::time::Instant;
 
 use axum::extract::Query;
@@ -39,8 +40,8 @@ const BACKFILL_STATE_PATH: &str = "Data/temp/knaben_backfill.json";
 const CANCELED_MESSAGE: &str = "The operation was canceled.";
 
 const DEFAULT_CATEGORIES: [i32; 18] = [
-    2000000, 2001000, 2002000, 2003000, 2004000, 2005000, 2006000, 2007000, 2008000, 3000000, 3001000, 3002000, 3003000, 3004000,
-    3005000, 3006000, 3007000, 3008000,
+    2000000, 2001000, 2002000, 2003000, 2004000, 2005000, 2006000, 2007000, 2008000, 3000000,
+    3001000, 3002000, 3003000, 3004000, 3005000, 3006000, 3007000, 3008000,
 ];
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
@@ -77,9 +78,14 @@ fn normalize_order_direction(d: &str) -> &'static str {
 }
 
 fn parse_categories(s: Option<&str>) -> Vec<i32> {
-    let Some(s) = s.filter(|s| !s.trim().is_empty()) else { return DEFAULT_CATEGORIES.to_vec() };
-    let parsed: Vec<i32> =
-        s.split([',', ';', ' ']).filter(|p| !p.is_empty()).filter_map(|p| p.trim().parse::<i32>().ok()).collect();
+    let Some(s) = s.filter(|s| !s.trim().is_empty()) else {
+        return DEFAULT_CATEGORIES.to_vec();
+    };
+    let parsed: Vec<i32> = s
+        .split([',', ';', ' '])
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.trim().parse::<i32>().ok())
+        .collect();
     if parsed.is_empty() {
         DEFAULT_CATEGORIES.to_vec()
     } else {
@@ -121,7 +127,18 @@ pub async fn parse(args: ParseArgs) -> String {
         let cats = parse_categories(args.categories.as_deref());
         let dir = normalize_order_direction(&args.order_direction);
         let query = args.query.as_deref().map(|q| q.trim().to_string());
-        parse_core(args.from, s, p, query, args.hours, &args.order_by, dir, cats, &trackers::app_stopping()).await
+        parse_core(
+            args.from,
+            s,
+            p,
+            query,
+            args.hours,
+            &args.order_by,
+            dir,
+            cats,
+            &trackers::app_stopping(),
+        )
+        .await
     })
     .await
 }
@@ -156,11 +173,23 @@ async fn parse_core(
     let mut total_fetched = 0;
 
     if from >= MAX_FROM_WINDOW {
-        plog::write_kv(TRACKER_NAME, "from exceeds Knaben window", &kv![("from", from), ("max", MAX_FROM_WINDOW)]);
-        return format!("error: from must be < {MAX_FROM_WINDOW} (Knaben from+size ≤ {MAX_FROM_WINDOW})");
+        plog::write_kv(
+            TRACKER_NAME,
+            "from exceeds Knaben window",
+            &kv![("from", from), ("max", MAX_FROM_WINDOW)],
+        );
+        return format!(
+            "error: from must be < {MAX_FROM_WINDOW} (Knaben from+size ≤ {MAX_FROM_WINDOW})"
+        );
     }
 
-    let mut opts = kv![("from", from), ("size", size), ("pages", pages), ("orderDirection", order_direction)].to_vec();
+    let mut opts = kv![
+        ("from", from),
+        ("size", size),
+        ("pages", pages),
+        ("orderDirection", order_direction)
+    ]
+    .to_vec();
     if let Some(q) = query.as_deref().filter(|q| !q.is_empty()) {
         opts.push(("query".into(), q.to_string()));
     }
@@ -183,7 +212,17 @@ async fn parse_core(
             if page_size <= 0 {
                 break;
             }
-            let batch = fetch_torrents_from_api(offset, page_size, seconds_since, query.as_deref(), order_by, order_direction, &categories, ct).await?;
+            let batch = fetch_torrents_from_api(
+                offset,
+                page_size,
+                seconds_since,
+                query.as_deref(),
+                order_by,
+                order_direction,
+                &categories,
+                ct,
+            )
+            .await?;
             if !batch.is_valid {
                 break;
             }
@@ -210,12 +249,22 @@ async fn parse_core(
             plog::write_kv(
                 TRACKER_NAME,
                 &format!("Parse completed successfully (took {}s)", common::secs(sw)),
-                &kv![("fetched", total_fetched), ("added", added), ("updated", updated), ("skipped", skipped), ("failed", failed)],
+                &kv![
+                    ("fetched", total_fetched),
+                    ("added", added),
+                    ("updated", updated),
+                    ("skipped", skipped),
+                    ("failed", failed)
+                ],
             );
             format!("fetched={total_fetched} +{added} ~{updated} ={skipped} failed={failed}")
         }
         Err(KErr::Cancelled) => {
-            plog::write_kv(TRACKER_NAME, "Canceled", &kv![("message", CANCELED_MESSAGE)]);
+            plog::write_kv(
+                TRACKER_NAME,
+                "Canceled",
+                &kv![("message", CANCELED_MESSAGE)],
+            );
             "canceled".into()
         }
         Err(KErr::Other(msg)) => {
@@ -238,8 +287,14 @@ fn page_log_fields(
         ("from", state.From),
         ("rawHits", page.raw_hit_count),
         ("mappedTorrents", page.torrents.len()),
-        ("total.value", page.total_value.map(|v| v.to_string()).unwrap_or_default()),
-        ("total.relation", page.total_relation.clone().unwrap_or_default()),
+        (
+            "total.value",
+            page.total_value.map(|v| v.to_string()).unwrap_or_default()
+        ),
+        (
+            "total.relation",
+            page.total_relation.clone().unwrap_or_default()
+        ),
         ("outcome", outcome),
         ("attempts", attempts),
         ("valid", bool_text(page.is_valid))
@@ -267,7 +322,11 @@ async fn backfill_core(size: i32, pages: i32, reset: bool, ct: &CancellationToke
     let mut state = load_backfill_state(reset);
     if state.Finished {
         let status = backfill::format_backfill_status(&state);
-        plog::write_kv(TRACKER_NAME, "Backfill already finished", &kv![("status", &status)]);
+        plog::write_kv(
+            TRACKER_NAME,
+            "Backfill already finished",
+            &kv![("status", &status)],
+        );
         return format!("{status} (finished)");
     }
 
@@ -318,7 +377,11 @@ async fn backfill_core(size: i32, pages: i32, reset: bool, ct: &CancellationToke
             )
         }
         Err(KErr::Cancelled) => {
-            plog::write_kv(TRACKER_NAME, "Backfill canceled", &kv![("message", CANCELED_MESSAGE)]);
+            plog::write_kv(
+                TRACKER_NAME,
+                "Backfill canceled",
+                &kv![("message", CANCELED_MESSAGE)],
+            );
             "canceled".into()
         }
         Err(KErr::Other(msg)) => {
@@ -328,7 +391,13 @@ async fn backfill_core(size: i32, pages: i32, reset: bool, ct: &CancellationToke
     }
 }
 
-async fn backfill_loop(state: &mut KnabenBackfillState, call: &mut CallStats, size: i32, pages: i32, ct: &CancellationToken) -> Result<(), KErr> {
+async fn backfill_loop(
+    state: &mut KnabenBackfillState,
+    call: &mut CallStats,
+    size: i32,
+    pages: i32,
+    ct: &CancellationToken,
+) -> Result<(), KErr> {
     let mut pages_done = 0;
     while pages_done < pages && !state.Finished {
         trackers::check(ct)?;
@@ -350,13 +419,28 @@ async fn backfill_loop(state: &mut KnabenBackfillState, call: &mut CallStats, si
         let direction = state.Direction.clone();
         let log_state = state.clone();
         let mut on_attempt = |page: &KnabenFetchPage, outcome: KnabenPageOutcome, attempt: i32| {
-            plog::write_kv(TRACKER_NAME, "Backfill fetch", &page_log_fields(&log_state, page, outcome, attempt, None));
+            plog::write_kv(
+                TRACKER_NAME,
+                "Backfill fetch",
+                &page_log_fields(&log_state, page, outcome, attempt, None),
+            );
         };
         let (batch, outcome, attempts) = backfill::fetch_with_retry::<KErr, _, _, _, _>(
             || {
                 let direction = direction.clone();
                 async move {
-                    fetch_torrents_from_api(from, page_size, None, None, "date", &direction, &[cat], ct).await.map(Some)
+                    fetch_torrents_from_api(
+                        from,
+                        page_size,
+                        None,
+                        None,
+                        "date",
+                        &direction,
+                        &[cat],
+                        ct,
+                    )
+                    .await
+                    .map(Some)
                 }
             },
             page_size,
@@ -371,7 +455,8 @@ async fn backfill_loop(state: &mut KnabenBackfillState, call: &mut CallStats, si
         if outcome == KnabenPageOutcome::Retryable {
             if !batch.torrents.is_empty() {
                 let n = batch.torrents.len() as i32;
-                let (added, updated, skipped, failed) = save_torrents(batch.torrents.clone(), ct).await?;
+                let (added, updated, skipped, failed) =
+                    save_torrents(batch.torrents.clone(), ct).await?;
                 call.fetched += n;
                 call.added += added;
                 call.updated += updated;
@@ -388,7 +473,8 @@ async fn backfill_loop(state: &mut KnabenBackfillState, call: &mut CallStats, si
 
         if !batch.torrents.is_empty() {
             let n = batch.torrents.len() as i32;
-            let (added, updated, skipped, failed) = save_torrents(batch.torrents.clone(), ct).await?;
+            let (added, updated, skipped, failed) =
+                save_torrents(batch.torrents.clone(), ct).await?;
             call.fetched += n;
             call.added += added;
             call.updated += updated;
@@ -406,7 +492,10 @@ async fn backfill_loop(state: &mut KnabenBackfillState, call: &mut CallStats, si
         if is_asc && !ids.is_empty() {
             state.AscEdgeIds = ids.clone();
         }
-        if !is_asc && !state.AscEdgeIds.is_empty() && ids.iter().any(|id| state.AscEdgeIds.contains(id)) {
+        if !is_asc
+            && !state.AscEdgeIds.is_empty()
+            && ids.iter().any(|id| state.AscEdgeIds.contains(id))
+        {
             state.DescSawOverlap = true;
         }
 
@@ -415,7 +504,8 @@ async fn backfill_loop(state: &mut KnabenBackfillState, call: &mut CallStats, si
 
         if early_end || state.From >= MAX_FROM_WINDOW {
             let was_asc = state.Direction == "asc";
-            let overlap = !was_asc && (state.DescSawOverlap || ids.iter().any(|id| state.AscEdgeIds.contains(id)));
+            let overlap = !was_asc
+                && (state.DescSawOverlap || ids.iter().any(|id| state.AscEdgeIds.contains(id)));
             let reason = if was_asc {
                 if early_end {
                     "endOfFeed"
@@ -450,7 +540,10 @@ fn load_backfill_state(reset: bool) -> KnabenBackfillState {
     }
     let parsed = std::fs::read_to_string(BACKFILL_STATE_PATH)
         .ok()
-        .and_then(|s| serde_json::from_str::<Option<KnabenBackfillState>>(s.trim_start_matches('\u{feff}')).ok());
+        .and_then(|s| {
+            serde_json::from_str::<Option<KnabenBackfillState>>(s.trim_start_matches('\u{feff}'))
+                .ok()
+        });
     let mut state = match parsed {
         Some(Some(s)) => s,
         Some(None) => return backfill::create_fresh_state(),
@@ -464,7 +557,9 @@ fn load_backfill_state(reset: bool) -> KnabenBackfillState {
         state.Direction = "asc".into();
     }
     state.Direction = normalize_order_direction(&state.Direction).to_string();
-    if !state.Finished && (state.CategoryId == 0 || !BACKFILL_CATEGORIES.contains(&state.CategoryId)) {
+    if !state.Finished
+        && (state.CategoryId == 0 || !BACKFILL_CATEGORIES.contains(&state.CategoryId))
+    {
         if state.CategoryIndex >= 0 && (state.CategoryIndex as usize) < BACKFILL_CATEGORIES.len() {
             state.CategoryId = BACKFILL_CATEGORIES[state.CategoryIndex as usize];
         } else {
@@ -491,7 +586,10 @@ fn try_write_backfill_state(state: &KnabenBackfillState) {
     }
 }
 
-async fn api_request(req: &KnabenApiRequest, ct: &CancellationToken) -> Result<Option<KnabenApiResponse>, KErr> {
+async fn api_request(
+    req: &KnabenApiRequest,
+    ct: &CancellationToken,
+) -> Result<Option<KnabenApiResponse>, KErr> {
     let json = serde_json::to_string(req).map_err(|e| KErr::Other(e.to_string()))?;
     trackers::check(ct)?;
     let opts = Req::new().timeout(15).useproxy(conf().Knaben.useproxy);
@@ -500,7 +598,8 @@ async fn api_request(req: &KnabenApiRequest, ct: &CancellationToken) -> Result<O
         plog::write(TRACKER_NAME, "API empty response");
         return Ok(None);
     };
-    serde_json::from_str::<Option<KnabenApiResponse>>(&response).map_err(|e| KErr::Other(e.to_string()))
+    serde_json::from_str::<Option<KnabenApiResponse>>(&response)
+        .map_err(|e| KErr::Other(e.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -523,7 +622,11 @@ async fn fetch_torrents_from_api(
     }
     let mut req = KnabenApiRequest {
         categories: Some(categories.to_vec()),
-        order_by: Some(if order_by == "seeders" || order_by == "peers" { order_by.to_string() } else { "date".to_string() }),
+        order_by: Some(if order_by == "seeders" || order_by == "peers" {
+            order_by.to_string()
+        } else {
+            "date".to_string()
+        }),
         order_direction: Some(normalize_order_direction(order_direction).to_string()),
         from,
         size: clamped,
@@ -538,15 +641,23 @@ async fn fetch_torrents_from_api(
     req.seconds_since_last_seen = seconds_since;
 
     trackers::sleep(api_delay_ms(), ct).await?;
+    let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
     let resp = api_request(&req, ct).await?;
-    Ok(KnabenFetchPage::from_response(resp.as_ref()))
+    let page = KnabenFetchPage::from_response(resp.as_ref());
+    attempt.finish(page.is_valid);
+    Ok(page)
 }
 
 /// Upsert rows; rows without a magnet get one from the `.torrent` link.
-async fn save_torrents(torrents: Vec<TorrentDetails>, ct: &CancellationToken) -> Result<(i32, i32, i32, i32), KErr> {
+async fn save_torrents(
+    torrents: Vec<TorrentDetails>,
+    ct: &CancellationToken,
+) -> Result<(i32, i32, i32, i32), KErr> {
     let (mut added, mut updated, mut skipped, mut failed) = (0, 0, 0, 0);
     for (key, list) in common::group_by_bucket(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in list {
             let cached = common::cached_row(&w, &t.url);
             if let Some(c) = &cached {
@@ -571,7 +682,9 @@ async fn save_torrents(torrents: Vec<TorrentDetails>, ct: &CancellationToken) ->
             }
 
             let download_url = t._sn.clone();
-            if download_url.trim().is_empty() || !download_url.to_ascii_lowercase().starts_with("http") {
+            if download_url.trim().is_empty()
+                || !download_url.to_ascii_lowercase().starts_with("http")
+            {
                 failed += 1;
                 plog::write_failed(TRACKER_NAME, &t, Some("no magnet, no link"));
                 continue;
@@ -583,7 +696,10 @@ async fn save_torrents(torrents: Vec<TorrentDetails>, ct: &CancellationToken) ->
                 opts = opts.referer(t.url.clone());
             }
             let data = net::download(&download_url, &opts).await;
-            let magnet = data.as_deref().and_then(bencode::magnet).unwrap_or_default();
+            let magnet = data
+                .as_deref()
+                .and_then(bencode::magnet)
+                .unwrap_or_default();
 
             if !magnet.trim().is_empty() {
                 t.magnet = magnet;
@@ -619,7 +735,8 @@ pub fn router() -> Router {
                     query: common::q_str(&q, "query"),
                     hours: common::q_i32(&q, "hours", d.hours),
                     order_by: common::q_str(&q, "orderby").unwrap_or(d.order_by),
-                    order_direction: common::q_str(&q, "orderdirection").unwrap_or(d.order_direction),
+                    order_direction: common::q_str(&q, "orderdirection")
+                        .unwrap_or(d.order_direction),
                     categories: common::q_str(&q, "categories"),
                 };
                 parse(args).await
@@ -628,8 +745,16 @@ pub fn router() -> Router {
         .route(
             "/cron/knaben/backfill",
             any(|Query(q): Query<QueryMap>| async move {
-                backfill(common::q_i32(&q, "size", 300), common::q_i32(&q, "pages", 10), common::q_bool(&q, "reset", false)).await
+                backfill(
+                    common::q_i32(&q, "size", 300),
+                    common::q_i32(&q, "pages", 10),
+                    common::q_bool(&q, "reset", false),
+                )
+                .await
             }),
         )
-        .route("/cron/knaben/backfillstatus", any(|| async { backfill_status() }))
+        .route(
+            "/cron/knaben/backfillstatus",
+            any(|| async { backfill_status() }),
+        )
 }

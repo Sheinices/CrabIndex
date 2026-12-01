@@ -33,22 +33,46 @@ fn clearance_lost_when_cf_mitigated() {
 #[test]
 fn naked_tracker_403_is_not_clearance_loss() {
     let _g = setup();
-    assert!(!cffetch::clearance_lost(403, Some("<html>Тема находится в закрытом разделе</html>"), false));
-    assert!(!cffetch::clearance_lost(503, Some("<html>Форум временно недоступен</html>"), false));
+    assert!(!cffetch::clearance_lost(
+        403,
+        Some("<html>Тема находится в закрытом разделе</html>"),
+        false
+    ));
+    assert!(!cffetch::clearance_lost(
+        503,
+        Some("<html>Форум временно недоступен</html>"),
+        false
+    ));
 }
 
 #[test]
 fn challenge_html_under_200_is_clearance_loss() {
     let _g = setup();
-    assert!(cffetch::clearance_lost(200, Some("<html><head><title>Just a moment...</title>"), false));
-    assert!(cffetch::clearance_lost(200, Some("<script>window._cf_chl_opt={};</script>"), false));
+    assert!(cffetch::clearance_lost(
+        200,
+        Some("<html><head><title>Just a moment...</title>"),
+        false
+    ));
+    assert!(cffetch::clearance_lost(
+        200,
+        Some("<script>window._cf_chl_opt={};</script>"),
+        false
+    ));
 }
 
 #[test]
 fn ordinary_page_failure_does_not_drop_cookie() {
     let _g = setup();
-    assert!(!cffetch::clearance_lost(404, Some("<html>Тема не найдена</html>"), false));
-    assert!(!cffetch::clearance_lost(200, Some("<html><table class=\"tCenter\">раздачи</table></html>"), false));
+    assert!(!cffetch::clearance_lost(
+        404,
+        Some("<html>Тема не найдена</html>"),
+        false
+    ));
+    assert!(!cffetch::clearance_lost(
+        200,
+        Some("<html><table class=\"tCenter\">раздачи</table></html>"),
+        false
+    ));
     assert!(!cffetch::clearance_lost(0, None, false));
 }
 
@@ -59,10 +83,17 @@ fn remember_stores_per_host() {
     cffetch::forget(host);
     assert!(cffetch::for_host(host).is_none());
 
-    cffetch::remember(host, Some("cf_clearance=abc; bb_session=xyz"), Some("Mozilla/5.0 Chrome/148"));
+    cffetch::remember(
+        host,
+        Some("cf_clearance=abc; bb_session=xyz"),
+        Some("Mozilla/5.0 Chrome/148"),
+    );
 
     let got = cffetch::for_host(host).expect("clearance");
-    assert_eq!(got.cookies.as_deref(), Some("cf_clearance=abc; bb_session=xyz"));
+    assert_eq!(
+        got.cookies.as_deref(),
+        Some("cf_clearance=abc; bb_session=xyz")
+    );
     assert_eq!(got.user_agent.as_deref(), Some("Mozilla/5.0 Chrome/148"));
 }
 
@@ -136,7 +167,11 @@ fn remember_merges_jar_does_not_replace() {
     let _g = setup();
     let host = "fast-merge.test";
     cffetch::forget(host);
-    cffetch::remember(host, Some("cf_clearance=abc; bb_session=old"), Some("Mozilla/5.0 Chrome/148"));
+    cffetch::remember(
+        host,
+        Some("cf_clearance=abc; bb_session=old"),
+        Some("Mozilla/5.0 Chrome/148"),
+    );
     cffetch::remember(host, Some("bb_session=new"), None);
 
     let got = cffetch::for_host(host).expect("clearance");
@@ -149,7 +184,10 @@ fn remember_merges_jar_does_not_replace() {
 
 #[test]
 fn merge_cookie_jars_keeps_order_and_first_name_casing() {
-    assert_eq!(cffetch::merge_cookie_jars(Some("A=1; b=2"), Some("a=3; c=4")), "A=3; b=2; c=4");
+    assert_eq!(
+        cffetch::merge_cookie_jars(Some("A=1; b=2"), Some("a=3; c=4")),
+        "A=3; b=2; c=4"
+    );
     assert_eq!(cffetch::merge_cookie_jars(None, Some("x=1")), "x=1");
 }
 
@@ -169,8 +207,18 @@ fn hosts_do_not_share_jar() {
     cffetch::remember("fast-a.test", Some("cf_clearance=a"), Some("UA-A"));
     cffetch::remember("fast-b.test", Some("cf_clearance=b"), Some("UA-B"));
 
-    assert_eq!(cffetch::for_host("fast-a.test").and_then(|c| c.cookies).as_deref(), Some("cf_clearance=a"));
-    assert_eq!(cffetch::for_host("fast-b.test").and_then(|c| c.cookies).as_deref(), Some("cf_clearance=b"));
+    assert_eq!(
+        cffetch::for_host("fast-a.test")
+            .and_then(|c| c.cookies)
+            .as_deref(),
+        Some("cf_clearance=a")
+    );
+    assert_eq!(
+        cffetch::for_host("fast-b.test")
+            .and_then(|c| c.cookies)
+            .as_deref(),
+        Some("cf_clearance=b")
+    );
 
     cffetch::forget("fast-a.test");
     assert!(cffetch::for_host("fast-a.test").is_none());

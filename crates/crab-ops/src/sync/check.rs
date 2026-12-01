@@ -111,7 +111,11 @@ pub fn plan(master: &[(String, i64)], local: &HashMap<String, i64>) -> Plan {
             Some(_) => {}
         }
     }
-    p.extra = local.keys().filter(|k| !seen.contains(k.as_str())).cloned().collect();
+    p.extra = local
+        .keys()
+        .filter(|k| !seen.contains(k.as_str()))
+        .cloned()
+        .collect();
     p.missing.sort();
     p.mismatched.sort();
     p.extra.sort();
@@ -123,8 +127,14 @@ pub fn plan(master: &[(String, i64)], local: &HashMap<String, i64>) -> Plan {
 fn host_owns_tracker(tracker: &str, served: &HashSet<String>, c: &AppOptions) -> bool {
     let t = tracker.to_lowercase();
     served.contains(&t)
-        && c.synctrackers.as_ref().map(|st| st.iter().any(|x| x.eq_ignore_ascii_case(&t))).unwrap_or(true)
-        && !c.disable_trackers.iter().any(|d| d.eq_ignore_ascii_case(&t))
+        && c.synctrackers
+            .as_ref()
+            .map(|st| st.iter().any(|x| x.eq_ignore_ascii_case(&t)))
+            .unwrap_or(true)
+        && !c
+            .disable_trackers
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(&t))
 }
 
 pub fn is_running() -> bool {
@@ -190,7 +200,15 @@ pub async fn run_worker(ct: CancellationToken) {
 async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Value {
     let sw = Instant::now();
     let at = Utc::now();
-    *PROGRESS.lock() = Some(Progress { started_at: at, phase: "conf", done: 0, total: 0, missing: None, mismatched: None, extra: None });
+    *PROGRESS.lock() = Some(Progress {
+        started_at: at,
+        phase: "conf",
+        done: 0,
+        total: 0,
+        missing: None,
+        mismatched: None,
+        extra: None,
+    });
     log::info(cat::SYNC, "check: start");
     let fail = |error: &str| {
         log::warn(cat::SYNC, format!("check: {error}"));
@@ -203,7 +221,8 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
     };
     set_phase("digest", 0);
     let req = cron::sync_req(900, 500_000_000).cancel(ct);
-    let Some(digest) = net::get_json::<DigestIn>(&format!("{syncapi}/sync/fdb/digest"), &req).await else {
+    let Some(digest) = net::get_json::<DigestIn>(&format!("{syncapi}/sync/fdb/digest"), &req).await
+    else {
         return fail("digest request failed (/sync/fdb/digest)");
     };
     if digest.buckets.is_empty() {
@@ -211,7 +230,10 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
     }
 
     set_phase("compare", 0);
-    let local: HashMap<String, i64> = fdb::master_db_snapshot().into_iter().map(|(k, s)| (k, s.fileTime)).collect();
+    let local: HashMap<String, i64> = fdb::master_db_snapshot()
+        .into_iter()
+        .map(|(k, s)| (k, s.fileTime))
+        .collect();
     let p = plan(&digest.buckets, &local);
     if let Some(pr) = PROGRESS.lock().as_mut() {
         pr.missing = Some(p.missing.len());
@@ -220,18 +242,41 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
     }
     log::info(
         cat::SYNC,
-        format!("check: host {} buckets, local {}, missing {}, mismatched {}, extra {}", digest.count, local.len(), p.missing.len(), p.mismatched.len(), p.extra.len()),
+        format!(
+            "check: host {} buckets, local {}, missing {}, mismatched {}, extra {}",
+            digest.count,
+            local.len(),
+            p.missing.len(),
+            p.mismatched.len(),
+            p.extra.len()
+        ),
     );
 
-    let to_fetch: Vec<String> = p.missing.iter().chain(p.mismatched.iter()).take(MAX_FETCH).cloned().collect();
+    let to_fetch: Vec<String> = p
+        .missing
+        .iter()
+        .chain(p.mismatched.iter())
+        .take(MAX_FETCH)
+        .cloned()
+        .collect();
     let planned_fetch = to_fetch.len();
-    let host_ft: HashMap<&str, i64> = digest.buckets.iter().map(|(k, ft)| (k.as_str(), *ft)).collect();
-    let stamps: Vec<(String, i64)> = to_fetch.iter().filter_map(|k| host_ft.get(k.as_str()).map(|ft| (k.clone(), *ft))).collect();
+    let host_ft: HashMap<&str, i64> = digest
+        .buckets
+        .iter()
+        .map(|(k, ft)| (k.as_str(), *ft))
+        .collect();
+    let stamps: Vec<(String, i64)> = to_fetch
+        .iter()
+        .filter_map(|k| host_ft.get(k.as_str()).map(|ft| (k.clone(), *ft)))
+        .collect();
     cron::REFETCH_DONE.store(0, Ordering::Relaxed);
     set_phase("fetch", planned_fetch);
-    let (fetched, rows, pruned) = cron::refetch_buckets(syncapi, to_fetch, c, ct, Some(&served)).await;
+    let (fetched, rows, pruned) =
+        cron::refetch_buckets(syncapi, to_fetch, c, ct, Some(&served)).await;
     // Refetched buckets now equal the host's: carry its stamp so the next digest matches.
-    tokio::task::spawn_blocking(move || cron::mirror_bucket_stamps(stamps)).await.ok();
+    tokio::task::spawn_blocking(move || cron::mirror_bucket_stamps(stamps))
+        .await
+        .ok();
 
     let mut deleted = 0usize;
     let mut kept_local = 0usize;
@@ -250,7 +295,11 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
         let c2 = c.clone();
         let removed = tokio::task::spawn_blocking(move || {
             let rows = fdb::open_read(&key, false, false);
-            if rows.is_empty() || !rows.values().all(|t| host_owns_tracker(&t.trackerName, &served2, &c2)) {
+            if rows.is_empty()
+                || !rows
+                    .values()
+                    .all(|t| host_owns_tracker(&t.trackerName, &served2, &c2))
+            {
                 return None;
             }
             Some(fdb::retain_rows(&key, |_| false))
@@ -264,9 +313,12 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
         }
     }
     set_phase("save", 0);
-    tokio::task::spawn_blocking(fdb::save_changes_to_file).await.ok();
+    tokio::task::spawn_blocking(fdb::save_changes_to_file)
+        .await
+        .ok();
 
-    let remaining = (p.missing.len() + p.mismatched.len()).saturating_sub(planned_fetch) + p.extra.len().saturating_sub(considered);
+    let remaining = (p.missing.len() + p.mismatched.len()).saturating_sub(planned_fetch)
+        + p.extra.len().saturating_sub(considered);
     let took = sw.elapsed().as_secs();
     log::info(
         cat::SYNC,
@@ -296,10 +348,28 @@ mod tests {
 
     #[test]
     fn plan_splits_missing_mismatched_and_extra() {
-        let master = vec![("a:a".to_string(), 10), ("b:b".to_string(), 20), ("c:c".to_string(), 30), (String::new(), 1)];
-        let local: HashMap<String, i64> = [("a:a".to_string(), 10), ("b:b".to_string(), 21), ("d:d".to_string(), 5)].into_iter().collect();
+        let master = vec![
+            ("a:a".to_string(), 10),
+            ("b:b".to_string(), 20),
+            ("c:c".to_string(), 30),
+            (String::new(), 1),
+        ];
+        let local: HashMap<String, i64> = [
+            ("a:a".to_string(), 10),
+            ("b:b".to_string(), 21),
+            ("d:d".to_string(), 5),
+        ]
+        .into_iter()
+        .collect();
         let p = plan(&master, &local);
-        assert_eq!(p, Plan { missing: vec!["c:c".into()], mismatched: vec!["b:b".into()], extra: vec!["d:d".into()] });
+        assert_eq!(
+            p,
+            Plan {
+                missing: vec!["c:c".into()],
+                mismatched: vec!["b:b".into()],
+                extra: vec!["d:d".into()]
+            }
+        );
     }
 
     #[test]

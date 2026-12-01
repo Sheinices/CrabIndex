@@ -15,13 +15,12 @@ use crate::common::{has_cyrillic, has_latin, try_int};
 pub const TRACKER_NAME: &str = "viruseproject";
 
 const ITEM_HREF_RE: &str = r#"(?is)<h3\s+class="catItemTitle">\s*<a\s+href="([^"]+)""#;
-const PAGINATION_END_RE: &str = r#"(?is)<li\s+class="pagination-end">\s*<a[^>]+href="[^"]*?[?&]start=(\d+)""#;
+const PAGINATION_END_RE: &str =
+    r#"(?is)<li\s+class="pagination-end">\s*<a[^>]+href="[^"]*?[?&]start=(\d+)""#;
 const ITEM_TITLE_RE: &str = r#"(?is)<h2\s+class="itemTitle">\s*(.+?)\s*</h2>"#;
 const ITEM_DATE_RE: &str = r#"(?is)<span\s+class="itemDateCreated">\s*(.+?)\s*</span>"#;
-const EXTRA_FIELD_RE: &str =
-    r#"(?is)<span\s+class="itemExtraFieldsLabel">\s*([^<]+?)\s*</span>\s*<span\s+class="itemExtraFieldsValue">\s*([^<]+?)\s*</span>"#;
-const ATTACHMENT_RE: &str =
-    r#"(?is)<a\s+title="([^"]+?\.torrent)"\s+href="([^"]+/download/(\d+)_[a-f0-9]+)"\s*>\s*([^<]+?)\s*</a>"#;
+const EXTRA_FIELD_RE: &str = r#"(?is)<span\s+class="itemExtraFieldsLabel">\s*([^<]+?)\s*</span>\s*<span\s+class="itemExtraFieldsValue">\s*([^<]+?)\s*</span>"#;
+const ATTACHMENT_RE: &str = r#"(?is)<a\s+title="([^"]+?\.torrent)"\s+href="([^"]+/download/(\d+)_[a-f0-9]+)"\s*>\s*([^<]+?)\s*</a>"#;
 const YEAR_IN_TEXT_RE: &str = r"\b(19|20)\d{2}\b";
 const RESOLUTION_RE: &str = r"(?i)\b(2160|1440|1080|720|480|400)p\b";
 const SIZE_RE: &str = r"(?i)размер\s+([0-9]+(?:[.,][0-9]+)?)\s*(Гб|Мб|Тб|Кб|GB|MB|TB|KB)";
@@ -112,7 +111,12 @@ pub fn extract_post_urls(body: &str, host: &str) -> Vec<String> {
     out
 }
 
-pub fn parse_detail_html(dhtml: &str, post_url: &str, host: &str, types: &[&str]) -> Vec<ViruseprojectDetails> {
+pub fn parse_detail_html(
+    dhtml: &str,
+    post_url: &str,
+    host: &str,
+    types: &[&str],
+) -> Vec<ViruseprojectDetails> {
     let mut out = Vec::new();
     if util::is_blank(dhtml) || util::is_blank(post_url) || types.is_empty() {
         return out;
@@ -124,8 +128,14 @@ pub fn parse_detail_html(dhtml: &str, post_url: &str, host: &str, types: &[&str]
     }
 
     let fields = extract_extra_fields(dhtml);
-    let year = fields.get("Год выпуска").and_then(|y| try_int(y)).unwrap_or(0);
-    let video_quality = fields.get("Качество видео").map(|v| v.trim().to_string()).unwrap_or_default();
+    let year = fields
+        .get("Год выпуска")
+        .and_then(|y| try_int(y))
+        .unwrap_or(0);
+    let video_quality = fields
+        .get("Качество видео")
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default();
 
     let create_time = parse_russian_date(&clean_text(&extract_match(ITEM_DATE_RE, dhtml)));
     let (name_ru, name_en) = parse_names(&raw_title);
@@ -178,7 +188,11 @@ pub fn parse_detail_html(dhtml: &str, post_url: &str, host: &str, types: &[&str]
 
         let title = format!("{base_title} [{resolution}]");
         let record_url = format!("{post_url}#q={res_int}&id={download_id}");
-        let original = if util::is_blank(&name_en) { name_ru.clone() } else { name_en.clone() };
+        let original = if util::is_blank(&name_en) {
+            name_ru.clone()
+        } else {
+            name_en.clone()
+        };
 
         let mut t = TorrentDetails::new(TRACKER_NAME, types, record_url, title);
         // The site doesn't expose peer counts.
@@ -192,7 +206,10 @@ pub fn parse_detail_html(dhtml: &str, post_url: &str, host: &str, types: &[&str]
         t.relased = year;
         t.quality = res_int;
         t.videotype = video_quality.clone();
-        out.push(ViruseprojectDetails { t, download_uri: download_url });
+        out.push(ViruseprojectDetails {
+            t,
+            download_uri: download_url,
+        });
     }
     out
 }
@@ -219,14 +236,24 @@ pub fn parse_names(raw_title: &str) -> (String, String) {
     let clean: Vec<&str> = raw_title
         .split('/')
         .map(|p| p.trim())
-        .filter(|pt| !pt.is_empty() && !is_year_only(pt) && !rx::is_match(pt, SEASON_INFO_RE) && !rx::is_match(pt, EPISODE_INFO_RE))
+        .filter(|pt| {
+            !pt.is_empty()
+                && !is_year_only(pt)
+                && !rx::is_match(pt, SEASON_INFO_RE)
+                && !rx::is_match(pt, EPISODE_INFO_RE)
+        })
         .collect();
     if clean.is_empty() {
         return (raw_title.to_string(), raw_title.to_string());
     }
 
     let name_ru = clean[0].to_string();
-    let name_en = clean.iter().skip(1).find(|p| has_latin(p) && !has_cyrillic(p)).map(|p| p.to_string()).unwrap_or_else(|| name_ru.clone());
+    let name_en = clean
+        .iter()
+        .skip(1)
+        .find(|p| has_latin(p) && !has_cyrillic(p))
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| name_ru.clone());
     (name_ru, name_en)
 }
 
@@ -243,12 +270,16 @@ pub fn parse_russian_date(s: &str) -> DateTime<Utc> {
     if parts.len() < 3 {
         return time::now();
     }
-    let Some(day) = try_int(&parts[0]) else { return time::now() };
+    let Some(day) = try_int(&parts[0]) else {
+        return time::now();
+    };
     let month = month_from_russian(&parts[1]);
     if month == 0 {
         return time::now();
     }
-    let Some(year) = try_int(&parts[2]) else { return time::now() };
+    let Some(year) = try_int(&parts[2]) else {
+        return time::now();
+    };
 
     let (mut hour, mut minute) = (0, 0);
     if parts.len() >= 4 {
@@ -269,7 +300,11 @@ pub fn parse_russian_date(s: &str) -> DateTime<Utc> {
 
 fn month_from_russian(s: &str) -> u32 {
     let s = s.trim().to_lowercase();
-    RUSSIAN_MONTHS.iter().find(|(p, _)| s.starts_with(p)).map(|(_, m)| *m).unwrap_or(0)
+    RUSSIAN_MONTHS
+        .iter()
+        .find(|(p, _)| s.starts_with(p))
+        .map(|(_, m)| *m)
+        .unwrap_or(0)
 }
 
 fn extract_extra_fields(body: &str) -> HashMap<String, String> {

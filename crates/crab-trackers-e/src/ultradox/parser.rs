@@ -20,9 +20,12 @@ pub const SEARCH_ENGINE_REFERER: &str = "https://www.google.com/";
 const ROW_SPLIT_RE: &str = r#"<tr>\s*<td class="torrent-table-date">"#;
 const ROW_DATE_RE: &str = r"^([^<]+)</td>";
 const ROW_TIME_RE: &str = r"([0-9]{2}):([0-9]{2})";
-const ROW_DETAIL_LINK_RE: &str = r##"(?s)<td class="torrent-table-href">\s*<a[^>]+href="([^"#]+)"[^>]*>([\s\S]*?)</a>"##;
-const ROW_IMDB_RE: &str = r#"(?s)<span\s+data-clipboard-text="https://www\.imdb\.com/title/(tt[0-9]+)/?""#;
-const ROW_SPAN_QUALITY_RE: &str = r#"(?s)<span[^>]*style="font-weight:\s*bold;?"[^>]*>([\s\S]*?)</span>"#;
+const ROW_DETAIL_LINK_RE: &str =
+    r##"(?s)<td class="torrent-table-href">\s*<a[^>]+href="([^"#]+)"[^>]*>([\s\S]*?)</a>"##;
+const ROW_IMDB_RE: &str =
+    r#"(?s)<span\s+data-clipboard-text="https://www\.imdb\.com/title/(tt[0-9]+)/?""#;
+const ROW_SPAN_QUALITY_RE: &str =
+    r#"(?s)<span[^>]*style="font-weight:\s*bold;?"[^>]*>([\s\S]*?)</span>"#;
 const TAGS_RE: &str = r"<[^>]+>";
 const DETAIL_MAGNET_RE: &str = r#"magnet:\?xt=urn:btih:([A-Fa-f0-9]+)&xl=([0-9]+)&dn=([^&"<\s]+)"#;
 const PAGE_NUM_RE: &str = r"/page/([0-9]+)/";
@@ -30,7 +33,8 @@ const PAGES_BLOCK_RE: &str = r#"<div\s+class="[^"]*\bpages\b[^"]*">([\s\S]*?)</d
 const TITLE_YEAR_RE: &str = r"\(([0-9]{4})\)";
 const TITLE_NAME_RE: &str = r"^([^(\[]+)";
 const TITLE_SEASON_RE: &str = r"\(\s*\d+\s*(?:-\s*\d+\s*)?сезон";
-const DETAIL_YEAR_RE: &str = r#"(?s)itemprop="copyrightYear"[^>]*>\s*<span>[^<]*</span>\s*([0-9]{4})"#;
+const DETAIL_YEAR_RE: &str =
+    r#"(?s)itemprop="copyrightYear"[^>]*>\s*<span>[^<]*</span>\s*([0-9]{4})"#;
 const DN_YEAR_RE: &str = r"^(?:19|20)\d{2}";
 const DN_SEASON_RE: &str = r"^[Ss]\d{1,2}(?:[Ee]\d{1,3})?$";
 const DN_RES_RE: &str = r"^\d{3,4}[pP]$";
@@ -38,11 +42,34 @@ const QUALITY_RES_RE: &str = r"([0-9]{3,4})[pP]";
 const WHITESPACE_RE: &str = r"\s+";
 
 const DN_STOP_TOKENS: [&str; 23] = [
-    "bdrip", "webrip", "webdl", "web-dl", "web-dlrip", "hdrip", "dvdrip", "camrip", "telecine", "ts", "hdtv", "bluray", "proper",
-    "repack", "avi", "mkv", "mp4", "x264", "x265", "h264", "h265", "hevc", "avc",
+    "bdrip",
+    "webrip",
+    "webdl",
+    "web-dl",
+    "web-dlrip",
+    "hdrip",
+    "dvdrip",
+    "camrip",
+    "telecine",
+    "ts",
+    "hdtv",
+    "bluray",
+    "proper",
+    "repack",
+    "avi",
+    "mkv",
+    "mp4",
+    "x264",
+    "x265",
+    "h264",
+    "h265",
+    "hevc",
+    "avc",
 ];
 
-const QUALITY_TAGS: [&str; 8] = ["BDRip", "DVDRip", "HDRip", "WEBRip", "WEB-DL", "CAMRip", "CamRip", "TS"];
+const QUALITY_TAGS: [&str; 8] = [
+    "BDRip", "DVDRip", "HDRip", "WEBRip", "WEB-DL", "CAMRip", "CamRip", "TS",
+];
 
 /// Europe/Moscow offset (UTC+3, no DST).
 const MOSCOW_OFFSET_HOURS: i64 = 3;
@@ -58,7 +85,12 @@ pub struct UltradoxListingItem {
 
 impl Default for UltradoxListingItem {
     fn default() -> Self {
-        UltradoxListingItem { create_time: time::min(), detail_url: String::new(), title: String::new(), imdb: String::new() }
+        UltradoxListingItem {
+            create_time: time::min(),
+            detail_url: String::new(),
+            title: String::new(),
+            imdb: String::new(),
+        }
     }
 }
 
@@ -107,7 +139,11 @@ pub fn last_page_from_html(body: &str, section_path: Option<&str>) -> i32 {
         if from_block <= 0 {
             continue;
         }
-        chosen = if chosen == 0 { from_block } else { chosen.min(from_block) };
+        chosen = if chosen == 0 {
+            from_block
+        } else {
+            chosen.min(from_block)
+        };
     }
     if chosen > 0 {
         return chosen;
@@ -124,8 +160,14 @@ fn max_page_in(haystack: &str, pattern: &str, ic: bool) -> i32 {
     if haystack.is_empty() {
         return 0;
     }
-    let all = if ic { crab_core::rx::all_groups_i(haystack, pattern) } else { rx::all_groups(haystack, pattern) };
-    all.iter().filter_map(|g| g[1].parse::<i32>().ok()).fold(0, |m, n| m.max(n))
+    let all = if ic {
+        crab_core::rx::all_groups_i(haystack, pattern)
+    } else {
+        rx::all_groups(haystack, pattern)
+    };
+    all.iter()
+        .filter_map(|g| g[1].parse::<i32>().ok())
+        .fold(0, |m, n| m.max(n))
 }
 
 /// Drop map slots past the live pager (ghost tails from a polluted maxPage). Returns removed count.
@@ -151,14 +193,18 @@ pub fn parse_listing_html(body: &str) -> Vec<UltradoxListingItem> {
         if row.is_empty() {
             continue;
         }
-        let Some(date) = rx::captures(row, ROW_DATE_RE).and_then(|c| c.get(1).map(|m| m.as_str().trim().to_string())) else {
+        let Some(date) = rx::captures(row, ROW_DATE_RE)
+            .and_then(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
+        else {
             continue;
         };
         let create_time = parse_row_date(&date);
         if time::is_min(&create_time) {
             continue;
         }
-        let Some(link) = crab_core::rx::captures_i(row, ROW_DETAIL_LINK_RE) else { continue };
+        let Some(link) = crab_core::rx::captures_i(row, ROW_DETAIL_LINK_RE) else {
+            continue;
+        };
         let href = link.get(1).map(|m| m.as_str()).unwrap_or("");
         let inner = link.get(2).map(|m| m.as_str()).unwrap_or("");
         let detail_url = html_decode(href).trim().to_string();
@@ -170,7 +216,12 @@ pub fn parse_listing_html(body: &str) -> Vec<UltradoxListingItem> {
             continue;
         }
         let imdb = crab_core::rx::group_i(row, ROW_IMDB_RE, 1);
-        out.push(UltradoxListingItem { create_time, detail_url, title, imdb });
+        out.push(UltradoxListingItem {
+            create_time,
+            detail_url,
+            title,
+            imdb,
+        });
     }
     out
 }
@@ -211,7 +262,9 @@ pub fn parse_row_date(s: &str) -> DateTime<Utc> {
 }
 
 /// Magnet variants + year/original from a detail page. `None` when no magnets are present.
-pub fn try_parse_detail_html(body: &str) -> Option<(Vec<UltradoxMagnetVariant>, UltradoxDetailInfo)> {
+pub fn try_parse_detail_html(
+    body: &str,
+) -> Option<(Vec<UltradoxMagnetVariant>, UltradoxDetailInfo)> {
     let mut variants: Vec<UltradoxMagnetVariant> = Vec::new();
     let mut info = UltradoxDetailInfo::default();
     if body.trim().is_empty() {
@@ -223,18 +276,30 @@ pub fn try_parse_detail_html(body: &str) -> Option<(Vec<UltradoxMagnetVariant>, 
     let re = crab_core::rx::re_i(DETAIL_MAGNET_RE);
     for c in re.captures_iter(body).filter_map(|c| c.ok()) {
         let Some(m0) = c.get(0) else { continue };
-        let hash = c.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+        let hash = c
+            .get(1)
+            .map(|m| m.as_str().to_lowercase())
+            .unwrap_or_default();
         if !seen.insert(hash.clone()) {
             continue;
         }
-        let bytes = c.get(2).and_then(|m| m.as_str().parse::<i64>().ok()).unwrap_or(0);
+        let bytes = c
+            .get(2)
+            .and_then(|m| m.as_str().parse::<i64>().ok())
+            .unwrap_or(0);
         let dn = c.get(3).map(|m| m.as_str().to_string()).unwrap_or_default();
         let mut magnet = extract_full_magnet(body, m0.start());
         if magnet.is_empty() {
             magnet = m0.as_str().to_string();
         }
         let quality = extract_quality(&dn);
-        variants.push(UltradoxMagnetVariant { hash, bytes, dn, magnet, quality });
+        variants.push(UltradoxMagnetVariant {
+            hash,
+            bytes,
+            dn,
+            magnet,
+            quality,
+        });
     }
 
     for v in &variants {
@@ -256,16 +321,23 @@ pub fn extract_detail_year(body: &str) -> i32 {
     if body.trim().is_empty() {
         return 0;
     }
-    crab_core::rx::group_i(body, DETAIL_YEAR_RE, 1).parse().unwrap_or(0)
+    crab_core::rx::group_i(body, DETAIL_YEAR_RE, 1)
+        .parse()
+        .unwrap_or(0)
 }
 
 pub fn extract_quality(dn: &str) -> String {
     let clean = dn.replace('O', "0");
-    let res = rx::captures(&clean, QUALITY_RES_RE).and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+    let res =
+        rx::captures(&clean, QUALITY_RES_RE).and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
     if let Some(r) = res {
         return format!("{r}p");
     }
-    QUALITY_TAGS.iter().find(|tag| dn.contains(**tag)).map(|t| t.to_string()).unwrap_or_default()
+    QUALITY_TAGS
+        .iter()
+        .find(|tag| dn.contains(**tag))
+        .map(|t| t.to_string())
+        .unwrap_or_default()
 }
 
 /// Split a listing title into (name, original, year).
@@ -281,7 +353,11 @@ pub fn parse_title(title: &str) -> (String, String, i32) {
     };
     let cut = cut.trim();
     if let Some(slash) = cut.find(" / ") {
-        return (cut[..slash].trim().to_string(), cut[slash + 3..].trim().to_string(), year);
+        return (
+            cut[..slash].trim().to_string(),
+            cut[slash + 3..].trim().to_string(),
+            year,
+        );
     }
     (cut.to_string(), String::new(), year)
 }
@@ -291,7 +367,11 @@ pub fn original_from_filename(dn: &str) -> String {
     if dn.trim().is_empty() {
         return String::new();
     }
-    let trimmed = if dn.len() >= 8 && dn[dn.len() - 8..].eq_ignore_ascii_case(".torrent") { &dn[..dn.len() - 8] } else { dn };
+    let trimmed = if dn.len() >= 8 && dn[dn.len() - 8..].eq_ignore_ascii_case(".torrent") {
+        &dn[..dn.len() - 8]
+    } else {
+        dn
+    };
     let tokens: Vec<&str> = trimmed.split('.').collect();
     let end = tokens.iter().position(|t| is_dn_stop_token(t));
     let end = match end {
@@ -337,12 +417,18 @@ pub fn build_torrent(
     }
 
     let mut title = item.title.trim().to_string();
-    if !variant.quality.is_empty() && !title.to_lowercase().contains(&variant.quality.to_lowercase()) {
+    if !variant.quality.is_empty()
+        && !title
+            .to_lowercase()
+            .contains(&variant.quality.to_lowercase())
+    {
         title = format!("{title} [{}]", variant.quality);
     }
 
     if name.trim().is_empty() {
-        if let Some(n) = rx::captures(&title, TITLE_NAME_RE).and_then(|c| c.get(1).map(|m| m.as_str().trim().to_string())) {
+        if let Some(n) = rx::captures(&title, TITLE_NAME_RE)
+            .and_then(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
+        {
             name = n;
         }
     }
@@ -361,7 +447,11 @@ pub fn build_torrent(
     t.pir = 1;
     t.sizeName = human_size(variant.bytes);
     t.magnet = variant.magnet.clone();
-    t.createTime = if time::is_min(&item.create_time) { now } else { item.create_time };
+    t.createTime = if time::is_min(&item.create_time) {
+        now
+    } else {
+        item.create_time
+    };
     t.updateTime = now;
     t.name = name;
     t.originalname = original_name;
@@ -397,7 +487,9 @@ pub fn listing_magnets_are_placeholders(body: &str) -> bool {
 }
 
 fn http_url(s: &str) -> Option<url::Url> {
-    url::Url::parse(s).ok().filter(|u| u.scheme() == "http" || u.scheme() == "https")
+    url::Url::parse(s)
+        .ok()
+        .filter(|u| u.scheme() == "http" || u.scheme() == "https")
 }
 
 fn path_query_fragment(u: &url::Url) -> String {
@@ -470,7 +562,8 @@ fn flatten_title(raw: &str) -> String {
 
 fn trim_metadata_blocks(title: &str) -> &str {
     let mut end = title.len();
-    if let Some(m) = rx::captures(title, TITLE_SEASON_RE).and_then(|c| c.get(0).map(|m| m.start())) {
+    if let Some(m) = rx::captures(title, TITLE_SEASON_RE).and_then(|c| c.get(0).map(|m| m.start()))
+    {
         end = m;
     }
     if let Some(bracket) = title.find('[') {

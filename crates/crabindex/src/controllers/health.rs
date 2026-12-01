@@ -29,7 +29,11 @@ async fn health() -> Json<Value> {
 
 /// Round-trip ("o") timestamp: `2025-01-02T03:04:05.1234567Z`.
 pub fn format_roundtrip(dt: &DateTime<Utc>) -> String {
-    format!("{}.{:07}Z", dt.format("%Y-%m-%dT%H:%M:%S"), dt.timestamp_subsec_nanos() / 100)
+    format!(
+        "{}.{:07}Z",
+        dt.format("%Y-%m-%dT%H:%M:%S"),
+        dt.timestamp_subsec_nanos() / 100
+    )
 }
 
 pub fn job_json(j: &JobSnapshot, now: DateTime<Utc>) -> Value {
@@ -37,10 +41,20 @@ pub fn job_json(j: &JobSnapshot, now: DateTime<Utc>) -> Value {
     m.insert("id".into(), json!(j.key));
     m.insert("tracker".into(), json!(j.tracker));
     m.insert("job".into(), json!(j.job_label));
-    m.insert("startedAtUtc".into(), json!(format_roundtrip(&j.started_at_utc)));
-    m.insert("elapsedSeconds".into(), json!((now - j.started_at_utc).num_seconds().max(0)));
+    m.insert(
+        "startedAtUtc".into(),
+        json!(format_roundtrip(&j.started_at_utc)),
+    );
+    m.insert(
+        "elapsedSeconds".into(),
+        json!((now - j.started_at_utc).num_seconds().max(0)),
+    );
     m.insert("pagesCompleted".into(), json!(j.pages_completed));
     m.insert("pagesTotal".into(), json!(j.pages_total));
+    if let Some((ok, failed)) = j.page_results {
+        m.insert("pagesSucceeded".into(), json!(ok));
+        m.insert("pagesFailed".into(), json!(failed));
+    }
     if let Some(p) = trackers::percent(j.pages_completed, j.pages_total) {
         m.insert("percent".into(), json!(p));
     }
@@ -56,8 +70,11 @@ pub fn job_json(j: &JobSnapshot, now: DateTime<Utc>) -> Value {
 
 async fn background_jobs() -> Json<Value> {
     let now = Utc::now();
-    let jobs: Vec<Value> = trackers::get_active_jobs().iter().map(|j| job_json(j, now)).collect();
-    Json(json!({ "jobs": jobs }))
+    let jobs: Vec<Value> = trackers::get_active_jobs()
+        .iter()
+        .map(|j| job_json(j, now))
+        .collect();
+    Json(json!({ "jobs": jobs, "parserStatus": trackers::parse_status::snapshot() }))
 }
 
 async fn version_info() -> Json<Value> {
@@ -71,7 +88,10 @@ async fn version_info() -> Json<Value> {
 
 async fn last_update_db() -> Json<Value> {
     let last = tokio::task::spawn_blocking(|| {
-        crab_core::fdb::MASTER_DB.iter().map(|e| e.value().updateTime).max()
+        crab_core::fdb::MASTER_DB
+            .iter()
+            .map(|e| e.value().updateTime)
+            .max()
     })
     .await
     .ok()
@@ -85,12 +105,19 @@ async fn last_update_db() -> Json<Value> {
 
 fn query_param(raw: Option<&str>, name: &str) -> Option<String> {
     let raw = raw?;
-    url::form_urlencoded::parse(raw.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
+    url::form_urlencoded::parse(raw.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
 }
 
 /// Identity probe: tells clients this is an indexer of this family, whether an apikey is
 /// configured and whether the supplied one is valid.
-pub fn conf_payload(query_apikey: Option<&str>, headers: &HeaderMap, raw_query: Option<&str>, configured: Option<&str>) -> Value {
+pub fn conf_payload(
+    query_apikey: Option<&str>,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    configured: Option<&str>,
+) -> Value {
     let provided = match query_apikey.filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(k.trim().to_string()),
         None => api_key_from_request(headers, raw_query),
@@ -108,7 +135,12 @@ pub fn conf_payload(query_apikey: Option<&str>, headers: &HeaderMap, raw_query: 
 async fn conf(headers: HeaderMap, RawQuery(q): RawQuery) -> Json<Value> {
     let c = crate::conf();
     let qk = query_param(q.as_deref(), "apikey");
-    Json(conf_payload(qk.as_deref(), &headers, q.as_deref(), c.apikey.as_deref()))
+    Json(conf_payload(
+        qk.as_deref(),
+        &headers,
+        q.as_deref(),
+        c.apikey.as_deref(),
+    ))
 }
 
 #[cfg(test)]
@@ -153,19 +185,22 @@ mod tests {
 
     #[test]
     fn roundtrip_format() {
-        let dt = DateTime::parse_from_rfc3339("2025-01-02T03:04:05.123456789Z").unwrap().with_timezone(&Utc);
+        let dt = DateTime::parse_from_rfc3339("2025-01-02T03:04:05.123456789Z")
+            .unwrap()
+            .with_timezone(&Utc);
         assert_eq!(format_roundtrip(&dt), "2025-01-02T03:04:05.1234567Z");
     }
 
     #[test]
     fn job_json_omits_nulls() {
-        let j = JobSnapshot {
+        let mut j = JobSnapshot {
             key: "rutor:parseall".into(),
             tracker: "rutor".into(),
             job_label: "ParseAll".into(),
             started_at_utc: Utc::now(),
             pages_completed: 0,
             pages_total: 0,
+            page_results: None,
             last_activity_utc: None,
             current_category: None,
             current_page: None,
@@ -174,5 +209,11 @@ mod tests {
         assert!(v.get("percent").is_none());
         assert!(v.get("currentPage").is_none());
         assert_eq!(v["summary"], "running");
+        assert!(v.get("pagesFailed").is_none());
+
+        j.page_results = Some((3, 2));
+        let v = job_json(&j, Utc::now());
+        assert_eq!(v["pagesSucceeded"], 3);
+        assert_eq!(v["pagesFailed"], 2);
     }
 }

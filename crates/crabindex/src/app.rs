@@ -30,8 +30,15 @@ use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 use crate::{admin, config_api, controllers, normalize, openapi, security, static_files, waf};
 
 pub fn internal_error_response() -> Response {
-    let mut r = (StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"internal server error\"}").into_response();
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    let mut r = (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{\"error\":\"internal server error\"}",
+    )
+        .into_response();
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
     r
 }
 
@@ -41,7 +48,10 @@ fn panic_response(err: Box<dyn Any + Send + 'static>) -> Response<Body> {
         .cloned()
         .or_else(|| err.downcast_ref::<&str>().map(|s| s.to_string()))
         .unwrap_or_else(|| "unknown panic".into());
-    crab_core::log::error(crab_core::log::cat::HOST, format!("[fatal] request handler panicked: {msg}"));
+    crab_core::log::error(
+        crab_core::log::cat::HOST,
+        format!("[fatal] request handler panicked: {msg}"),
+    );
     internal_error_response()
 }
 
@@ -66,7 +76,9 @@ pub fn api_router() -> Router {
 /// Wrap a router with the full middleware pipeline.
 pub fn build_app(routes: Router) -> Router {
     // Path rewriting must happen before routing, so it wraps the router as a service.
-    let inner = ServiceBuilder::new().layer(from_fn(normalize::normalize_request)).service(routes);
+    let inner = ServiceBuilder::new()
+        .layer(from_fn(normalize::normalize_request))
+        .service(routes);
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::mirror_request())
         .allow_headers(AllowHeaders::mirror_request())
@@ -102,7 +114,10 @@ mod tests {
 
     fn test_routes() -> Router {
         Router::new()
-            .route("/cron/rutor/parsealltask", get(|RawQuery(q): RawQuery| async move { q.unwrap_or_default() }))
+            .route(
+                "/cron/rutor/parsealltask",
+                get(|RawQuery(q): RawQuery| async move { q.unwrap_or_default() }),
+            )
             .route("/api/v1.0/torrents", get(|| async { "ok" }))
             .route("/boom", get(boom))
             .merge(controllers::health::router())
@@ -116,19 +131,32 @@ mod tests {
             req = req.header(*k, *v);
         }
         let mut req = req.body(Body::empty()).unwrap();
-        req.extensions_mut().insert(ConnectInfo::<SocketAddr>(format!("{peer}:5555").parse().unwrap()));
+        req.extensions_mut().insert(ConnectInfo::<SocketAddr>(
+            format!("{peer}:5555").parse().unwrap(),
+        ));
         app.oneshot(req).await.unwrap()
     }
 
     async fn body(r: Response) -> String {
-        String::from_utf8(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+        String::from_utf8(
+            axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
     }
 
     #[tokio::test]
     async fn case_insensitive_routing_and_query_names() {
         let r = call("/Cron/Rutor/ParseAllTask?Page=2&Name=AbC", "127.0.0.1", &[]).await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(r.headers().get("access-control-allow-private-network").unwrap(), "true");
+        assert_eq!(
+            r.headers()
+                .get("access-control-allow-private-network")
+                .unwrap(),
+            "true"
+        );
         assert_eq!(body(r).await, "page=2&name=AbC");
     }
 
@@ -136,12 +164,20 @@ mod tests {
     async fn dev_paths_denied_from_public_peer() {
         let r = call("/cron/rutor/parsealltask", "203.0.113.9", &[]).await;
         assert!(r.status() == StatusCode::FORBIDDEN || r.status() == StatusCode::UNAUTHORIZED);
-        assert!(r.headers().get("access-control-allow-private-network").is_some());
+        assert!(r
+            .headers()
+            .get("access-control-allow-private-network")
+            .is_some());
     }
 
     #[tokio::test]
     async fn spoofed_xff_from_lan_peer_is_ignored_but_requires_devkey() {
-        let r = call("/cron/rutor/parsealltask", "192.168.1.10", &[("X-Forwarded-For", "127.0.0.1")]).await;
+        let r = call(
+            "/cron/rutor/parsealltask",
+            "192.168.1.10",
+            &[("X-Forwarded-For", "127.0.0.1")],
+        )
+        .await;
         assert!(r.status().is_client_error());
     }
 
@@ -151,15 +187,27 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers().get("x-frame-options").unwrap(), "SAMEORIGIN");
         assert!(r.headers().get("content-security-policy").is_some());
-        assert_eq!(r.headers().get("access-control-allow-origin").unwrap(), "http://example.com");
-        assert_eq!(r.headers().get("access-control-allow-credentials").unwrap(), "true");
+        assert_eq!(
+            r.headers().get("access-control-allow-origin").unwrap(),
+            "http://example.com"
+        );
+        assert_eq!(
+            r.headers().get("access-control-allow-credentials").unwrap(),
+            "true"
+        );
         assert_eq!(body(r).await, r#"{"status":"OK"}"#);
     }
 
     #[tokio::test]
     async fn trailing_slash_and_unknown_route() {
-        assert_eq!(call("/health/", "10.0.0.2", &[]).await.status(), StatusCode::OK);
-        assert_eq!(call("/nope", "10.0.0.2", &[]).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            call("/health/", "10.0.0.2", &[]).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            call("/nope", "10.0.0.2", &[]).await.status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]
@@ -176,6 +224,8 @@ mod tests {
         let r = call("/swagger/index.html", "10.0.0.2", &[]).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert!(r.headers().get("content-security-policy").is_none());
-        assert!(body(r).await.contains("cdn.jsdelivr.net/npm/swagger-ui-dist"));
+        assert!(body(r)
+            .await
+            .contains("cdn.jsdelivr.net/npm/swagger-ui-dist"));
     }
 }

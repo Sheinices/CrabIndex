@@ -25,9 +25,11 @@ const DETAILS_RE: &str = r#"href=["']/?(details\.php\?id=([0-9]+))["'][^>]*>\s*<
 const DOWNLOAD_ID_RE: &str = r#"href=["']/?(?:download2\.php\?id=|download\.php\?id=)([0-9]+)["']"#;
 const DATE_RE: &str = r#"li\s+title=["']Дата["'][^>]*>[\s\S]*?</i>\s*([0-9]{4}-[0-9]{2}-[0-9]{2}\s+[0-9]{2}:[0-9]{2}:[0-9]{2})"#;
 const SIZE_RE: &str = r#"li\s+title=["']Размер["'][^>]*>[\s\S]*?</i>\s*([^<]+)"#;
-const ACTIVITY_RE: &str = r#"li\s+title=["']Активность["'][^>]*>[\s\S]*?</i>\s*(\d+)\s*<[\s\S]*?</i>\s*(\d+)"#;
+const ACTIVITY_RE: &str =
+    r#"li\s+title=["']Активность["'][^>]*>[\s\S]*?</i>\s*(\d+)\s*<[\s\S]*?</i>\s*(\d+)"#;
 const GOOD_QUALITY_RE: &str = r"(?i)(?:\b|[^0-9])(?:HD|BD|HDR)?(?:1080p|2160p)\b";
-const BAD_QUALITY_RE: &str = r"(?i)(?:\bWEBRip\s*XviD\b|\bWEBRip\s*x264\b|\bHD720p\b|(?<![0-9])720p\b)";
+const BAD_QUALITY_RE: &str =
+    r"(?i)(?:\bWEBRip\s*XviD\b|\bWEBRip\s*x264\b|\bHD720p\b|(?<![0-9])720p\b)";
 const YEAR_ONLY_RE: &str = r"^(?:19|20)\d{2}(?:\s*[-–]\s*(?:19|20)\d{2})?$";
 const SERIAL_RE_1: &str = r"[CcСс]езон";
 const SERIAL_RE_2: &str = r"[CcСс]ери";
@@ -73,7 +75,10 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str) -> Vec<RudubDetails>
     let host = host.trim_end_matches('/');
     let decoded = tparse::replace_bad_names(&html_decode(&html.replace("&nbsp;", " ")));
 
-    for card in crab_core::rx::split_i(&decoded, CARD_SPLIT_RE).iter().skip(1) {
+    for card in crab_core::rx::split_i(&decoded, CARD_SPLIT_RE)
+        .iter()
+        .skip(1)
+    {
         let d = crab_core::rx::groups_i(card, DETAILS_RE);
         if d[0].is_empty() {
             continue;
@@ -97,7 +102,9 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str) -> Vec<RudubDetails>
             create_time = Utc::now();
         }
         let (name, originalname, relased) = parse_title_fields(&title, create_time);
-        let Some(name) = name.filter(|n| !n.trim().is_empty()) else { continue };
+        let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
+            continue;
+        };
 
         let (mut sid, mut pir) = (1, 0);
         let act = crab_core::rx::groups_i(card, ACTIVITY_RE);
@@ -106,10 +113,18 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str) -> Vec<RudubDetails>
             pir = act[2].parse().unwrap_or(0);
         }
 
-        let size_raw = crab_core::rx::captures_i(card, SIZE_RE).and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
-        let size_name = size_raw.map(|s| rx::replace(&s, WHITESPACE_RE, " ").trim().to_string()).unwrap_or_default();
+        let size_raw = crab_core::rx::captures_i(card, SIZE_RE)
+            .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+        let size_name = size_raw
+            .map(|s| rx::replace(&s, WHITESPACE_RE, " ").trim().to_string())
+            .unwrap_or_default();
 
-        let mut t = TorrentDetails::new(TRACKER_NAME, detect_content_type(&title), format!("{host}/{rel_url}"), title.clone());
+        let mut t = TorrentDetails::new(
+            TRACKER_NAME,
+            detect_content_type(&title),
+            format!("{host}/{rel_url}"),
+            title.clone(),
+        );
         t.name = name;
         t.originalname = originalname.unwrap_or_default();
         t.sid = sid;
@@ -118,7 +133,10 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str) -> Vec<RudubDetails>
         t.sizeName = size_name;
         t.quality = detect_quality(&title);
         t.relased = relased;
-        torrents.push(RudubDetails { t, download_uri: format!("{host}{ENDPOINT_DOWNLOAD}?id={download_id}") });
+        torrents.push(RudubDetails {
+            t,
+            download_uri: format!("{host}{ENDPOINT_DOWNLOAD}?id={download_id}"),
+        });
     }
     torrents
 }
@@ -138,7 +156,9 @@ pub fn is_valid_bencoded_torrent(data: &[u8]) -> bool {
 
 fn normalize_title(raw: &str) -> String {
     let t = rx::replace(raw, BR_RE, " ");
-    let t = rx::replace(&html_decode(&t), WHITESPACE_RE, " ").trim().to_string();
+    let t = rx::replace(&html_decode(&t), WHITESPACE_RE, " ")
+        .trim()
+        .to_string();
     let t = replace_ci(&t, "(Обновляемая)", "");
     let t = replace_ci(&t, "(Оновлюється)", "");
     let t = replace_ci(&t, "(Золото)", "");
@@ -147,7 +167,9 @@ fn normalize_title(raw: &str) -> String {
 
 fn replace_ci(s: &str, needle: &str, with: &str) -> String {
     let pattern = format!("(?i){}", regex::escape(needle));
-    rx::re(&pattern).replace_all(s, regex_literal(with)).into_owned()
+    rx::re(&pattern)
+        .replace_all(s, regex_literal(with))
+        .into_owned()
 }
 
 fn regex_literal(s: &str) -> fancy_regex::NoExpand<'_> {
@@ -156,7 +178,10 @@ fn regex_literal(s: &str) -> fancy_regex::NoExpand<'_> {
 
 /// Split a listing title into name / originalname / year. The year comes from a `(YYYY)` group,
 /// otherwise from `create_time`; year-only parens are never an originalname; nested parens stay balanced.
-pub fn parse_title_fields(title: &str, create_time: DateTime<Utc>) -> (Option<String>, Option<String>, i32) {
+pub fn parse_title_fields(
+    title: &str,
+    create_time: DateTime<Utc>,
+) -> (Option<String>, Option<String>, i32) {
     let mut name: Option<String> = None;
     let mut originalname: Option<String> = None;
     let mut relased = 0;
@@ -175,7 +200,10 @@ pub fn parse_title_fields(title: &str, create_time: DateTime<Utc>) -> (Option<St
             }
         }
         if name.as_deref().map(|n| n.trim().is_empty()).unwrap_or(true) {
-            name = crab_core::rx::split_i(title, r"(\(|/|\|)").into_iter().next().map(|s| s.trim().to_string());
+            name = crab_core::rx::split_i(title, r"(\(|/|\|)")
+                .into_iter()
+                .next()
+                .map(|s| s.trim().to_string());
         }
     }
 
@@ -183,7 +211,11 @@ pub fn parse_title_fields(title: &str, create_time: DateTime<Utc>) -> (Option<St
         relased = create_time.year();
     }
 
-    (name.filter(|n| !n.trim().is_empty()), originalname.filter(|o| !o.trim().is_empty()), relased)
+    (
+        name.filter(|n| !n.trim().is_empty()),
+        originalname.filter(|o| !o.trim().is_empty()),
+        relased,
+    )
 }
 
 fn enumerate_paren_groups(title: &str) -> Vec<(usize, &str)> {
@@ -191,7 +223,9 @@ fn enumerate_paren_groups(title: &str) -> Vec<(usize, &str)> {
     let bytes = title.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        let Some(rel) = title[i..].find('(') else { break };
+        let Some(rel) = title[i..].find('(') else {
+            break;
+        };
         let open = i + rel;
         let mut depth = 0;
         let mut close = None;
@@ -265,7 +299,9 @@ fn detect_quality(title: &str) -> i32 {
 }
 
 fn detect_content_type(title: &str) -> &'static [&'static str] {
-    let serial = rx::is_match(title, SERIAL_RE_1) || rx::is_match(title, SERIAL_RE_2) || rx::is_match(title, SERIAL_RE_3);
+    let serial = rx::is_match(title, SERIAL_RE_1)
+        || rx::is_match(title, SERIAL_RE_2)
+        || rx::is_match(title, SERIAL_RE_3);
     if serial {
         &[TYPE_SERIAL]
     } else {

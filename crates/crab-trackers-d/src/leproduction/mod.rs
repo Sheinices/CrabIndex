@@ -11,6 +11,7 @@ pub mod parser;
 use axum::extract::Query;
 use axum::routing::get;
 use axum::Router;
+use crab_core::trackers::parse_status::ListingAttempt;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
@@ -46,7 +47,14 @@ pub async fn parse(limit_page: i32) -> String {
         let sw = Instant::now();
         let mut total = Counts::default();
 
-        log_kv(TRACKER, "Starting parse", &[("limitPage", limit_page.to_string()), ("host", host.clone())]);
+        log_kv(
+            TRACKER,
+            "Starting parse",
+            &[
+                ("limitPage", limit_page.to_string()),
+                ("host", host.clone()),
+            ],
+        );
 
         for cat in categories::MAP {
             let mut total_pages = limit_page;
@@ -61,7 +69,11 @@ pub async fn parse(limit_page: i32) -> String {
                         tokio::time::sleep(Duration::from_millis(delay as u64)).await;
                     }
                 }
-                let page_url = if page == 1 { format!("{host}/{}/", cat.slug) } else { format!("{host}/{}/page/{page}/", cat.slug) };
+                let page_url = if page == 1 {
+                    format!("{host}/{}/", cat.slug)
+                } else {
+                    format!("{host}/{}/page/{page}/", cat.slug)
+                };
 
                 let c = parse_page(&page_url, &host, cat.slug, cat.types).await;
                 total.add(&c);
@@ -104,17 +116,23 @@ async fn detect_last_page(host: &str, cat: &str) -> i32 {
 }
 
 async fn parse_page(page_url: &str, host: &str, cat: &str, types: &[&str]) -> Counts {
+    let attempt = ListingAttempt::new(TRACKER, None);
     let html = net::get(page_url, &get_req()).await;
     let Some(html) = html.filter(|h| !h.is_empty()) else {
         log_kv(
             TRACKER,
             "Page fetch failed",
-            &[("cat", cat.to_string()), ("url", page_url.to_string()), ("reason", "null response".to_string())],
+            &[
+                ("cat", cat.to_string()),
+                ("url", page_url.to_string()),
+                ("reason", "null response".to_string()),
+            ],
         );
         return Counts::default();
     };
 
     let post_urls = parser::extract_post_urls(&html, host);
+    attempt.finish(!post_urls.is_empty() || html.contains("dle-content"));
     if post_urls.is_empty() {
         return Counts::default();
     }
@@ -122,17 +140,24 @@ async fn parse_page(page_url: &str, host: &str, cat: &str, types: &[&str]) -> Co
     let mut torrents: Vec<TorrentDetails> = Vec::new();
     for post_url in &post_urls {
         let detail = net::get(post_url, &get_req().referer(page_url)).await;
-        let Some(detail) = detail.filter(|h| !h.is_empty()) else { continue };
+        let Some(detail) = detail.filter(|h| !h.is_empty()) else {
+            continue;
+        };
         torrents.extend(parser::parse_detail_html(&detail, post_url, types));
     }
 
-    let mut c = Counts { fetched: torrents.len() as i32, ..Default::default() };
+    let mut c = Counts {
+        fetched: torrents.len() as i32,
+        ..Default::default()
+    };
     if torrents.is_empty() {
         return Counts::default();
     }
 
     for (key, list) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in list {
             let cached = cached_row(&w, &t.url);
             let need_magnet = match &cached {
@@ -141,7 +166,8 @@ async fn parse_page(page_url: &str, host: &str, cat: &str, types: &[&str]) -> Co
             };
 
             if need_magnet && util::is_blank(&t.magnet) {
-                if let Some(tid) = parser::extract_torrent_id(&t.url).filter(|x| !util::is_blank(x)) {
+                if let Some(tid) = parser::extract_torrent_id(&t.url).filter(|x| !util::is_blank(x))
+                {
                     let down_url = format!("{host}/index.php?do=download&id={tid}");
                     let mag_html = net::get(&down_url, &get_req().referer(host)).await;
                     if let Some(mag_html) = mag_html.filter(|h| !h.is_empty()) {

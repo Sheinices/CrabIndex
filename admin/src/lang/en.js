@@ -954,6 +954,8 @@ export default {
   issue_login_missing_text: 'Neither a cookie nor a login and password are set. Release pages are unreachable, new torrents are not added.',
   issue_login_failed_title: '{tracker}: login failed',
   issue_login_failed_text: '{error}',
+  issue_parser_pages_failed_title: '{tracker}: {failures} consecutive page failures',
+  issue_parser_pages_failed_text: 'Check the parser log. One successful page clears the alert.',
   issue_tracker_stale_title: '{tracker}: no new torrents for {days} days',
   issue_tracker_stale_text: 'The tracker is enabled and parsed here, but nothing new arrived for a long time. Check its log and the cron schedule.',
   issue_fs_tab_crashes_title: 'FlareSolverr: tabs crash for {host}',

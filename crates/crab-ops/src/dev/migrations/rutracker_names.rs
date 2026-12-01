@@ -31,7 +31,9 @@ pub fn fix_rutracker_names() -> Value {
             // only rows that are actually off: the original repeats the name, a season suffix is
             // stuck in the name, or the year is missing; a row with a sensible original is kept
             // even if today's parser would pick another alias (no churn for sync clients)
-            let broken = t.name == t.originalname || rutracker_title::strip_season(&t.name) != t.name.trim() || t.relased == 0;
+            let broken = t.name == t.originalname
+                || rutracker_title::strip_season(&t.name) != t.name.trim()
+                || t.relased == 0;
             if !broken {
                 return false;
             }
@@ -39,8 +41,12 @@ pub fn fix_rutracker_names() -> Value {
             if skip {
                 return false;
             }
-            let Some(name) = name.filter(|n| !util::is_blank(n)) else { return false };
-            let originalname = originalname.filter(|o| !util::is_blank(o)).unwrap_or_else(|| name.clone());
+            let Some(name) = name.filter(|n| !util::is_blank(n)) else {
+                return false;
+            };
+            let originalname = originalname
+                .filter(|o| !util::is_blank(o))
+                .unwrap_or_else(|| name.clone());
             // A movie-pattern title with no original name keeps `originalname == name`, which is
             // what the parser stores too - so only real differences count as a fix.
             let same_names = t.name == name && t.originalname == originalname;

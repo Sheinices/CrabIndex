@@ -161,7 +161,7 @@ ss -ltnp | grep ':9050'
 ## Растёт диск
 
 - Журнал FileDB `Data/log/fdb.*.log` при первой синхронизации растёт очень быстро - выключите `logFdb` или задайте `logFdbMaxSizeMb` / `logFdbMaxFiles`.
-- Журналы парсеров `Data/log/{трекер}.log` и `tracks.log` не ротируются - настройте `logrotate`.
+- Для журналов парсеров и файла `tracks.log` действует `logging.fileMaxMb`. CrabIndex сохраняет одну предыдущую копию каждого журнала.
 
 ## Данные повреждены
 

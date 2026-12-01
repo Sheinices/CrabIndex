@@ -7,6 +7,7 @@
 pub mod categories;
 pub mod parser;
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -38,8 +39,9 @@ const STALE_RETRY_DELAY_MS: u64 = 3000;
 const STALE_MAX_RETRIES: i32 = 3;
 const UPDATE_TASKS_MAX_DURATION: Duration = Duration::from_secs(2 * 60 * 60);
 
-static TASK_PARSE: Lazy<Mutex<NestedTaskMap>> =
-    Lazy::new(|| Mutex::new(trackers::read_json_file::<NestedTaskMap>(TASK_PARSE_PATH).unwrap_or_default()));
+static TASK_PARSE: Lazy<Mutex<NestedTaskMap>> = Lazy::new(|| {
+    Mutex::new(trackers::read_json_file::<NestedTaskMap>(TASK_PARSE_PATH).unwrap_or_default())
+});
 
 static COOKIE: Mutex<Option<String>> = parking_lot::const_mutex(None);
 static LAST_LOGIN_ERROR: Mutex<Option<String>> = parking_lot::const_mutex(None);
@@ -64,7 +66,10 @@ fn persist_task_parse() {
 }
 
 fn tracker_host() -> String {
-    url::Url::parse(&conf().Kinozal.host).ok().and_then(|u| u.host_str().map(|h| h.to_string())).unwrap_or_else(|| "kinozal.guru".into())
+    url::Url::parse(&conf().Kinozal.host)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| "kinozal.guru".into())
 }
 
 fn note_valid_browse() {
@@ -77,7 +82,10 @@ async fn note_stale_browse() {
         return;
     }
     CONSECUTIVE_STALES.store(0, Ordering::SeqCst);
-    parser_log::write(TRACKER_NAME, "recycle FlareSolverr session after consecutive stale shells");
+    parser_log::write(
+        TRACKER_NAME,
+        "recycle FlareSolverr session after consecutive stale shells",
+    );
     common::recycle_session(&tracker_host()).await;
 }
 
@@ -89,14 +97,19 @@ fn cookie_header() -> Option<String> {
 }
 
 fn has_cookie() -> bool {
-    cookie_header().map(|c| !c.trim().is_empty()).unwrap_or(false)
+    cookie_header()
+        .map(|c| !c.trim().is_empty())
+        .unwrap_or(false)
 }
 
 fn set_login_error(e: Option<String>) {
-    crab_core::trackers::login_status::report(TRACKER_NAME, match &e {
-        Some(err) => Err(err.clone()),
-        None => Ok(()),
-    });
+    crab_core::trackers::login_status::report(
+        TRACKER_NAME,
+        match &e {
+            Some(err) => Err(err.clone()),
+            None => Ok(()),
+        },
+    );
     *LAST_LOGIN_ERROR.lock() = e;
 }
 
@@ -138,21 +151,29 @@ pub fn cookie_from_set_cookies(lines: &[String]) -> Option<String> {
     if !ok(&uid) || !ok(&pass) {
         return None;
     }
-    Some(format!("uid={}; pass={};", uid.unwrap_or_default(), pass.unwrap_or_default()))
+    Some(format!(
+        "uid={}; pass={};",
+        uid.unwrap_or_default(),
+        pass.unwrap_or_default()
+    ))
 }
 
 async fn take_login() -> bool {
     if has_cookie() {
         return true;
     }
-    let permit = match tokio::time::timeout(Duration::from_secs(15), LOGIN_SEMAPHORE.acquire()).await {
-        Ok(Ok(p)) => p,
-        _ => {
-            set_login_error(Some("login wait timeout".into()));
-            parser_log::write(TRACKER_NAME, "TakeLogin skipped: login semaphore timeout (15s)");
-            return false;
-        }
-    };
+    let permit =
+        match tokio::time::timeout(Duration::from_secs(15), LOGIN_SEMAPHORE.acquire()).await {
+            Ok(Ok(p)) => p,
+            _ => {
+                set_login_error(Some("login wait timeout".into()));
+                parser_log::write(
+                    TRACKER_NAME,
+                    "TakeLogin skipped: login semaphore timeout (15s)",
+                );
+                return false;
+            }
+        };
     let _permit = permit;
     if has_cookie() {
         return true;
@@ -179,7 +200,11 @@ async fn take_login() -> bool {
         }
     }
 
-    let form = [("username", c.Kinozal.login_u()), ("password", c.Kinozal.login_p()), ("returnto", "")];
+    let form = [
+        ("username", c.Kinozal.login_u()),
+        ("password", c.Kinozal.login_p()),
+        ("returnto", ""),
+    ];
     let login_url = format!("{host}/takelogin.php");
     // Behind Cloudflare the plain POST gets 403: skip it once the host is known to be guarded.
     let blocked = net::cf::is_guarded(&tracker_host())
@@ -209,7 +234,6 @@ fn login_ok(cookie: String, msg: &str) -> bool {
 /// block (403/503/network error, worth retrying in the browser), `None` = rejected by the site.
 async fn take_login_direct(host: &str, login_url: &str, form: &[(&str, &str); 3]) -> Option<bool> {
     let client = match reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
@@ -235,8 +259,12 @@ async fn take_login_direct(host: &str, login_url: &str, form: &[(&str, &str); 3]
         .await;
     match resp {
         Ok(resp) => {
-            let lines: Vec<String> =
-                resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok().map(|s| s.to_string())).collect();
+            let lines: Vec<String> = resp
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+                .collect();
             if let Some(cookie) = cookie_from_set_cookies(&lines) {
                 return Some(login_ok(cookie, "TakeLogin OK"));
             }
@@ -261,7 +289,9 @@ async fn take_login_direct(host: &str, login_url: &str, form: &[(&str, &str); 3]
 /// Login form submitted from the FlareSolverr session of the host (passes Cloudflare);
 /// `uid` / `pass` come from the browser's cookie jar.
 async fn take_login_browser(login_url: &str, form: &[(&str, &str); 3]) -> Option<String> {
-    let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form.iter()).finish();
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form.iter())
+        .finish();
     let Some(r) = net::cf::post_form(login_url, &body).await else {
         let e = "browser login failed (FlareSolverr disabled or unavailable)".to_string();
         parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {e}"));
@@ -280,7 +310,10 @@ async fn take_login_browser(login_url: &str, form: &[(&str, &str); 3]) -> Option
         } else {
             "wrong login/password?"
         };
-        let e = format!("browser login: no uid/pass cookies, status={}, {hint}", r.status);
+        let e = format!(
+            "browser login: no uid/pass cookies, status={}, {hint}",
+            r.status
+        );
         parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {e}"));
         set_login_error(Some(e));
     }
@@ -291,14 +324,19 @@ async fn take_login_browser(login_url: &str, form: &[(&str, &str); 3]) -> Option
 pub fn login_checker() -> crab_core::trackers::login_status::Checker {
     std::sync::Arc::new(|| {
         Box::pin(async {
-            if crab_core::util::is_blank(conf().Kinozal.login_u()) && crab_core::util::is_blank(conf().Kinozal.cookie.as_deref().unwrap_or("")) {
+            if crab_core::util::is_blank(conf().Kinozal.login_u())
+                && crab_core::util::is_blank(conf().Kinozal.cookie.as_deref().unwrap_or(""))
+            {
                 return Err("credentials not configured (login.u / login.p or cookie)".to_string());
             }
             *COOKIE.lock() = None;
             if ensure_logged_in().await {
                 Ok(())
             } else {
-                Err(LAST_LOGIN_ERROR.lock().clone().unwrap_or_else(|| "login failed".into()))
+                Err(LAST_LOGIN_ERROR
+                    .lock()
+                    .clone()
+                    .unwrap_or_else(|| "login failed".into()))
             }
         })
     })
@@ -322,7 +360,10 @@ async fn get_browse_html(browse_url: &str, ct: &CancellationToken) -> Option<Str
     net::get(browse_url, &req).await
 }
 
-async fn get_browse_html_retrying_transient(browse_url: &str, ct: &CancellationToken) -> Result<Option<String>, Cancelled> {
+async fn get_browse_html_retrying_transient(
+    browse_url: &str,
+    ct: &CancellationToken,
+) -> Result<Option<String>, Cancelled> {
     let html = get_browse_html(browse_url, ct).await;
     trackers::check(ct)?;
     if !parser::is_transient_browse_failure(html.as_deref()) {
@@ -332,21 +373,37 @@ async fn get_browse_html_retrying_transient(browse_url: &str, ct: &CancellationT
     Ok(get_browse_html(browse_url, ct).await)
 }
 
-async fn parse_page(cat: &str, page: i32, arg: Option<&str>, ct: &CancellationToken) -> Result<bool, Cancelled> {
+async fn parse_page(
+    cat: &str,
+    page: i32,
+    arg: Option<&str>,
+    ct: &CancellationToken,
+) -> Result<bool, Cancelled> {
+    let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
     if !ensure_logged_in().await {
         return Ok(false);
     }
 
-    let browse_url = format!("{}/browse.php?c={cat}&page={page}{}", conf().Kinozal.host, arg.unwrap_or(""));
+    let browse_url = format!(
+        "{}/browse.php?c={cat}&page={page}{}",
+        conf().Kinozal.host,
+        arg.unwrap_or("")
+    );
     let mut html = get_browse_html_retrying_transient(&browse_url, ct).await?;
     let diag = |h: &Option<String>| parser::format_browse_diag(h.as_deref());
 
     if parser::is_transient_browse_failure(html.as_deref()) {
-        parser_log::write(TRACKER_NAME, format!("browse transient failure, skip login: {browse_url}"));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("browse transient failure, skip login: {browse_url}"),
+        );
         return Ok(false);
     }
 
-    let empty_here = |h: &Option<String>| parser::is_empty_search_result(h.as_deref()) && !parser::browse_filters_mismatch(h.as_deref(), cat, arg);
+    let empty_here = |h: &Option<String>| {
+        parser::is_empty_search_result(h.as_deref())
+            && !parser::browse_filters_mismatch(h.as_deref(), cat, arg)
+    };
     if empty_here(&html) {
         // page=0 can be a leftover empty-search tab; year tails are really empty.
         if page == 0 {
@@ -358,33 +415,50 @@ async fn parse_page(cat: &str, page: i32, arg: Option<&str>, ct: &CancellationTo
             }
         }
         if empty_here(&html) {
-            parser_log::write(TRACKER_NAME, format!("browse empty search: {browse_url} {}", diag(&html)));
+            parser_log::write(
+                TRACKER_NAME,
+                format!("browse empty search: {browse_url} {}", diag(&html)),
+            );
             note_valid_browse();
             return Ok(true);
         }
     }
 
     let mut retry = 0;
-    while (parser::is_stale_listing_html(html.as_deref()) || parser::browse_filters_mismatch(html.as_deref(), cat, arg)) && retry < STALE_MAX_RETRIES {
+    while (parser::is_stale_listing_html(html.as_deref())
+        || parser::browse_filters_mismatch(html.as_deref(), cat, arg))
+        && retry < STALE_MAX_RETRIES
+    {
         trackers::sleep(STALE_RETRY_DELAY_MS, ct).await?;
         html = get_browse_html(&browse_url, ct).await;
         retry += 1;
     }
 
-    if parser::is_stale_listing_html(html.as_deref()) || parser::is_transient_browse_failure(html.as_deref()) {
-        parser_log::write(TRACKER_NAME, format!("browse stale/empty shell: {browse_url} {}", diag(&html)));
+    if parser::is_stale_listing_html(html.as_deref())
+        || parser::is_transient_browse_failure(html.as_deref())
+    {
+        parser_log::write(
+            TRACKER_NAME,
+            format!("browse stale/empty shell: {browse_url} {}", diag(&html)),
+        );
         note_stale_browse().await;
         return Ok(false);
     }
 
     if parser::browse_filters_mismatch(html.as_deref(), cat, arg) {
-        parser_log::write(TRACKER_NAME, format!("browse filter mismatch: {browse_url} {}", diag(&html)));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("browse filter mismatch: {browse_url} {}", diag(&html)),
+        );
         note_stale_browse().await;
         return Ok(false);
     }
 
     if parser::is_empty_search_result(html.as_deref()) {
-        parser_log::write(TRACKER_NAME, format!("browse empty search: {browse_url} {}", diag(&html)));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("browse empty search: {browse_url} {}", diag(&html)),
+        );
         note_valid_browse();
         return Ok(true);
     }
@@ -392,7 +466,9 @@ async fn parse_page(cat: &str, page: i32, arg: Option<&str>, ct: &CancellationTo
     note_valid_browse();
 
     let logged_in = html.as_deref().map(parser::is_logged_in).unwrap_or(false);
-    if parser::is_login_wall(html.as_deref()) || (parser::is_valid_browse_page(html.as_deref()) && !logged_in) {
+    if parser::is_login_wall(html.as_deref())
+        || (parser::is_valid_browse_page(html.as_deref()) && !logged_in)
+    {
         *COOKIE.lock() = None;
         if !take_login().await {
             return Ok(false);
@@ -400,17 +476,26 @@ async fn parse_page(cat: &str, page: i32, arg: Option<&str>, ct: &CancellationTo
 
         html = get_browse_html_retrying_transient(&browse_url, ct).await?;
         if parser::browse_filters_mismatch(html.as_deref(), cat, arg) {
-            parser_log::write(TRACKER_NAME, format!("browse filter mismatch: {browse_url} {}", diag(&html)));
+            parser_log::write(
+                TRACKER_NAME,
+                format!("browse filter mismatch: {browse_url} {}", diag(&html)),
+            );
             note_stale_browse().await;
             return Ok(false);
         }
         if parser::is_empty_search_result(html.as_deref()) {
-            parser_log::write(TRACKER_NAME, format!("browse empty search: {browse_url} {}", diag(&html)));
+            parser_log::write(
+                TRACKER_NAME,
+                format!("browse empty search: {browse_url} {}", diag(&html)),
+            );
             note_valid_browse();
             return Ok(true);
         }
         let stale = parser::is_stale_listing_html(html.as_deref());
-        if parser::is_transient_browse_failure(html.as_deref()) || stale || !parser::is_valid_browse_page(html.as_deref()) {
+        if parser::is_transient_browse_failure(html.as_deref())
+            || stale
+            || !parser::is_valid_browse_page(html.as_deref())
+        {
             if stale {
                 note_stale_browse().await;
             }
@@ -424,7 +509,10 @@ async fn parse_page(cat: &str, page: i32, arg: Option<&str>, ct: &CancellationTo
     let torrents = parser::parse_torrents_from_page(&html, cat);
     let listing_href_count = parser::count_torrent_listing_links(Some(&html));
     if listing_href_count > 0 && torrents.is_empty() {
-        parser_log::write(TRACKER_NAME, format!("parse yielded 0 from {listing_href_count} listing hrefs: {browse_url}"));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("parse yielded 0 from {listing_href_count} listing hrefs: {browse_url}"),
+        );
         return Ok(false);
     }
 
@@ -442,8 +530,16 @@ async fn parse_page(cat: &str, page: i32, arg: Option<&str>, ct: &CancellationTo
             }
             let id = parser::try_get_details_id(&t.url)?;
             let c = conf();
-            let req = Req::new().cp1251().cookie_opt(cookie_header()).useproxy(c.Kinozal.useproxy).cancel(&ct);
-            let srv_details = net::get(&format!("{}/get_srv_details.php?id={id}&action=2", c.Kinozal.host), &req).await;
+            let req = Req::new()
+                .cp1251()
+                .cookie_opt(cookie_header())
+                .useproxy(c.Kinozal.useproxy)
+                .cancel(&ct);
+            let srv_details = net::get(
+                &format!("{}/get_srv_details.php?id={id}&action=2", c.Kinozal.host),
+                &req,
+            )
+            .await;
             let hash = parser::parse_info_hash(srv_details.as_deref())?;
             if hash.trim().is_empty() {
                 return None;
@@ -456,7 +552,13 @@ async fn parse_page(cat: &str, page: i32, arg: Option<&str>, ct: &CancellationTo
     .await;
     trackers::check(ct)?;
 
-    Ok(parser::should_mark_page_done(parsed_count, resolved.load(Ordering::SeqCst), listing_href_count))
+    let complete = parser::should_mark_page_done(
+        parsed_count,
+        resolved.load(Ordering::SeqCst),
+        listing_href_count,
+    );
+    attempt.finish(complete);
+    Ok(complete)
 }
 
 pub async fn parse(page: i32) -> String {
@@ -464,15 +566,24 @@ pub async fn parse(page: i32) -> String {
         let mut log = String::new();
         let sw = Instant::now();
         let base_url = format!("{}/browse.php", conf().Kinozal.host);
-        parser_log::write(TRACKER_NAME, format!("Starting parse page={page}, base: {base_url}"));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Starting parse page={page}, base: {base_url}"),
+        );
         let ct = CancellationToken::new();
         for cat in categories::ids() {
-            parser_log::write(TRACKER_NAME, format!("Category {cat}: {base_url}?c={cat}&page={page}"));
+            parser_log::write(
+                TRACKER_NAME,
+                format!("Category {cat}: {base_url}?c={cat}&page={page}"),
+            );
             let _ = parse_page(cat, page, None, &ct).await;
             trackers::note_request(TRACKER_NAME);
             log.push_str(&format!("{cat} - {page}\n"));
         }
-        parser_log::write(TRACKER_NAME, format!("Parse completed successfully (took {}s)", common::took(sw)));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Parse completed successfully (took {}s)", common::took(sw)),
+        );
         if log.trim().is_empty() {
             "ok".into()
         } else {
@@ -487,12 +598,19 @@ pub async fn parse(page: i32) -> String {
 pub async fn update_tasks_parse() -> String {
     if CLUSTER.is_busy() {
         trackers::log_parse_skipped(TRACKER_NAME, trackers::WORK_RESULT);
-        parser_log::write(TRACKER_NAME, "UpdateTasksParse skipped: sibling job running");
+        parser_log::write(
+            TRACKER_NAME,
+            "UpdateTasksParse skipped: sibling job running",
+        );
         return trackers::WORK_RESULT.into();
     }
 
     if !ensure_logged_in().await {
-        return match LAST_LOGIN_ERROR.lock().clone().filter(|e| !e.trim().is_empty()) {
+        return match LAST_LOGIN_ERROR
+            .lock()
+            .clone()
+            .filter(|e| !e.trim().is_empty())
+        {
             Some(e) => format!("login failed: {e}"),
             None => "login failed".into(),
         };
@@ -510,14 +628,19 @@ pub async fn update_tasks_parse() -> String {
             for cat in categories::ids() {
                 for year in (1990..=this_year).rev() {
                     trackers::check(&ct)?;
-                    let html = get_browse_html(&format!("{}/browse.php?c={cat}&d={year}&t=1", conf().Kinozal.host), &ct).await;
+                    let html = get_browse_html(
+                        &format!("{}/browse.php?c={cat}&d={year}&t=1", conf().Kinozal.host),
+                        &ct,
+                    )
+                    .await;
                     trackers::check(&ct)?;
                     if delay_ms > 0 {
                         trackers::sleep(delay_ms as u64, &ct).await?;
                     }
 
                     let arg = format!("&d={year}&t=1");
-                    let mismatch = parser::browse_filters_mismatch(html.as_deref(), cat, Some(&arg));
+                    let mismatch =
+                        parser::browse_filters_mismatch(html.as_deref(), cat, Some(&arg));
                     if parser::is_stale_listing_html(html.as_deref()) || mismatch {
                         note_stale_browse().await;
                     } else if parser::is_valid_browse_page(html.as_deref()) {
@@ -529,7 +652,11 @@ pub async fn update_tasks_parse() -> String {
 
                     let page_count = parser::year_task_page_count(html.as_deref().unwrap_or(""));
                     let mut g = TASK_PARSE.lock();
-                    let val = g.entry(cat.to_string()).or_default().entry(arg).or_default();
+                    let val = g
+                        .entry(cat.to_string())
+                        .or_default()
+                        .entry(arg)
+                        .or_default();
                     for page in 0..page_count {
                         if !val.iter().any(|i| i.page == page) {
                             val.push(TaskParse::new(page));
@@ -540,7 +667,10 @@ pub async fn update_tasks_parse() -> String {
             }
             persist_task_parse();
             if pruned > 0 {
-                parser_log::write(TRACKER_NAME, format!("UpdateTasksParse pruned {pruned} empty year-tail pages"));
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!("UpdateTasksParse pruned {pruned} empty year-tail pages"),
+                );
             }
             Ok(())
         },
@@ -548,8 +678,16 @@ pub async fn update_tasks_parse() -> String {
     )
 }
 
-fn find_slot<'a>(map: &'a mut NestedTaskMap, cat: &str, arg: &str, page: i32) -> Option<&'a mut TaskParse> {
-    map.get_mut(cat)?.get_mut(arg)?.iter_mut().find(|x| x.page == page)
+fn find_slot<'a>(
+    map: &'a mut NestedTaskMap,
+    cat: &str,
+    arg: &str,
+    page: i32,
+) -> Option<&'a mut TaskParse> {
+    map.get_mut(cat)?
+        .get_mut(arg)?
+        .iter_mut()
+        .find(|x| x.page == page)
 }
 
 pub fn parse_all_task() -> String {
@@ -558,8 +696,15 @@ pub fn parse_all_task() -> String {
         let run = async {
             let (cyc, pending) = {
                 let mut g = TASK_PARSE.lock();
-                let (cyc, map_count, pending_count) = cycle::begin_nested_full_run(TRACKER_NAME, &mut g);
-                parser_log::write(TRACKER_NAME, format!("ParseAllTask start {}", cycle::format_start_log(&cyc, pending_count, map_count)));
+                let (cyc, map_count, pending_count) =
+                    cycle::begin_nested_full_run(TRACKER_NAME, &mut g);
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!(
+                        "ParseAllTask start {}",
+                        cycle::format_start_log(&cyc, pending_count, map_count)
+                    ),
+                );
                 let mut pending: Vec<(String, String, i32)> = Vec::new();
                 for (cat, args) in g.iter() {
                     for (arg, pages) in args {
@@ -577,7 +722,13 @@ pub fn parse_all_task() -> String {
 
             for (cat, arg, page) in pending {
                 trackers::check(&ct)?;
-                trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER_NAME, conf().Kinozal.parse_delay(), &ct).await?;
+                trackers::yield_to_hourly_parse_and_throttle(
+                    &PARSE_LOCK,
+                    TRACKER_NAME,
+                    conf().Kinozal.parse_delay(),
+                    &ct,
+                )
+                .await?;
 
                 let res = parse_page(&cat, page, Some(&arg), &ct).await?;
                 trackers::note_request(TRACKER_NAME);
@@ -589,10 +740,27 @@ pub fn parse_all_task() -> String {
                     }
                 }
                 attempted += 1;
-                trackers::report_progress(TRACKER_NAME, "ParseAllTask", attempted, total, Some(&cat), Some(page));
-                cycle::persist_after_page_if_needed(&cycle_path, Some(&cyc), TASK_PARSE_PATH, &*g, attempted, total);
+                trackers::report_progress(
+                    TRACKER_NAME,
+                    "ParseAllTask",
+                    attempted,
+                    total,
+                    Some(&cat),
+                    Some(page),
+                );
+                cycle::persist_after_page_if_needed(
+                    &cycle_path,
+                    Some(&cyc),
+                    TASK_PARSE_PATH,
+                    &*g,
+                    attempted,
+                    total,
+                );
                 if attempted == total || attempted % trackers::PERSIST_EVERY_PAGES == 0 {
-                    parser_log::write(TRACKER_NAME, format!("ParseAllTask ok={succeeded}/{attempted}"));
+                    parser_log::write(
+                        TRACKER_NAME,
+                        format!("ParseAllTask ok={succeeded}/{attempted}"),
+                    );
                 }
             }
             Ok::<(), anyhow::Error>(())
@@ -628,7 +796,13 @@ pub async fn parse_latest(pages: i32) -> String {
 
             for (cat, arg, ps) in plan {
                 for page in ps {
-                    trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER_NAME, conf().Kinozal.parse_delay(), &ct).await?;
+                    trackers::yield_to_hourly_parse_and_throttle(
+                        &PARSE_LOCK,
+                        TRACKER_NAME,
+                        conf().Kinozal.parse_delay(),
+                        &ct,
+                    )
+                    .await?;
                     let res = parse_page(&cat, page, Some(&arg), &ct).await?;
                     trackers::note_request(TRACKER_NAME);
                     if res {
@@ -642,7 +816,13 @@ pub async fn parse_latest(pages: i32) -> String {
 
             persist_task_parse();
             cycle::save_state(&cycle::cycle_path_for_tracker(TRACKER_NAME), &cyc);
-            parser_log::write(TRACKER_NAME, format!("ParseLatest completed successfully (took {}s)", common::took(sw)));
+            parser_log::write(
+                TRACKER_NAME,
+                format!(
+                    "ParseLatest completed successfully (took {}s)",
+                    common::took(sw)
+                ),
+            );
             Ok::<(), Cancelled>(())
         };
         if let Err(e) = run.await {
@@ -667,8 +847,24 @@ impl trackers::ParseAllStarter for Starter {
 
 pub fn router() -> Router {
     Router::new()
-        .route("/cron/kinozal/parse", any(|Query(q): Query<HashMap<String, String>>| async move { parse(q_i32(&q, "page", 0)).await }))
-        .route("/cron/kinozal/updatetasksparse", any(|| async { update_tasks_parse().await }))
-        .route("/cron/kinozal/parsealltask", any(|| async { parse_all_task() }))
-        .route("/cron/kinozal/parselatest", any(|Query(q): Query<HashMap<String, String>>| async move { parse_latest(q_i32(&q, "pages", 5)).await }))
+        .route(
+            "/cron/kinozal/parse",
+            any(|Query(q): Query<HashMap<String, String>>| async move {
+                parse(q_i32(&q, "page", 0)).await
+            }),
+        )
+        .route(
+            "/cron/kinozal/updatetasksparse",
+            any(|| async { update_tasks_parse().await }),
+        )
+        .route(
+            "/cron/kinozal/parsealltask",
+            any(|| async { parse_all_task() }),
+        )
+        .route(
+            "/cron/kinozal/parselatest",
+            any(|Query(q): Query<HashMap<String, String>>| async move {
+                parse_latest(q_i32(&q, "pages", 5)).await
+            }),
+        )
 }

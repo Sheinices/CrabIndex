@@ -33,7 +33,10 @@ const NON_STANDARD_TYPES: [&str; 4] = ["sport", "docuserial", "documovie", "tvsh
 /// rows (see [`NON_STANDARD_TYPES`]), otherwise [`guess_kind`] from the title. The FileDB
 /// migrations and the data check use it so they agree with what the parser writes.
 pub fn kind_for_row(types: &[String], title: &str) -> Kind {
-    if types.iter().any(|t| NON_STANDARD_TYPES.contains(&t.as_str())) {
+    if types
+        .iter()
+        .any(|t| NON_STANDARD_TYPES.contains(&t.as_str()))
+    {
         Kind::NonStandard
     } else {
         guess_kind(title)
@@ -58,7 +61,10 @@ pub fn strip_season(seg: &str) -> String {
         // nothing stripped: leave the segment as it is (`Концерт ... 2006 г.`)
         return seg.trim().to_string();
     }
-    out.trim().trim_end_matches([',', '-', '–', '+', ':', '.']).trim().to_string()
+    out.trim()
+        .trim_end_matches([',', '-', '–', '+', ':', '.'])
+        .trim()
+        .to_string()
 }
 
 /// A whole segment that only names seasons / episodes (`Сезон: 1`, `Серии: 1-10 из 10`, `9, 10 сезоны`).
@@ -114,7 +120,9 @@ pub fn parse_generic(title: &str) -> Names {
     // or next to a season marker is a segment separator too (`1/256`, `AC/DC` stay intact)
     let flat = rx::replace(&flat, r"\s+/\s*|\s*/\s+", " / ");
     let flat = rx::replace_i(&flat, r"/(Сезон|Серии|Season|Episodes)", " / $1");
-    let year = rx::group(title, r"\[[^\]]*?((?:19|20)\d{2})", 1).parse().unwrap_or(0);
+    let year = rx::group(title, r"\[[^\]]*?((?:19|20)\d{2})", 1)
+        .parse()
+        .unwrap_or(0);
     let short_end = flat.find(['(', '[']).unwrap_or(flat.len());
     let short = generic_from_head(&flat[..short_end], year);
     if short.1.is_some() || !flat.contains('[') {
@@ -177,12 +185,22 @@ fn nb(s: &str) -> bool {
 }
 
 /// Try `pattern`; when groups `n`, `o` (0 = none) and `y` are non-blank return them.
-fn try_names(title: &str, pattern: &str, n: usize, o: usize, y: usize) -> Option<(String, Option<String>, i32)> {
+fn try_names(
+    title: &str,
+    pattern: &str,
+    n: usize,
+    o: usize,
+    y: usize,
+) -> Option<(String, Option<String>, i32)> {
     let g = rx::groups(title, pattern);
     let get = |i: usize| g.get(i).cloned().unwrap_or_default();
     let (name, orig, year) = (get(n), if o > 0 { get(o) } else { String::new() }, get(y));
     if nb(&name) && (o == 0 || nb(&orig)) && nb(&year) {
-        Some((name, if o > 0 { Some(orig) } else { None }, year.parse().unwrap_or(0)))
+        Some((
+            name,
+            if o > 0 { Some(orig) } else { None },
+            year.parse().unwrap_or(0),
+        ))
     } else {
         None
     }
@@ -192,9 +210,19 @@ fn parse_movie_title(title: &str) -> Names {
     let title = &collapse_parens(title);
     let patterns: [(&str, usize, usize, usize); 3] = [
         // Ниже нуля / Bajocero / Below Zero (Йуис Килес / Lluís Quílez) [2021, Испания, ...]
-        (r"^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) \([^\)]+\) \[([0-9]+), ", 1, 2, 3),
+        (
+            r"^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) \([^\)]+\) \[([0-9]+), ",
+            1,
+            2,
+            3,
+        ),
         // Белый тигр / The White Tiger (Рамин Бахрани / Ramin Bahrani) [2021, Индия, ...]
-        (r"^([^/\(\[]+) / ([^/\(\[]+) \([^\)]+\) \[([0-9]+), ", 1, 2, 3),
+        (
+            r"^([^/\(\[]+) / ([^/\(\[]+) \([^\)]+\) \[([0-9]+), ",
+            1,
+            2,
+            3,
+        ),
         // Дневной дозор (Тимур Бекмамбетов) [2006, Россия, ...]
         (r"^([^/\(\[]+) \([^\)]+\) \[([0-9]+), ", 1, 0, 2),
     ];
@@ -213,7 +241,12 @@ fn parse_movie_title(title: &str) -> Names {
         }
     }
     let name = res.0.map(|n| n.replace("в 3Д", "").trim().to_string());
-    let orig = res.1.map(|o| o.replace(" in 3D", "").replace(" 3D", "").trim().to_string());
+    let orig = res.1.map(|o| {
+        o.replace(" in 3D", "")
+            .replace(" 3D", "")
+            .trim()
+            .to_string()
+    });
     (name, orig, res.2, false)
 }
 
@@ -225,22 +258,57 @@ fn parse_serial_title(title: &str) -> Names {
     let patterns: Vec<(&str, usize, usize, usize)> = if title.contains("Сезон:") {
         vec![
             // Голяк / Без гроша / Без денег / Brassic / Сезон: 4 / Серии: 1-8 из 8 (...) [2022, ...]
-            (r"^([^/\(\[]+) / [^/\(\[]+ / [^/\(\[]+ / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)", 1, 2, 3),
+            (
+                r"^([^/\(\[]+) / [^/\(\[]+ / [^/\(\[]+ / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)",
+                1,
+                2,
+                3,
+            ),
             // Уравнитель / Великий уравнитель / The Equalizer / Сезон: 1 / Серии: 1-3 из 4 (...) [2021, ...]
-            (r"^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)", 1, 2, 3),
+            (
+                r"^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)",
+                1,
+                2,
+                3,
+            ),
             // 911 служба спасения / 9-1-1 / Сезон: 4 / Серии: 1-6 из 9 (...) [2021, ...]
-            (r"^([^/\(\[]+) / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)", 1, 2, 3),
+            (
+                r"^([^/\(\[]+) / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)",
+                1,
+                2,
+                3,
+            ),
             // Петербургский роман / Сезон: 1 / Серии: 1-8 из 8 (Александр Муратов) [2018, ...]
-            (r"^([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)", 1, 0, 2),
+            (
+                r"^([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)",
+                1,
+                0,
+                2,
+            ),
         ]
     } else {
         vec![
             // Уравнитель / Великий уравнитель / The Equalizer / Серии: 1-3 из 4 (...) [2021, ...]
-            (r"^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)", 1, 2, 3),
+            (
+                r"^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)",
+                1,
+                2,
+                3,
+            ),
             // 911 служба спасения / 9-1-1 / Серии: 1-6 из 9 (...) [2021, ...]
-            (r"^([^/\(\[]+) / ([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)", 1, 2, 3),
+            (
+                r"^([^/\(\[]+) / ([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)",
+                1,
+                2,
+                3,
+            ),
             // Петербургский роман / Серии: 1-8 из 8 (Александр Муратов) [2018, ...]
-            (r"^([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)", 1, 0, 2),
+            (
+                r"^([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)",
+                1,
+                0,
+                2,
+            ),
         ]
     };
     let mut res: (Option<String>, Option<String>, i32) = (None, None, 0);
@@ -252,7 +320,12 @@ fn parse_serial_title(title: &str) -> Names {
     }
     // a season word inside a real name (`Брачный сезон`) is fine; a numbered season suffix is cut
     let clean = |s: Option<String>| s.map(|v| strip_season(&v)).filter(|v| !v.is_empty());
-    let bad = |s: &Option<String>| s.as_deref().map(is_marker).unwrap_or(false) || s.as_deref().map(|v| rx::is_match_i(v, r"(Сезон|Серии)\s*:")).unwrap_or(false);
+    let bad = |s: &Option<String>| {
+        s.as_deref().map(is_marker).unwrap_or(false)
+            || s.as_deref()
+                .map(|v| rx::is_match_i(v, r"(Сезон|Серии)\s*:"))
+                .unwrap_or(false)
+    };
     let (name, orig) = (clean(res.0), clean(res.1));
     // No usable original from the patterns (none captured, or the captured one was only a season
     // marker): the generic split may still find one, e.g. `Обмани меня Сезон 1 / Lie To Me Season 1`.
@@ -274,7 +347,9 @@ fn parse_serial_title(title: &str) -> Names {
 
 fn parse_non_standard_title(title: &str) -> Names {
     let name = rx::group(title, r"^([^/\(\[]+) ", 1);
-    let relased = rx::group(title, r" \[([0-9]{4})(,|-) ", 1).parse().unwrap_or(0);
+    let relased = rx::group(title, r" \[([0-9]{4})(,|-) ", 1)
+        .parse()
+        .unwrap_or(0);
     let skip = rx::is_match_i(&name, "(Сезон|Серии)");
     (Some(name), None, relased, skip)
 }
@@ -287,7 +362,15 @@ mod tests {
     fn nested_director_block_is_collapsed() {
         let t = "Матрица / The Matrix (Братья Вачовски (Энди Вачовски, Ларри Вачовски) / The Wachowski Brothers (Andy Wachowski, Larry Wachowski)) [1999, США, фантастика, боевик, VHSRip -> DVD] [Fullscreen] Dub";
         assert_eq!(collapse_parens("a (b (c) d) e"), "a (x) e");
-        assert_eq!(parse(Kind::Movie, t), (Some("Матрица".into()), Some("The Matrix".into()), 1999, false));
+        assert_eq!(
+            parse(Kind::Movie, t),
+            (
+                Some("Матрица".into()),
+                Some("The Matrix".into()),
+                1999,
+                false
+            )
+        );
         assert_eq!(guess_kind(t), Kind::Movie);
     }
 
@@ -306,10 +389,17 @@ mod tests {
         ];
         for (title, kind, name, orig, year) in cases {
             let (n, o, y, skip) = parse(kind, title);
-            assert_eq!((n.as_deref(), o.as_deref(), y, skip), (Some(name), orig, year, false), "{title}");
+            assert_eq!(
+                (n.as_deref(), o.as_deref(), y, skip),
+                (Some(name), orig, year, false),
+                "{title}"
+            );
         }
         // a plain Russian-only title keeps no original
-        assert_eq!(parse_generic("Просто фильм [2020, Россия]"), (Some("Просто фильм".into()), None, 2020, false));
+        assert_eq!(
+            parse_generic("Просто фильм [2020, Россия]"),
+            (Some("Просто фильм".into()), None, 2020, false)
+        );
     }
 
     #[test]
@@ -328,7 +418,11 @@ mod tests {
         for (title, name, orig) in cases {
             let kind = guess_kind(title);
             let (n, o, _, skip) = parse(kind, title);
-            assert_eq!((n.as_deref(), o.as_deref(), skip), (Some(name), orig, false), "{title}");
+            assert_eq!(
+                (n.as_deref(), o.as_deref(), skip),
+                (Some(name), orig, false),
+                "{title}"
+            );
         }
         let more: [(&str, &str, Option<&str>); 6] = [
             ("Звездный путь. Глубокий космос 9 Сезон 7 (Эпизоды 1-26 (полный)) / Star Trek - Deep Space Nine (Рик Берман, Майкл Пиллер) [1995, США, фантастика, DVDRip]", "Звездный путь. Глубокий космос 9", Some("Star Trek - Deep Space Nine")),
@@ -346,8 +440,14 @@ mod tests {
         assert_eq!(strip_season("Сезон охоты"), "Сезон охоты");
         assert_eq!(strip_season("Open Season"), "Open Season");
         assert_eq!(strip_season("Lie To Me Season 1"), "Lie To Me");
-        assert_eq!(strip_season("Концерт Erreway в Мадриде 2006 г."), "Концерт Erreway в Мадриде 2006 г.");
-        assert_eq!(strip_season("Никто, кроме тебя. 55 серия из 60"), "Никто, кроме тебя");
+        assert_eq!(
+            strip_season("Концерт Erreway в Мадриде 2006 г."),
+            "Концерт Erreway в Мадриде 2006 г."
+        );
+        assert_eq!(
+            strip_season("Никто, кроме тебя. 55 серия из 60"),
+            "Никто, кроме тебя"
+        );
     }
 
     #[test]
@@ -355,8 +455,17 @@ mod tests {
         let sport = vec!["sport".to_string()];
         assert_eq!(kind_for_row(&sport, "Единая лига ВТБ 2024-2025 / Плей-офф / Финал / Матч! ТВ HD [09.06.2025, Баскетбол, HD/720p]"), Kind::NonStandard);
         let serial = vec!["serial".to_string()];
-        assert_eq!(kind_for_row(&serial, "Друзья / Friends / Сезон: 10 [2004]"), Kind::Serial);
-        assert_eq!(kind_for_row(&[], "Белый тигр / The White Tiger (Рамин Бахрани) [2021, Индия]"), Kind::Movie);
+        assert_eq!(
+            kind_for_row(&serial, "Друзья / Friends / Сезон: 10 [2004]"),
+            Kind::Serial
+        );
+        assert_eq!(
+            kind_for_row(
+                &[],
+                "Белый тигр / The White Tiger (Рамин Бахрани) [2021, Индия]"
+            ),
+            Kind::Movie
+        );
     }
 
     #[test]
@@ -365,10 +474,27 @@ mod tests {
             parse(Kind::Movie, "Белый тигр / The White Tiger (Рамин Бахрани / Ramin Bahrani) [2021, Индия, драма, WEB-DL 1080p]"),
             (Some("Белый тигр".into()), Some("The White Tiger".into()), 2021, false)
         );
-        assert_eq!(parse(Kind::Movie, "Дневной дозор (Тимур Бекмамбетов) [2006, Россия, фэнтези, BDRip]"), (Some("Дневной дозор".into()), None, 2006, false));
+        assert_eq!(
+            parse(
+                Kind::Movie,
+                "Дневной дозор (Тимур Бекмамбетов) [2006, Россия, фэнтези, BDRip]"
+            ),
+            (Some("Дневной дозор".into()), None, 2006, false)
+        );
         let s = "Уравнитель / Великий уравнитель / The Equalizer / Сезон: 1 / Серии: 1-3 из 4 (Лиз Фридлендер (Liz Friedlander)) [2021, США, боевик, WEB-DL 1080p]";
-        assert_eq!(parse(Kind::Serial, s), (Some("Уравнитель".into()), Some("The Equalizer".into()), 2021, false));
+        assert_eq!(
+            parse(Kind::Serial, s),
+            (
+                Some("Уравнитель".into()),
+                Some("The Equalizer".into()),
+                2021,
+                false
+            )
+        );
         assert_eq!(guess_kind(s), Kind::Serial);
-        assert_eq!(parse(Kind::Serial, "Просто фильм (Кто-то) [2020, Россия]"), (None, None, 0, false));
+        assert_eq!(
+            parse(Kind::Serial, "Просто фильм (Кто-то) [2020, Россия]"),
+            (None, None, 0, false)
+        );
     }
 }

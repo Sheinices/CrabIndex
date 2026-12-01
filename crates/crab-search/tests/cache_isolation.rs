@@ -37,7 +37,8 @@ fn cached_results_preserve_language_filters_client_modes_and_field_boundaries() 
         torrent.originalname = "Cache Isolation".into();
         torrent.magnet = format!("magnet:?xt=urn:btih:{infohash}");
         torrent.languages.insert(language.into());
-        let guard = fdb::open_write(&fdb::key_for_torrent(&torrent.name, &torrent.originalname));
+        let guard =
+            fdb::open_write(&fdb::key_for_torrent(&torrent.name, &torrent.originalname)).unwrap();
         guard.modify(|rows| {
             rows.insert(torrent.url.clone(), torrent.clone());
             true

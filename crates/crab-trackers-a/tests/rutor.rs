@@ -72,7 +72,10 @@ fn map_does_not_include_non_video() {
 // ---------------------------------------------------------------- fixtures
 
 fn fixture_cases() -> Vec<(&'static str, String)> {
-    let mut v: Vec<_> = MAP.keys().map(|k| (*k, format!("browse_{k}.html"))).collect();
+    let mut v: Vec<_> = MAP
+        .keys()
+        .map(|k| (*k, format!("browse_{k}.html")))
+        .collect();
     v.sort_by_key(|(k, _)| k.parse::<i32>().unwrap());
     v
 }
@@ -85,15 +88,20 @@ fn fixtures_yield_typed_torrents() {
         let html = fixture(&format!("rutor/{file}"));
         let torrents = parser::parse_torrents_from_page(&html, cat);
         let min = if cat == "17" { 1 } else { 40 };
-        assert!(torrents.len() >= min, "expected >={min} torrents for cat {cat}, got {}", torrents.len());
+        assert!(
+            torrents.len() >= min,
+            "expected >={min} torrents for cat {cat}, got {}",
+            torrents.len()
+        );
         for t in &torrents {
             assert_eq!(t.trackerName, "rutor");
             // Movie categories retype rows with a season marker (cat 17 mixes films and series).
-            let expected: &[&str] = if MAP[cat].types == ["movie"] && crab_core::parsing::has_season_marker(&t.title) {
-                &["serial"]
-            } else {
-                MAP[cat].types
-            };
+            let expected: &[&str] =
+                if MAP[cat].types == ["movie"] && crab_core::parsing::has_season_marker(&t.title) {
+                    &["serial"]
+                } else {
+                    MAP[cat].types
+                };
             assert_eq!(types(t), expected, "{}", t.title);
             assert!(!t.name.trim().is_empty());
             assert!(!t.title.trim().is_empty());
@@ -122,7 +130,10 @@ fn unknown_category_returns_empty() {
 
 #[test]
 fn last_page_from_html_browse10_is_72() {
-    assert_eq!(parser::last_page_from_html(&fixture("rutor/browse_10.html")), 72);
+    assert_eq!(
+        parser::last_page_from_html(&fixture("rutor/browse_10.html")),
+        72
+    );
     assert_eq!(parser::last_page_from_html(""), 0);
     assert_eq!(parser::last_page_from_html("<p>no pager</p>"), 0);
 }
@@ -133,10 +144,14 @@ fn looks_like_browse_listing_hole_pager_without_rows() {
                 <table><tr><th>Добавлен</th></tr></table></html>";
     assert!(parser::looks_like_browse_listing(hole));
     assert!(parser::parse_torrents_from_page(hole, "1").is_empty());
-    assert!(parser::looks_like_browse_listing(&fixture("rutor/browse_1.html")));
+    assert!(parser::looks_like_browse_listing(&fixture(
+        "rutor/browse_1.html"
+    )));
     assert!(!parser::looks_like_browse_listing(""));
     assert!(!parser::looks_like_browse_listing("Just a moment..."));
-    assert!(parser::looks_like_browse_listing("<tr class=\"gai\"><td>row</td></tr>"));
+    assert!(parser::looks_like_browse_listing(
+        "<tr class=\"gai\"><td>row</td></tr>"
+    ));
 }
 
 #[test]
@@ -171,7 +186,12 @@ fn single(title: &str, cat: &str) -> crab_core::models::TorrentDetails {
 #[test]
 fn foreign_movie_parses_name_orig_year() {
     for (title, name, orig, year) in [
-        ("Опасное небо / Top Gunner (2020) WEB-DL 1080p | P", "Опасное небо", "Top Gunner", 2020),
+        (
+            "Опасное небо / Top Gunner (2020) WEB-DL 1080p | P",
+            "Опасное небо",
+            "Top Gunner",
+            2020,
+        ),
         (
             "Только течёт река / He bian de cuo wu / Only the River Flows (2023) BDRip 720p",
             "Только течёт река",
@@ -199,7 +219,10 @@ fn ru_movie_parses_name_and_year() {
 
 #[test]
 fn foreign_serial_parses_name_orig_year() {
-    let t = single("Дом Дракона / House of the Dragon [03x01-04 из 08] (2026) WEB-DL 1080p", "4");
+    let t = single(
+        "Дом Дракона / House of the Dragon [03x01-04 из 08] (2026) WEB-DL 1080p",
+        "4",
+    );
     assert_eq!(types(&t), ["serial"]);
     assert_eq!(t.name, "Дом Дракона");
     assert_eq!(t.originalname, "House of the Dragon");
@@ -209,7 +232,10 @@ fn foreign_serial_parses_name_orig_year() {
 #[test]
 fn movie_categories_retype_series_by_season_marker() {
     // Cat 17 "Иностранные релизы" mixes UKR-dubbed films and series; only the title tells.
-    let t = single("Ведьмак / Відьмак / The Witcher [S01] (2019) WEBRip 1080p | P | UKR", "17");
+    let t = single(
+        "Ведьмак / Відьмак / The Witcher [S01] (2019) WEBRip 1080p | P | UKR",
+        "17",
+    );
     assert_eq!(types(&t), ["serial"]);
     assert_eq!(t.name, "Ведьмак");
     assert_eq!(t.originalname, "The Witcher");
@@ -222,7 +248,10 @@ fn movie_categories_retype_series_by_season_marker() {
     assert_eq!(t.relased, 2021);
 
     // Russian movie category with a season marker: serial, parsed with the RU serial pattern.
-    let t = single("Слово пацана. Кровь на асфальте [01x01-08 из 08] (2023) WEB-DL 1080p", "5");
+    let t = single(
+        "Слово пацана. Кровь на асфальте [01x01-08 из 08] (2023) WEB-DL 1080p",
+        "5",
+    );
     assert_eq!(types(&t), ["serial"]);
     assert_eq!(t.name, "Слово пацана. Кровь на асфальте");
     assert_eq!(t.relased, 2023);
@@ -244,15 +273,25 @@ fn ru_serial_parses_name_and_year() {
 
 #[test]
 fn sport_parses_as_sport_with_name_and_year() {
-    let t = single("Футбол. Чемпионат Мира 2026. Финал. Англия – Аргентина [15.07] (2026) WEBRip 1080p", "13");
+    let t = single(
+        "Футбол. Чемпионат Мира 2026. Финал. Англия – Аргентина [15.07] (2026) WEBRip 1080p",
+        "13",
+    );
     assert_eq!(types(&t), ["sport"]);
-    assert_eq!(t.name, "Футбол. Чемпионат Мира 2026. Финал. Англия – Аргентина");
+    assert_eq!(
+        t.name,
+        "Футбол. Чемпионат Мира 2026. Финал. Англия – Аргентина"
+    );
     assert_eq!(t.relased, 2026);
 }
 
 #[test]
 fn cat17_requires_ukr_in_title() {
-    assert!(parser::parse_torrents_from_page(&browse_row("Some Film / Some Film (2024) WEB-DL"), "17").is_empty());
+    assert!(parser::parse_torrents_from_page(
+        &browse_row("Some Film / Some Film (2024) WEB-DL"),
+        "17"
+    )
+    .is_empty());
     let t = single("Some Film / Some Film (2024) WEB-DL | UKR", "17");
     assert_eq!(types(&t), ["movie"]);
     assert!(t.title.contains(" UKR"));
@@ -260,6 +299,11 @@ fn cat17_requires_ukr_in_title() {
 
 #[test]
 fn skips_trailer_and_kpk() {
-    assert!(parser::parse_torrents_from_page(&browse_row("Фильм (2024) трейлер WEB-DL"), "5").is_empty());
-    assert!(parser::parse_torrents_from_page(&browse_row("Фильм (2024) КПК WEB-DL"), "5").is_empty());
+    assert!(
+        parser::parse_torrents_from_page(&browse_row("Фильм (2024) трейлер WEB-DL"), "5")
+            .is_empty()
+    );
+    assert!(
+        parser::parse_torrents_from_page(&browse_row("Фильм (2024) КПК WEB-DL"), "5").is_empty()
+    );
 }

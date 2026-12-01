@@ -25,7 +25,9 @@ pub fn migrate_urls() -> Value {
     let (mut processed, mut updated, mut skipped, mut error_count) = (0i64, 0i64, 0i64, 0i64);
     let mut errors: Vec<String> = Vec::new();
     for (key, _) in fdb::master_db_snapshot() {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         w.modify(|db| {
             let mut to_update: Vec<(String, String)> = Vec::new();
             for (url, t) in db.iter() {
@@ -42,7 +44,11 @@ pub fn migrate_urls() -> Value {
                     errors.push(format!("No hash found in magnet for URL: {url}"));
                     continue;
                 };
-                let new_url = if url.contains('?') { format!("{url}&hash={hash}") } else { format!("{url}?hash={hash}") };
+                let new_url = if url.contains('?') {
+                    format!("{url}&hash={hash}")
+                } else {
+                    format!("{url}?hash={hash}")
+                };
                 if &new_url == url {
                     skipped += 1;
                     continue;
@@ -93,13 +99,24 @@ pub fn remove_duplicates() -> Value {
                 continue;
             }
             processed += 1;
-            let Some(hash) = btih(&t.magnet).map(|h| h.to_lowercase()) else { continue };
-            by_hash.entry(hash).or_default().push(Entry { bucket: key.clone(), url, title: t.title, update_time: t.updateTime });
+            let Some(hash) = btih(&t.magnet).map(|h| h.to_lowercase()) else {
+                continue;
+            };
+            by_hash.entry(hash).or_default().push(Entry {
+                bucket: key.clone(),
+                url,
+                title: t.title,
+                update_time: t.updateTime,
+            });
         }
     }
 
     for (hash, mut list) in by_hash.into_iter().filter(|(_, v)| v.len() > 1) {
-        list.sort_by(|a, b| b.update_time.cmp(&a.update_time).then_with(|| a.url.cmp(&b.url)));
+        list.sort_by(|a, b| {
+            b.update_time
+                .cmp(&a.update_time)
+                .then_with(|| a.url.cmp(&b.url))
+        });
         let keep = &list[0];
         let rest = &list[1..];
         info.push(json!({
@@ -114,7 +131,9 @@ pub fn remove_duplicates() -> Value {
             })).collect::<Vec<_>>()
         }));
         for x in rest {
-            let w = fdb::open_write(&x.bucket);
+            let Some(w) = fdb::open_write(&x.bucket) else {
+                continue;
+            };
             if w.modify(|db| db.shift_remove(&x.url).is_some()) {
                 removed += 1;
             }

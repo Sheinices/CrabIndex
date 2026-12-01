@@ -107,8 +107,15 @@ pub async fn run(typetask: i32, shutdown: CancellationToken) {
         }
         if !first_run {
             let c = conf();
-            let minutes = if typetask == 1 { c.TracksInterval.task1 } else { c.TracksInterval.task0 + typetask };
-            if sleep(Duration::from_secs(minutes.max(0) as u64 * 60), &shutdown).await.is_err() {
+            let minutes = if typetask == 1 {
+                c.TracksInterval.task1
+            } else {
+                c.TracksInterval.task0 + typetask
+            };
+            if sleep(Duration::from_secs(minutes.max(0) as u64 * 60), &shutdown)
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -138,7 +145,13 @@ async fn run_once(typetask: i32, shutdown: &CancellationToken) -> Result<(), Can
             return Ok(());
         }
     };
-    tlog(format!("typetask={typetask} collected {} torrents to process", torrents.len()), None);
+    tlog(
+        format!(
+            "typetask={typetask} collected {} torrents to process",
+            torrents.len()
+        ),
+        None,
+    );
 
     let unique = unique_by_hash(torrents);
     let max_in_flight = conf().tracksconcurrency.max(1) as usize;
@@ -148,7 +161,10 @@ async fn run_once(typetask: i32, shutdown: &CancellationToken) -> Result<(), Can
 
     for t in unique {
         if !conf().tracks {
-            tlog(format!("end typetask={typetask} Tracks off in settings"), None);
+            tlog(
+                format!("end typetask={typetask} Tracks off in settings"),
+                None,
+            );
             break;
         }
         if typetask == 2 && start.elapsed() > ten_days {
@@ -172,7 +188,10 @@ async fn run_once(typetask: i32, shutdown: &CancellationToken) -> Result<(), Can
 
         while in_flight.len() >= max_in_flight {
             if let Some(Err(e)) = in_flight.join_next().await {
-                tlog(format!("typetask={typetask} process error: {e}"), Some(typetask));
+                tlog(
+                    format!("typetask={typetask} process error: {e}"),
+                    Some(typetask),
+                );
             }
         }
 
@@ -180,17 +199,34 @@ async fn run_once(typetask: i32, shutdown: &CancellationToken) -> Result<(), Can
         let types = t.types.clone();
         let (attempt, sid) = (t.ffprobe_tryingdata, t.sid);
         in_flight.spawn(async move {
-            workflow::add(&magnet, attempt, Some(&types), Some(&torrent_key), typetask, sid).await;
+            workflow::add(
+                &magnet,
+                attempt,
+                Some(&types),
+                Some(&torrent_key),
+                typetask,
+                sid,
+            )
+            .await;
         });
     }
 
     while let Some(r) = in_flight.join_next().await {
         if let Err(e) = r {
-            tlog(format!("typetask={typetask} process error: {e}"), Some(typetask));
+            tlog(
+                format!("typetask={typetask} process error: {e}"),
+                Some(typetask),
+            );
         }
     }
 
-    tlog(format!("end typetask={typetask} (elapsed {:.1}m)", start.elapsed().as_secs_f64() / 60.0), None);
+    tlog(
+        format!(
+            "end typetask={typetask} (elapsed {:.1}m)",
+            start.elapsed().as_secs_f64() / 60.0
+        ),
+        None,
+    );
     Ok(())
 }
 
@@ -198,7 +234,10 @@ async fn run_once(typetask: i32, shutdown: &CancellationToken) -> Result<(), Can
 pub async fn orphan_cleanup_loop(shutdown: CancellationToken) {
     loop {
         let interval = conf().tracksorphansweepmin.max(1) as u64;
-        if sleep(Duration::from_secs(interval * 60), &shutdown).await.is_err() {
+        if sleep(Duration::from_secs(interval * 60), &shutdown)
+            .await
+            .is_err()
+        {
             return;
         }
         if !conf().tracks {
@@ -225,10 +264,18 @@ pub async fn orphan_sweep_once(token: &CancellationToken) -> Result<(), Cancelle
             continue;
         }
         let (torrents, server_error) = remote::get_torrent_list_for_cleanup(tsuri, token).await?;
-        let Some(torrents) = torrents.filter(|_| !server_error) else { continue };
+        let Some(torrents) = torrents.filter(|_| !server_error) else {
+            continue;
+        };
         for t in torrents.iter() {
-            let Some(hash) = t.hash.as_deref().filter(|h| !h.is_empty()) else { continue };
-            let in_category = t.category.as_deref().map(|c| !c.is_empty() && c.eq_ignore_ascii_case(&category)).unwrap_or(false);
+            let Some(hash) = t.hash.as_deref().filter(|h| !h.is_empty()) else {
+                continue;
+            };
+            let in_category = t
+                .category
+                .as_deref()
+                .map(|c| !c.is_empty() && c.eq_ignore_ascii_case(&category))
+                .unwrap_or(false);
             if !in_category || in_flight.contains(&hash.to_lowercase()) {
                 continue;
             }

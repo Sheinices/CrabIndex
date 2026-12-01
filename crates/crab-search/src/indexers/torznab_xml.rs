@@ -89,7 +89,12 @@ pub fn wrap_rss(items_xml: &str, site_origin: &str, torznab_api_url: &str) -> St
     )
 }
 
-pub fn items_xml(items: &[Result], assigned_cat: &str, enrich_titles: bool, cat_param: &str) -> String {
+pub fn items_xml(
+    items: &[Result],
+    assigned_cat: &str,
+    enrich_titles: bool,
+    cat_param: &str,
+) -> String {
     let mut sb = String::new();
     for t in items {
         sb.push_str(&item_xml(t, assigned_cat, enrich_titles, cat_param));
@@ -99,9 +104,16 @@ pub fn items_xml(items: &[Result], assigned_cat: &str, enrich_titles: bool, cat_
 
 /// Title with `| [voice voice].rus` suffix when enrichment is on and voices are known.
 pub fn display_title(torrent: &Result, enrich_titles: bool) -> String {
-    let title = torrent.Title.clone().unwrap_or_else(|| "Unknown".to_string());
-    let voices: Vec<String> =
-        torrent.info.as_ref().and_then(|i| i.voices.as_ref()).map(|v| v.iter().cloned().collect()).unwrap_or_default();
+    let title = torrent
+        .Title
+        .clone()
+        .unwrap_or_else(|| "Unknown".to_string());
+    let voices: Vec<String> = torrent
+        .info
+        .as_ref()
+        .and_then(|i| i.voices.as_ref())
+        .map(|v| v.iter().cloned().collect())
+        .unwrap_or_default();
     if enrich_titles && !voices.is_empty() {
         format!("{title} | [{}].rus", voices.join(" "))
     } else {
@@ -110,15 +122,29 @@ pub fn display_title(torrent: &Result, enrich_titles: bool) -> String {
 }
 
 fn item_xml(torrent: &Result, assigned_cat: &str, enrich_titles: bool, cat_param: &str) -> String {
-    let title = torrent.Title.clone().unwrap_or_else(|| "Unknown".to_string());
+    let title = torrent
+        .Title
+        .clone()
+        .unwrap_or_else(|| "Unknown".to_string());
     let display = display_title(torrent, enrich_titles);
 
-    let magnet = torrent.MagnetUri.clone().or_else(|| torrent.Details.clone()).unwrap_or_default();
+    let magnet = torrent
+        .MagnetUri
+        .clone()
+        .or_else(|| torrent.Details.clone())
+        .unwrap_or_default();
     let details_url = torrent.Details.as_deref();
-    let indexer = torrent.Tracker.clone().unwrap_or_else(|| "CrabIndex".to_string());
+    let indexer = torrent
+        .Tracker
+        .clone()
+        .unwrap_or_else(|| "CrabIndex".to_string());
     let seeders = torrent.Seeders;
     let leechers = torrent.Peers;
-    let peers = if leechers > 0 { seeders + leechers } else { seeders };
+    let peers = if leechers > 0 {
+        seeders + leechers
+    } else {
+        seeders
+    };
 
     let mut item_cat = assigned_cat.to_string();
     if item_cat.is_empty() {
@@ -165,7 +191,11 @@ fn item_xml(torrent: &Result, assigned_cat: &str, enrich_titles: bool, cat_param
     } else {
         "ru-RU"
     };
-    let lang_code = if lang_tag.starts_with("en") { "en" } else { "ru" };
+    let lang_code = if lang_tag.starts_with("en") {
+        "en"
+    } else {
+        "ru"
+    };
     append_attr(&mut attrs, "language", lang_tag);
     append_attr(&mut attrs, "lang", lang_code);
 
@@ -236,7 +266,11 @@ pub fn stable_guid(input: &str) -> String {
 
 /// RFC 1123 date; missing or pre-2000 dates fall back to now.
 pub fn format_pub_date(publish_date: &DateTime<Utc>) -> String {
-    let d = if time::is_min(publish_date) || publish_date.year() < 2000 { time::now() } else { *publish_date };
+    let d = if time::is_min(publish_date) || publish_date.year() < 2000 {
+        time::now()
+    } else {
+        *publish_date
+    };
     d.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
@@ -251,7 +285,8 @@ fn parse_size_name_to_bytes(size_name: Option<&str>) -> i64 {
     let Some(size_name) = size_name.filter(|s| !is_blank(s)) else {
         return 0;
     };
-    let Some(c) = rx::captures_i(size_name, r"([0-9\.,]+)\s*(Mb|МБ|GB|ГБ|TB|ТБ|KB|КБ|B|Б)?") else {
+    let Some(c) = rx::captures_i(size_name, r"([0-9\.,]+)\s*(Mb|МБ|GB|ГБ|TB|ТБ|KB|КБ|B|Б)?")
+    else {
         return 0;
     };
     let num = c.get(1).map(|m| m.as_str()).unwrap_or("").replace(',', ".");
@@ -261,7 +296,10 @@ fn parse_size_name_to_bytes(size_name: Option<&str>) -> i64 {
     if value <= 0.0 {
         return 0;
     }
-    let unit = c.get(2).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+    let unit = c
+        .get(2)
+        .map(|m| m.as_str().to_lowercase())
+        .unwrap_or_default();
     match unit.as_str() {
         "kb" | "кб" => (value * 1024.0) as i64,
         "mb" | "мб" => (value * 1_048_576.0) as i64,
@@ -275,8 +313,8 @@ fn parse_size_name_to_bytes(size_name: Option<&str>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crab_core::models::api::TorrentInfo;
     use chrono::TimeZone;
+    use crab_core::models::api::TorrentInfo;
     use indexmap::IndexSet;
 
     #[test]
@@ -305,7 +343,9 @@ mod tests {
             Size: 0.0,
             PublishDate: Utc.with_ymd_and_hms(2024, 5, 1, 12, 0, 0).unwrap(),
             Category: Some(IndexSet::from([5000])),
-            MagnetUri: Some("magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&tr=a&b".into()),
+            MagnetUri: Some(
+                "magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&tr=a&b".into(),
+            ),
             Seeders: 3,
             Peers: 0,
             info: Some(TorrentInfo {

@@ -32,7 +32,11 @@ fn nb(s: &Option<String>) -> bool {
 
 fn groups(text: &str, pattern: &str) -> Option<Vec<String>> {
     let c = rx::captures(text, pattern)?;
-    Some((0..c.len()).map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default()).collect())
+    Some(
+        (0..c.len())
+            .map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default())
+            .collect(),
+    )
 }
 
 fn has_latin(v: &str) -> bool {
@@ -154,7 +158,11 @@ pub fn apply_to_request(req: &mut IndexerSearchRequest) -> bool {
     req.card_mode = params::is_card_metadata_search(
         req.title.as_deref(),
         req.title_original.as_deref(),
-        if req.is_serial >= 0 { Some(req.is_serial) } else { None },
+        if req.is_serial >= 0 {
+            Some(req.is_serial)
+        } else {
+            None
+        },
         &req.categories,
         req.genres.as_deref(),
     );
@@ -283,7 +291,11 @@ mod tests {
 
     #[test]
     fn apply_to_request_cyrillic_year_enables_card_mode() {
-        let mut req = IndexerSearchRequest { query: Some("Константин 2005".into()), rq_num: true, ..Default::default() };
+        let mut req = IndexerSearchRequest {
+            query: Some("Константин 2005".into()),
+            rq_num: true,
+            ..Default::default()
+        };
         assert!(apply_to_request(&mut req));
         assert!(req.card_mode);
         assert_eq!(req.title.as_deref(), Some("Константин"));
@@ -304,7 +316,10 @@ mod tests {
 
     #[test]
     fn apply_to_request_skips_external_ids() {
-        let mut req = IndexerSearchRequest { query: Some("tt0137523".into()), ..Default::default() };
+        let mut req = IndexerSearchRequest {
+            query: Some("tt0137523".into()),
+            ..Default::default()
+        };
         assert!(!apply_to_request(&mut req));
         assert!(!req.card_mode);
     }

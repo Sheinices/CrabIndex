@@ -66,7 +66,9 @@ pub fn matches(tracker_name: Option<&str>, allowed: &AllowSet) -> bool {
     let Some(name) = tracker_name.filter(|s| !is_blank(s)) else {
         return false;
     };
-    name.split(',').map(str::trim).any(|p| !p.is_empty() && allowed.contains(p))
+    name.split(',')
+        .map(str::trim)
+        .any(|p| !p.is_empty() && allowed.contains(p))
 }
 
 /// When the route indexer is a specific tracker (not empty/"all"/"status:healthy"/numeric id),
@@ -82,7 +84,11 @@ pub fn apply_indexer_path_filter(req: &mut IndexerSearchRequest, indexer: Option
         return;
     }
     let name = indexer.trim().to_string();
-    if !req.trackers.iter().any(|t| t.to_lowercase() == name.to_lowercase()) {
+    if !req
+        .trackers
+        .iter()
+        .any(|t| t.to_lowercase() == name.to_lowercase())
+    {
         req.trackers.push(name.clone());
     }
     if req.tracker.as_deref().map(is_blank).unwrap_or(true) {
@@ -91,7 +97,9 @@ pub fn apply_indexer_path_filter(req: &mut IndexerSearchRequest, indexer: Option
 }
 
 pub fn is_all_indexer(indexer: &str) -> bool {
-    is_blank(indexer) || indexer.eq_ignore_ascii_case("all") || indexer.eq_ignore_ascii_case("status:healthy")
+    is_blank(indexer)
+        || indexer.eq_ignore_ascii_case("all")
+        || indexer.eq_ignore_ascii_case("status:healthy")
 }
 
 #[cfg(test)]
@@ -102,7 +110,10 @@ mod tests {
 
     #[test]
     fn parse_list_splits_trimmed_distinct_ignore_case() {
-        assert_eq!(parse_list("kinozal, RUTRACKER, kinozal,  ,toloka"), vec!["kinozal", "RUTRACKER", "toloka"]);
+        assert_eq!(
+            parse_list("kinozal, RUTRACKER, kinozal,  ,toloka"),
+            vec!["kinozal", "RUTRACKER", "toloka"]
+        );
     }
 
     #[test]
@@ -121,7 +132,10 @@ mod tests {
 
     #[test]
     fn apply_indexer_path_filter_adds_specific_indexer() {
-        let mut req = IndexerSearchRequest { trackers: vec!["kinozal".into()], ..Default::default() };
+        let mut req = IndexerSearchRequest {
+            trackers: vec!["kinozal".into()],
+            ..Default::default()
+        };
         apply_indexer_path_filter(&mut req, Some("rutracker"));
         assert!(req.trackers.contains(&"rutracker".to_string()));
         assert!(req.trackers.contains(&"kinozal".to_string()));

@@ -25,11 +25,23 @@ pub struct BitruBackfillPage {
 
 impl BitruBackfillPage {
     pub fn halt() -> Self {
-        BitruBackfillPage { stop: true, ..Default::default() }
+        BitruBackfillPage {
+            stop: true,
+            ..Default::default()
+        }
     }
 
-    pub fn ok(torrents: Vec<TorrentDetails>, next_cursor: Option<i64>, ids: Option<HashSet<i64>>) -> Self {
-        BitruBackfillPage { torrents, next_cursor, stop: false, ids }
+    pub fn ok(
+        torrents: Vec<TorrentDetails>,
+        next_cursor: Option<i64>,
+        ids: Option<HashSet<i64>>,
+    ) -> Self {
+        BitruBackfillPage {
+            torrents,
+            next_cursor,
+            stop: false,
+            ids,
+        }
     }
 }
 
@@ -50,10 +62,16 @@ impl BitruBackfillProgress {
     pub fn format_log(&self) -> String {
         let cursor = format_cursor(self.last_committed_cursor);
         if self.finished && self.saved_count == 0 && self.committed_pages == 0 {
-            return format!("finished, fetchedPages={}, committedPages={}, cursor={cursor}", self.fetched_pages, self.committed_pages);
+            return format!(
+                "finished, fetchedPages={}, committedPages={}, cursor={cursor}",
+                self.fetched_pages, self.committed_pages
+            );
         }
         if self.saved_count == 0 && self.committed_pages == 0 {
-            return format!("no items, fetchedPages={}, committedPages={}, cursor={cursor}", self.fetched_pages, self.committed_pages);
+            return format!(
+                "no items, fetchedPages={}, committedPages={}, cursor={cursor}",
+                self.fetched_pages, self.committed_pages
+            );
         }
         let suffix = if self.finished { ", finished" } else { "" };
         format!(
@@ -76,8 +94,16 @@ impl BitruBackfillProgress {
 /// Page source/sink driven by [`run`].
 #[async_trait]
 pub trait BackfillSource: Send {
-    async fn fetch_page(&mut self, cursor: Option<i64>, ct: &CancellationToken) -> anyhow::Result<BitruBackfillPage>;
-    async fn save_page(&mut self, torrents: &[TorrentDetails], ct: &CancellationToken) -> anyhow::Result<()>;
+    async fn fetch_page(
+        &mut self,
+        cursor: Option<i64>,
+        ct: &CancellationToken,
+    ) -> anyhow::Result<BitruBackfillPage>;
+    async fn save_page(
+        &mut self,
+        torrents: &[TorrentDetails],
+        ct: &CancellationToken,
+    ) -> anyhow::Result<()>;
     fn commit_cursor(&mut self, unix: i64);
     fn commit_finished(&mut self);
 }

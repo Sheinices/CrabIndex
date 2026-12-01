@@ -29,7 +29,13 @@ pub struct BrowserPost {
 #[async_trait]
 pub trait ChallengeSolver: Send + Sync {
     /// Fetch a page through the browser / cffetch fast path. `None` when it failed.
-    async fn fetch(&self, url: &str, cookie: Option<&str>, referer: Option<&str>, headers: &[(String, String)]) -> Option<String>;
+    async fn fetch(
+        &self,
+        url: &str,
+        cookie: Option<&str>,
+        referer: Option<&str>,
+        headers: &[(String, String)],
+    ) -> Option<String>;
 
     /// POST an `application/x-www-form-urlencoded` body from the host's browser session.
     async fn post_form(&self, _url: &str, _form: &str) -> Option<BrowserPost> {
@@ -113,7 +119,8 @@ pub fn is_guarded(host: &str) -> bool {
             if now > st.since + Duration::hours(c.flaresolverr.guardedHours as i64) {
                 expired = true;
                 false
-            } else if now > st.last_probe + Duration::minutes(c.flaresolverr.recheckMinutes as i64) {
+            } else if now > st.last_probe + Duration::minutes(c.flaresolverr.recheckMinutes as i64)
+            {
                 st.last_probe = now;
                 false
             } else {
@@ -132,7 +139,10 @@ pub fn unguard(host: &str) {
         return;
     }
     if GUARDED.remove(&host.to_ascii_lowercase()).is_some() {
-        log::info(cat::HOST, format!("{host} отвечает обычному клиенту, браузер больше не нужен"));
+        log::info(
+            cat::HOST,
+            format!("{host} отвечает обычному клиенту, браузер больше не нужен"),
+        );
     }
 }
 
@@ -147,8 +157,17 @@ pub fn mark_guarded(host: &str) {
         st.last_probe = now;
         return;
     }
-    GUARDED.insert(key, GuardState { since: now, last_probe: now });
-    log::warn(cat::HOST, format!("{host} закрыт проверкой Cloudflare, переходим на браузер"));
+    GUARDED.insert(
+        key,
+        GuardState {
+            since: now,
+            last_probe: now,
+        },
+    );
+    log::warn(
+        cat::HOST,
+        format!("{host} закрыт проверкой Cloudflare, переходим на браузер"),
+    );
 }
 
 /// Guarded hosts snapshot (diagnostics): (host, since).
@@ -157,12 +176,19 @@ pub fn guarded_hosts() -> Vec<(String, DateTime<Utc>)> {
 }
 
 /// Fetch via registered solver (browser). `None` when disabled / not registered / failed.
-pub async fn fetch(url: &str, cookie: Option<&str>, referer: Option<&str>, headers: &[(String, String)]) -> Option<String> {
+pub async fn fetch(
+    url: &str,
+    cookie: Option<&str>,
+    referer: Option<&str>,
+    headers: &[(String, String)],
+) -> Option<String> {
     if !solver_enabled() {
         return None;
     }
     let s = SOLVER.get()?.clone();
-    s.fetch(url, cookie, referer, headers).await.filter(|b| !b.trim().is_empty())
+    s.fetch(url, cookie, referer, headers)
+        .await
+        .filter(|b| !b.trim().is_empty())
 }
 
 /// Form POST via the registered solver (browser), for logins behind Cloudflare.

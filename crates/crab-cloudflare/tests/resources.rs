@@ -22,14 +22,26 @@ struct Mock {
     fail_get: AtomicBool,
 }
 
-async fn handler(State(mock): State<Arc<Mock>>, Json(request): Json<Value>) -> Json<Value> {
+fn solver_reply(body: Value) -> (axum::http::StatusCode, Json<Value>) {
+    let code = if body["status"] == "error" {
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        axum::http::StatusCode::OK
+    };
+    (code, Json(body))
+}
+
+async fn handler(
+    State(mock): State<Arc<Mock>>,
+    Json(request): Json<Value>,
+) -> (axum::http::StatusCode, Json<Value>) {
     let name = request["session"].as_str().unwrap_or_default();
     match request["cmd"].as_str().unwrap_or_default() {
         "sessions.list" => {
             if mock.fail_list.load(Ordering::SeqCst) {
-                return Json(json!({"status": "error", "message": "unavailable"}));
+                return solver_reply(json!({"status": "error", "message": "unavailable"}));
             }
-            Json(
+            solver_reply(
                 json!({"status": "ok", "sessions": mock.sessions.lock().iter().cloned().collect::<Vec<_>>()}),
             )
         }
@@ -39,16 +51,22 @@ async fn handler(State(mock): State<Arc<Mock>>, Json(request): Json<Value>) -> J
             mock.peak_sessions
                 .fetch_max(sessions.len(), Ordering::SeqCst);
             if mock.fail_create.load(Ordering::SeqCst) {
-                return Json(json!({"status": "error", "message": "chrome not reachable"}));
+                return solver_reply(json!({"status": "error", "message": "chrome not reachable"}));
             }
-            Json(json!({"status": "ok"}))
+            solver_reply(json!({"status": "ok"}))
         }
         "sessions.destroy" => {
             if mock.fail_destroy.load(Ordering::SeqCst) {
-                return Json(json!({"status": "error", "message": "browser is stuck"}));
+                return solver_reply(
+                    json!({"status": "error", "message": "cleanup endpoint not found"}),
+                );
             }
-            mock.sessions.lock().remove(name);
-            Json(json!({"status": "ok"}))
+            if !mock.sessions.lock().remove(name) {
+                return solver_reply(
+                    json!({"status": "error", "message": "Error: The session doesn't exist."}),
+                );
+            }
+            solver_reply(json!({"status": "ok"}))
         }
         "request.get" | "request.post" => {
             let active = mock.active_requests.fetch_add(1, Ordering::SeqCst) + 1;
@@ -56,13 +74,15 @@ async fn handler(State(mock): State<Arc<Mock>>, Json(request): Json<Value>) -> J
             tokio::time::sleep(Duration::from_millis(30)).await;
             mock.active_requests.fetch_sub(1, Ordering::SeqCst);
             if mock.fail_get.load(Ordering::SeqCst) {
-                return Json(json!({"status": "error", "message": "Timeout after 60.0 seconds."}));
+                return solver_reply(
+                    json!({"status": "error", "message": "Timeout after 60.0 seconds."}),
+                );
             }
-            Json(
+            solver_reply(
                 json!({"status": "ok", "solution": {"status": 200, "response": "<html>page</html>", "cookies": []}}),
             )
         }
-        _ => Json(json!({"status": "error"})),
+        _ => solver_reply(json!({"status": "error"})),
     }
 }
 
@@ -157,6 +177,23 @@ async fn browser_resources_are_bounded_and_failed_cleanup_is_retried() {
         "failed closes retry even with idle cleanup disabled"
     );
 
+    assert!(fetch("missing.test").await.is_some());
+    mock.sessions.lock().clear();
+    assert_eq!(close_sessions(Some("missing.test")).await, (1, 0));
+    assert!(!sessions_snapshot()
+        .iter()
+        .any(|s| s["cleanupPending"] == true));
+
+    assert!(fetch("lost.test").await.is_some());
+    mock.sessions.lock().clear();
+    mock.fail_destroy.store(true, Ordering::SeqCst);
+    assert!(fetch("replacement.test").await.is_some());
+    mock.fail_destroy.store(false, Ordering::SeqCst);
+    assert!(sessions_snapshot()
+        .iter()
+        .any(|s| s["host"] == "lost.test" && s["alive"] == false && s["cleanupPending"] == false));
+    close_sessions(None).await;
+
     mock.fail_create.store(true, Ordering::SeqCst);
     assert!(fetch("broken.test").await.is_none());
     assert_eq!(mock.sessions.lock().len(), 1);
@@ -189,18 +226,20 @@ async fn browser_resources_are_bounded_and_failed_cleanup_is_retried() {
         "crabindex-orphan2".into(),
         "crabindex-orphan3".into(),
         "another-app".into(),
+        "crabindexer".into(),
     ]);
     assert!(fetch("fresh.test").await.is_some());
     assert_eq!(
         mock.sessions
             .lock()
             .iter()
-            .filter(|name| name.starts_with("crabindex"))
+            .filter(|name| name.starts_with("crabindex-"))
             .count(),
         2
     );
     assert!(mock.sessions.lock().contains("another-app"));
     close_sessions(None).await;
+    assert!(mock.sessions.lock().contains("crabindexer"));
 
     let crawl = Arc::new(Mock::default());
     options.flaresolverr.crawlUrl = start(crawl.clone()).await;

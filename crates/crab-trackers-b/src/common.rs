@@ -91,7 +91,13 @@ pub fn parse_ymd_hm(s: &str) -> Option<DateTime<Utc>> {
     if s.is_empty() {
         return None;
     }
-    for f in ["%Y-%m-%d %H:%M", "%Y.%m.%d %H:%M", "%Y/%m/%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y.%m.%d %H:%M:%S"] {
+    for f in [
+        "%Y-%m-%d %H:%M",
+        "%Y.%m.%d %H:%M",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y.%m.%d %H:%M:%S",
+    ] {
         if let Ok(n) = NaiveDateTime::parse_from_str(s, f) {
             return Some(Utc.from_utc_datetime(&n));
         }
@@ -119,13 +125,16 @@ pub fn fmt_elapsed(d: Duration) -> String {
 
 /// Values of every `Set-Cookie` header.
 pub fn set_cookies(headers: &reqwest::header::HeaderMap) -> Vec<String> {
-    headers.get_all("set-cookie").iter().filter_map(|v| v.to_str().ok().map(|s| s.to_string())).collect()
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+        .collect()
 }
 
-/// Client for login POSTs: no redirects, invalid certs accepted.
+/// Login client with TLS verification and manual redirects.
 pub fn login_client(timeout_secs: u64) -> Option<reqwest::Client> {
     reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(timeout_secs))
         .build()
@@ -150,7 +159,10 @@ mod tests {
 
     #[test]
     fn elapsed_format() {
-        assert_eq!(fmt_elapsed(Duration::from_millis(83_456)), "00:01:23.4560000");
+        assert_eq!(
+            fmt_elapsed(Duration::from_millis(83_456)),
+            "00:01:23.4560000"
+        );
     }
 
     #[test]
@@ -163,7 +175,9 @@ mod tests {
 
 /// Lenient integer query parameter: missing or unparsable → `default`.
 pub fn q_int(v: &Option<String>, default: i32) -> i32 {
-    v.as_deref().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(default)
+    v.as_deref()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(default)
 }
 
 /// Optional non-empty string query parameter.
@@ -173,7 +187,11 @@ pub fn q_str(v: &Option<String>) -> Option<String> {
 
 /// Split a comma-separated list, trimming entries and dropping empties.
 pub fn split_csv(s: &str) -> Vec<String> {
-    s.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()
+    s.split(',')
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .map(|x| x.to_string())
+        .collect()
 }
 
 /// Capitalised bool text (`True` / `False`).
@@ -187,6 +205,14 @@ pub fn bool_text(b: bool) -> &'static str {
 
 /// Groups of the first match (index 0 = whole match; missing groups ""), `None` when no match.
 pub fn match_groups(text: &str, pattern: &str, ignore_case: bool) -> Option<Vec<String>> {
-    let c = if ignore_case { crab_core::rx::captures_i(text, pattern) } else { crab_core::rx::captures(text, pattern) }?;
-    Some((0..c.len()).map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default()).collect())
+    let c = if ignore_case {
+        crab_core::rx::captures_i(text, pattern)
+    } else {
+        crab_core::rx::captures(text, pattern)
+    }?;
+    Some(
+        (0..c.len())
+            .map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default())
+            .collect(),
+    )
 }

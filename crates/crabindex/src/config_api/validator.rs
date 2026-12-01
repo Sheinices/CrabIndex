@@ -21,7 +21,13 @@ pub struct ValidationResult {
 /// model check reports the friendly range message instead of a type error.
 fn clamp_listenport(v: &mut Value) {
     let Value::Object(m) = v else { return };
-    let Some(key) = m.keys().find(|k| k.eq_ignore_ascii_case("listenport")).cloned() else { return };
+    let Some(key) = m
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("listenport"))
+        .cloned()
+    else {
+        return;
+    };
     let n = match &m[&key] {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse::<f64>().ok(),
@@ -58,7 +64,12 @@ pub fn validate_config_model(parsed: &AppOptions) -> ValidationResult {
 pub fn validate_config_object(data: &Value) -> ValidationResult {
     match parse_options(data) {
         Ok(parsed) => validate_config_model(&parsed),
-        Err(e) => ValidationResult { ok: false, error: Some(e.clone()), errors: vec![e], warnings: vec![] },
+        Err(e) => ValidationResult {
+            ok: false,
+            error: Some(e.clone()),
+            errors: vec![e],
+            warnings: vec![],
+        },
     }
 }
 
@@ -71,7 +82,11 @@ pub fn parse_content_to_value(content: &str, format: Option<&str>) -> Result<Val
         Some(f) => f.to_string(),
         None => config::detect_config_format(content, "yaml"),
     };
-    let fmt = if fmt.eq_ignore_ascii_case("yaml") { "yaml" } else { "json" };
+    let fmt = if fmt.eq_ignore_ascii_case("yaml") {
+        "yaml"
+    } else {
+        "json"
+    };
     let raw = config::parse_to_value(content, fmt)?;
     let parsed = parse_options(&raw)?;
     Ok(options_to_value(&parsed))
@@ -101,9 +116,15 @@ mod tests {
     fn out_of_range_port_reports_range_error() {
         let r = validate_config_object(&json!({ "listenport": 70000 }));
         assert!(!r.ok);
-        assert_eq!(r.error.as_deref(), Some("listenport: значение должно быть от 1 до 65535"));
+        assert_eq!(
+            r.error.as_deref(),
+            Some("listenport: значение должно быть от 1 до 65535")
+        );
         let r = validate_config_object(&json!({ "listenport": "0" }));
-        assert_eq!(r.errors, vec!["listenport: значение должно быть от 1 до 65535"]);
+        assert_eq!(
+            r.errors,
+            vec!["listenport: значение должно быть от 1 до 65535"]
+        );
     }
 
     #[test]

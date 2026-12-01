@@ -11,7 +11,11 @@ const CANON_HOST: &str = "https://anistar.org";
 fn extract_post_urls_listing_fixture_yields_absolute_post_links() {
     let html = common::read("anistar/listing_anime.html");
     let urls = extract_post_urls(&html, CANON_HOST);
-    assert!(!urls.is_empty(), "expected >=1 post urls, got {}", urls.len());
+    assert!(
+        !urls.is_empty(),
+        "expected >=1 post urls, got {}",
+        urls.len()
+    );
     for u in &urls {
         assert!(u.to_lowercase().starts_with(CANON_HOST));
         assert!(u.to_lowercase().contains(".html"));
@@ -55,7 +59,11 @@ fn parse_detail_torrents_detail_fixture_yields_typed_torrents() {
     let html = common::read("anistar/detail_sample.html");
     let post_url = "https://anistar.org/12-test-show.html";
     let torrents = parse_detail_torrents(&html, post_url, &["anime"]);
-    assert!(!torrents.is_empty(), "expected >=1 torrents, got {}", torrents.len());
+    assert!(
+        !torrents.is_empty(),
+        "expected >=1 torrents, got {}",
+        torrents.len()
+    );
 
     for t in &torrents {
         assert_eq!(t.t.trackerName, "anistar");
@@ -90,9 +98,18 @@ fn parse_title_names_splits_russian_and_original() {
 
 #[test]
 fn parse_episode_label_film_size_is_not_episode_number() {
-    assert_eq!(parse_episode_label("Фильм (3.05 Gb)"), ("Фильм".to_string(), "film".to_string()));
-    assert_eq!(parse_episode_label("Серия 7 (466.54 Mb)"), ("Серия 7".to_string(), "7".to_string()));
-    assert_eq!(parse_episode_label("Серии 1-12"), ("Серии 1-12".to_string(), "1".to_string()));
+    assert_eq!(
+        parse_episode_label("Фильм (3.05 Gb)"),
+        ("Фильм".to_string(), "film".to_string())
+    );
+    assert_eq!(
+        parse_episode_label("Серия 7 (466.54 Mb)"),
+        ("Серия 7".to_string(), "7".to_string())
+    );
+    assert_eq!(
+        parse_episode_label("Серии 1-12"),
+        ("Серии 1-12".to_string(), "1".to_string())
+    );
 }
 
 #[test]
@@ -122,5 +139,8 @@ fn parse_detail_torrents_film_info_d1_does_not_use_size_as_episode() {
 #[test]
 fn parse_detail_torrents_empty_html_returns_empty() {
     assert!(parse_detail_torrents("", "https://anistar.org/12-x.html", &["anime"]).is_empty());
-    assert!(parse_detail_torrents("<html></html>", "https://anistar.org/12-x.html", &["anime"]).is_empty());
+    assert!(
+        parse_detail_torrents("<html></html>", "https://anistar.org/12-x.html", &["anime"])
+            .is_empty()
+    );
 }

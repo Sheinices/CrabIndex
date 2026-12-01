@@ -42,7 +42,15 @@ pub mod serial_title {
 
     fn groups(title: &str, pat: &str, idx: &[usize]) -> Option<Vec<String>> {
         let c = rx::captures(title, pat)?;
-        Some(idx.iter().map(|&i| c.get(i).map(|m| m.as_str().trim().to_string()).unwrap_or_default()).collect())
+        Some(
+            idx.iter()
+                .map(|&i| {
+                    c.get(i)
+                        .map(|m| m.as_str().trim().to_string())
+                        .unwrap_or_default()
+                })
+                .collect(),
+        )
     }
 
     #[cfg(test)]
@@ -66,9 +74,16 @@ pub mod serial_title {
             );
             assert_eq!(
                 parse("Слово пацана. Кровь на асфальте [01x01-08 из 08] (2023) WEB-DL 1080p"),
-                ("Слово пацана. Кровь на асфальте".into(), String::new(), 2023)
+                (
+                    "Слово пацана. Кровь на асфальте".into(),
+                    String::new(),
+                    2023
+                )
             );
-            assert_eq!(parse("Опасное небо / Top Gunner (2020) WEB-DL"), (String::new(), String::new(), 0));
+            assert_eq!(
+                parse("Опасное небо / Top Gunner (2020) WEB-DL"),
+                (String::new(), String::new(), 0)
+            );
         }
     }
 }
@@ -83,28 +98,50 @@ pub mod knaben {
         }
         let mut t = title.trim().to_string();
         t = rx::replace(&t, r"\[[^\]]*\]", " ");
-        let series = rx::captures(&t, r"(?i)^(.+?)\s+S\d{1,2}E\d{1,2}\b").and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+        let series = rx::captures(&t, r"(?i)^(.+?)\s+S\d{1,2}E\d{1,2}\b")
+            .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
         match series.filter(|s| !s.is_empty()) {
             Some(s) => t = s.trim().to_string(),
             None => {
-                if let Some(m) = rx::captures(&t, r"[\(\[](\d{4})[\)\]]").and_then(|c| c.get(0).map(|m| m.start())) {
+                if let Some(m) = rx::captures(&t, r"[\(\[](\d{4})[\)\]]")
+                    .and_then(|c| c.get(0).map(|m| m.start()))
+                {
                     if m > 0 {
                         t = t[..m].to_string();
                     }
                 }
-                t = rx::replace(&t, r"(?i)\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b", "");
+                t = rx::replace(
+                    &t,
+                    r"(?i)\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b",
+                    "",
+                );
                 t = rx::replace(&t, r"(?i)\b(Сезон|Season)\s*\d{1,2}(?!\d).*$", "");
             }
         }
         t = rx::replace(&t, r"(?i)\b(2160p|1080p|720p|480p)\b", "");
         t = rx::replace(&t, r"(?i)\b(HDR10?|DV|HDR|SDR|10bit)\b", "");
-        t = rx::replace(&t, r"(?i)\b(WEB[-\s]?DL|WEB[-\s]?Rip|WEB\b|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b", "");
-        t = rx::replace(&t, r"(?i)\b(x264|x265|xvid|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b", "");
-        t = rx::replace(&t, r"(?i)\b(AMZN|NF|DS4K|DD\s*5\s*1|DD5\.?1|DDPA|DDP5\.?1|Atmos|DDP?\s*5\.?1|playWEB)\b", "");
+        t = rx::replace(
+            &t,
+            r"(?i)\b(WEB[-\s]?DL|WEB[-\s]?Rip|WEB\b|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b",
+            "",
+        );
+        t = rx::replace(
+            &t,
+            r"(?i)\b(x264|x265|xvid|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b",
+            "",
+        );
+        t = rx::replace(
+            &t,
+            r"(?i)\b(AMZN|NF|DS4K|DD\s*5\s*1|DD5\.?1|DDPA|DDP5\.?1|Atmos|DDP?\s*5\.?1|playWEB)\b",
+            "",
+        );
         t = rx::replace(&t, r"(?i)\b(ESub|Sub)\b", "");
         t = rx::replace(&t, r"\.", " ");
         t = rx::replace(&t, r"[\[\]\|]", " ");
-        t = trim_end_chars(rx::replace(&t, r"\s{2,}", " ").trim(), &[' ', '/', '-', '|']);
+        t = trim_end_chars(
+            rx::replace(&t, r"\s{2,}", " ").trim(),
+            &[' ', '/', '-', '|'],
+        );
         t = rx::replace(&t, r"(?i)[.\s]+-\s*[A-Za-z0-9][A-Za-z0-9.-]*$", "");
         t = trim_end_chars(t.trim(), &[' ', '-']);
         if util::is_blank(&t) {
@@ -119,12 +156,19 @@ pub mod knaben {
         if util::is_blank(title) {
             return (String::new(), 0);
         }
-        let mut name = rx::replace(title.trim(), r"\s+\|\s+[^|]+$", "").trim().to_string();
+        let mut name = rx::replace(title.trim(), r"\s+\|\s+[^|]+$", "")
+            .trim()
+            .to_string();
         if util::is_blank(&name) {
             return (String::new(), 0);
         }
         let mut relased = 0;
-        let m = rx::captures(&name, r"[\(\[](\d{4})[\)\],\s]").map(|c| (c.get(0).map(|m| m.start()).unwrap_or(0), c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default()));
+        let m = rx::captures(&name, r"[\(\[](\d{4})[\)\],\s]").map(|c| {
+            (
+                c.get(0).map(|m| m.start()).unwrap_or(0),
+                c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(),
+            )
+        });
         match m.and_then(|(start, y)| y.parse::<i32>().ok().map(|y| (start, y))) {
             Some((start, y)) => {
                 relased = y;
@@ -136,12 +180,21 @@ pub mod knaben {
                 let y = rx::group(&name, r"\b(19|20)\d{2}\b", 0);
                 if let Ok(y2) = y.parse::<i32>() {
                     relased = y2;
-                    name = rx::replace(&name, r"\b(19|20)\d{2}\b", "").trim().to_string();
+                    name = rx::replace(&name, r"\b(19|20)\d{2}\b", "")
+                        .trim()
+                        .to_string();
                 }
             }
         }
         name = clean_title_for_search(&name);
-        (if util::is_blank(&name) { title.trim().to_string() } else { name }, relased)
+        (
+            if util::is_blank(&name) {
+                title.trim().to_string()
+            } else {
+                name
+            },
+            relased,
+        )
     }
 
     /// Normalize a title for FileDB: lowercase `p` in resolutions, `.HDR` → ` HDR`, Dolby Vision / 10-bit → ` HDR`.
@@ -154,7 +207,9 @@ pub mod knaben {
         t = rx::replace(&t, r"(?i)\b1080p\b", "1080p");
         t = rx::replace(&t, r"(?i)\b720p\b", "720p");
         t = rx::replace(&t, r"(?i)\.(HDR10?)\b", " $1");
-        if rx::is_match(&t, r"(?i)(dolby\s*vision|10-?bit)") && !rx::is_match(&t, r"(?i)(\.|\[|,| )hdr") {
+        if rx::is_match(&t, r"(?i)(dolby\s*vision|10-?bit)")
+            && !rx::is_match(&t, r"(?i)(\.|\[|,| )hdr")
+        {
             t.push_str(" HDR");
         }
         t
@@ -170,19 +225,36 @@ pub mod bitru {
             return title.to_string();
         }
         let mut t = title.trim().to_string();
-        if let Some(start) = rx::captures(&t, r"[\(\[](\d{4})[\)\]]").and_then(|c| c.get(0).map(|m| m.start())) {
+        if let Some(start) =
+            rx::captures(&t, r"[\(\[](\d{4})[\)\]]").and_then(|c| c.get(0).map(|m| m.start()))
+        {
             if start > 0 {
                 t = t[..start].to_string();
             }
         }
-        t = rx::replace(&t, r"(?i)\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b", "");
+        t = rx::replace(
+            &t,
+            r"(?i)\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b",
+            "",
+        );
         t = rx::replace(&t, r"(?i)\s*\d{1,2}(-\d{1,2})?\s*сезон\s*.*$", "");
         t = rx::replace(&t, r"(?i)\b(Сезон|Season)\s*\d{1,2}(?!\d).*$", "");
         t = rx::replace(&t, r"(?i)\b(2160p|1080p|720p|480p)\b", "");
-        t = rx::replace(&t, r"(?i)\b(WEB[-\s]?DL|WEB[-\s]?Rip|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b", "");
-        t = rx::replace(&t, r"(?i)\b(x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b", "");
+        t = rx::replace(
+            &t,
+            r"(?i)\b(WEB[-\s]?DL|WEB[-\s]?Rip|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b",
+            "",
+        );
+        t = rx::replace(
+            &t,
+            r"(?i)\b(x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b",
+            "",
+        );
         t = rx::replace(&t, r"[\[\]\|]", " ");
-        t = trim_end_chars(rx::replace(&t, r"\s{2,}", " ").trim(), &[' ', '/', '-', '|']);
+        t = trim_end_chars(
+            rx::replace(&t, r"\s{2,}", " ").trim(),
+            &[' ', '/', '-', '|'],
+        );
         t = rx::replace(&t, r"(?i)[.\s]+-\s*[A-Za-z0-9][A-Za-z0-9.-]*$", "");
         trim_end_chars(t.trim(), &[' ', '-'])
     }
@@ -210,7 +282,9 @@ pub mod rudub {
         let mut out = Vec::new();
         let mut i = 0;
         while i < title.len() {
-            let Some(rel) = title[i..].find('(') else { break };
+            let Some(rel) = title[i..].find('(') else {
+                break;
+            };
             let open = i + rel;
             let mut depth = 0i32;
             let mut close = None;
@@ -329,7 +403,9 @@ pub fn host_of(url: &str) -> Option<String> {
     if url.trim().is_empty() {
         return None;
     }
-    url::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(|h| h.to_lowercase()))
+    url::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
 }
 
 #[cfg(test)]
@@ -341,17 +417,26 @@ mod tests {
     fn rudub_title_fields() {
         let created = Utc.with_ymd_and_hms(2026, 9, 7, 19, 2, 58).unwrap();
         assert_eq!(
-            rudub::parse_title_fields("Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)", &created),
+            rudub::parse_title_fields(
+                "Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)",
+                &created
+            ),
             ("Фонари".into(), "Lanterns".into(), 2026)
         );
         let created = Utc.with_ymd_and_hms(2026, 9, 2, 19, 3, 28).unwrap();
         assert_eq!(
-            rudub::parse_title_fields("Мистер Килл (Mr. Kill) Сезон 1 Серии 01-09 (HD1080p WEBRip)", &created),
+            rudub::parse_title_fields(
+                "Мистер Килл (Mr. Kill) Сезон 1 Серии 01-09 (HD1080p WEBRip)",
+                &created
+            ),
             ("Мистер Килл".into(), "Mr. Kill".into(), 2026)
         );
         let created = Utc.with_ymd_and_hms(2026, 7, 29, 0, 0, 0).unwrap();
         assert_eq!(
-            rudub::parse_title_fields("Гнев (2026) (Furia (Wrath)) Сезон 1 Серии 01-06 (HD1080p WEBRip)", &created),
+            rudub::parse_title_fields(
+                "Гнев (2026) (Furia (Wrath)) Сезон 1 Серии 01-06 (HD1080p WEBRip)",
+                &created
+            ),
             ("Гнев".into(), "Furia (Wrath)".into(), 2026)
         );
         let created = Utc.with_ymd_and_hms(2026, 9, 8, 0, 0, 0).unwrap();
@@ -367,37 +452,74 @@ mod tests {
     #[test]
     fn ultradox_canonical_path_is_host_independent() {
         let path = "/serial-hd/57542-oskolki-pravdy-1-sezon.html#h=a1b2c3d4";
-        assert_eq!(ultradox::canonical_path_and_fragment(&format!("https://ultradox.onl{path}")), path);
-        assert_eq!(ultradox::canonical_path_and_fragment(&format!("https://001.ultradox.vip{path}")), path);
-        assert_eq!(ultradox::canonical_path_and_fragment(&format!("https://002.ultradox.vip{path}")), path);
         assert_eq!(
-            ultradox::canonical_torrent_url("https://ultradox.vip", &format!("https://ultradox.onl{path}")),
+            ultradox::canonical_path_and_fragment(&format!("https://ultradox.onl{path}")),
+            path
+        );
+        assert_eq!(
+            ultradox::canonical_path_and_fragment(&format!("https://001.ultradox.vip{path}")),
+            path
+        );
+        assert_eq!(
+            ultradox::canonical_path_and_fragment(&format!("https://002.ultradox.vip{path}")),
+            path
+        );
+        assert_eq!(
+            ultradox::canonical_torrent_url(
+                "https://ultradox.vip",
+                &format!("https://ultradox.onl{path}")
+            ),
             format!("https://ultradox.vip{path}")
         );
-        let a = ultradox::canonical_path_and_fragment("https://ultradox.onl/serial-hd/x.html#h=aaaa1111");
-        let b = ultradox::canonical_path_and_fragment("https://ultradox.vip/serial-hd/x.html#h=bbbb2222");
+        let a = ultradox::canonical_path_and_fragment(
+            "https://ultradox.onl/serial-hd/x.html#h=aaaa1111",
+        );
+        let b = ultradox::canonical_path_and_fragment(
+            "https://ultradox.vip/serial-hd/x.html#h=bbbb2222",
+        );
         assert_ne!(a, b);
     }
 
     #[test]
     fn bitru_clean_title() {
-        assert_eq!(bitru::clean_title_for_search("Название (2020) WEB-DL 1080p"), "Название");
+        assert_eq!(
+            bitru::clean_title_for_search("Название (2020) WEB-DL 1080p"),
+            "Название"
+        );
         assert_eq!(bitru::clean_title_for_search("Show S01E01 720p"), "Show");
         assert_eq!(bitru::clean_title_for_search("Сериал 1 сезон"), "Сериал");
     }
 
     #[test]
     fn knaben_name_and_year() {
-        assert_eq!(knaben::parse_name_and_year("The Movie (2024) 1080p WEB-DL | 1337x"), ("The Movie".into(), 2024));
-        assert_eq!(knaben::parse_name_and_year("Show.Name.S01E05.1080p.WEB.h264"), ("Show Name".into(), 0));
-        assert_eq!(knaben::parse_name_and_year("Film 2019 2160p"), ("Film".into(), 2019));
-        assert_eq!(knaben::build_title_for_file_db("Movie 1080P.HDR10 x265"), "Movie 1080p HDR10 x265");
-        assert_eq!(knaben::build_title_for_file_db("Movie Dolby Vision 2160p"), "Movie Dolby Vision 2160p HDR");
+        assert_eq!(
+            knaben::parse_name_and_year("The Movie (2024) 1080p WEB-DL | 1337x"),
+            ("The Movie".into(), 2024)
+        );
+        assert_eq!(
+            knaben::parse_name_and_year("Show.Name.S01E05.1080p.WEB.h264"),
+            ("Show Name".into(), 0)
+        );
+        assert_eq!(
+            knaben::parse_name_and_year("Film 2019 2160p"),
+            ("Film".into(), 2019)
+        );
+        assert_eq!(
+            knaben::build_title_for_file_db("Movie 1080P.HDR10 x265"),
+            "Movie 1080p HDR10 x265"
+        );
+        assert_eq!(
+            knaben::build_title_for_file_db("Movie Dolby Vision 2160p"),
+            "Movie Dolby Vision 2160p HDR"
+        );
     }
 
     #[test]
     fn hosts() {
-        assert_eq!(host_of("https://Kinozal.Guru/details.php?id=1").as_deref(), Some("kinozal.guru"));
+        assert_eq!(
+            host_of("https://Kinozal.Guru/details.php?id=1").as_deref(),
+            Some("kinozal.guru")
+        );
         assert_eq!(host_of("kinozal.guru"), None);
         assert_eq!(host_of(""), None);
     }

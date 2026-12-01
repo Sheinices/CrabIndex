@@ -10,12 +10,30 @@ pub struct LeproductionCategory {
 
 /// Categories in crawl order.
 pub const MAP: &[LeproductionCategory] = &[
-    LeproductionCategory { slug: "anime", types: &["anime"] },
-    LeproductionCategory { slug: "dorama", types: &["serial"] },
-    LeproductionCategory { slug: "film", types: &["movie"] },
-    LeproductionCategory { slug: "serial", types: &["serial"] },
-    LeproductionCategory { slug: "fulcartoon", types: &["multfilm"] },
-    LeproductionCategory { slug: "cartoon", types: &["multserial"] },
+    LeproductionCategory {
+        slug: "anime",
+        types: &["anime"],
+    },
+    LeproductionCategory {
+        slug: "dorama",
+        types: &["serial"],
+    },
+    LeproductionCategory {
+        slug: "film",
+        types: &["movie"],
+    },
+    LeproductionCategory {
+        slug: "serial",
+        types: &["serial"],
+    },
+    LeproductionCategory {
+        slug: "fulcartoon",
+        types: &["multfilm"],
+    },
+    LeproductionCategory {
+        slug: "cartoon",
+        types: &["multserial"],
+    },
 ];
 
 pub fn ids() -> impl Iterator<Item = &'static str> {

@@ -15,7 +15,8 @@ pub const PREFERRED_RES: &str = "1080";
 const XL_RE: &str = r"(?i)[?&]xl=(\d+)";
 const BTIH_RE: &str = r"(?i)xt=urn:btih:([A-Za-z0-9]{32,40})";
 const SHOW_SID_RE: &str = r#"(?i)id=["']show-release-table["'][^>]*\bsid=["'](\d+)["']|\bsid=["'](\d+)["'][^>]*id=["']show-release-table["']"#;
-const SHOW_SID_LOOSE_RE: &str = r#"(?i)<table[^>]*id=["']show-release-table["'][^>]*\bsid=["'](\d+)["']"#;
+const SHOW_SID_LOOSE_RE: &str =
+    r#"(?i)<table[^>]*id=["']show-release-table["'][^>]*\bsid=["'](\d+)["']"#;
 const SHOW_LINK_RE: &str = r#"(?i)href=["']/shows/([^"'/]+)/?["']"#;
 
 /// Release row with the API metadata kept for refreshes.
@@ -103,34 +104,54 @@ pub fn parse_latest_or_search_json(json: &str, host: &str) -> Vec<SubsPleaseDeta
     if json.trim().is_empty() || json.trim() == "[]" || is_limit_reached(json) {
         return list;
     }
-    let Some(root) = parse_object(json) else { return list };
+    let Some(root) = parse_object(json) else {
+        return list;
+    };
     for (_, v) in root {
         if !v.is_object() {
             continue;
         }
-        let Ok(release) = serde_json::from_value::<SubsPleaseReleaseDto>(v) else { continue };
+        let Ok(release) = serde_json::from_value::<SubsPleaseReleaseDto>(v) else {
+            continue;
+        };
         list.extend(build_from_release(&release, host, None, None));
     }
     list
 }
 
-pub fn parse_show_json(json: &str, host: &str, page_slug: &str, show_sid: &str) -> Vec<SubsPleaseDetails> {
+pub fn parse_show_json(
+    json: &str,
+    host: &str,
+    page_slug: &str,
+    show_sid: &str,
+) -> Vec<SubsPleaseDetails> {
     let mut list = Vec::new();
     if json.trim().is_empty() || json.trim() == "[]" {
         return list;
     }
-    let Some(root) = parse_object(json) else { return list };
+    let Some(root) = parse_object(json) else {
+        return list;
+    };
     for section in ["batch", "episode"] {
-        let Some(Value::Object(bag)) = root.get(section) else { continue };
+        let Some(Value::Object(bag)) = root.get(section) else {
+            continue;
+        };
         for (_, v) in bag {
             if !v.is_object() {
                 continue;
             }
-            let Ok(mut release) = serde_json::from_value::<SubsPleaseReleaseDto>(v.clone()) else { continue };
+            let Ok(mut release) = serde_json::from_value::<SubsPleaseReleaseDto>(v.clone()) else {
+                continue;
+            };
             if blank(&release.page) {
                 release.page = Some(page_slug.to_string());
             }
-            list.extend(build_from_release(&release, host, Some(show_sid), Some(section)));
+            list.extend(build_from_release(
+                &release,
+                host,
+                Some(show_sid),
+                Some(section),
+            ));
         }
     }
     list
@@ -166,7 +187,11 @@ pub fn extract_show_sid_from_html(html: &str) -> Option<String> {
     if g[0].is_empty() {
         return None;
     }
-    Some(if !g[1].is_empty() { g[1].clone() } else { g[2].clone() })
+    Some(if !g[1].is_empty() {
+        g[1].clone()
+    } else {
+        g[2].clone()
+    })
 }
 
 pub fn parse_schedule_page_slugs(json: &str) -> Vec<String> {
@@ -174,13 +199,19 @@ pub fn parse_schedule_page_slugs(json: &str) -> Vec<String> {
     if json.trim().is_empty() {
         return slugs;
     }
-    let Some(root) = parse_object(json) else { return slugs };
-    let Some(Value::Object(days)) = root.get("schedule") else { return slugs };
+    let Some(root) = parse_object(json) else {
+        return slugs;
+    };
+    let Some(Value::Object(days)) = root.get("schedule") else {
+        return slugs;
+    };
     let mut seen = std::collections::HashSet::new();
     for (_, day) in days {
         let Value::Array(arr) = day else { continue };
         for item in arr {
-            let Some(page) = item.as_object().and_then(|o| o.get("page")) else { continue };
+            let Some(page) = item.as_object().and_then(|o| o.get("page")) else {
+                continue;
+            };
             let page = match page {
                 Value::String(s) => s.clone(),
                 Value::Number(n) => n.to_string(),
@@ -215,7 +246,10 @@ pub fn try_parse_xl(magnet: &str) -> Option<i64> {
     if magnet.trim().is_empty() {
         return None;
     }
-    rx::group(magnet, XL_RE, 1).parse::<i64>().ok().filter(|x| *x > 0)
+    rx::group(magnet, XL_RE, 1)
+        .parse::<i64>()
+        .ok()
+        .filter(|x| *x > 0)
 }
 
 pub fn try_parse_info_hash(magnet: &str) -> Option<String> {
@@ -259,12 +293,18 @@ pub fn torrent_id_from_url(url: &str) -> i32 {
     if raw.is_empty() {
         return 0;
     }
-    let ep = urlencoding::decode(&raw).map(|c| c.into_owned()).unwrap_or(raw);
+    let ep = urlencoding::decode(&raw)
+        .map(|c| c.into_owned())
+        .unwrap_or(raw);
     stable_url_id(&ep)
 }
 
 pub fn build_title(show: &str, episode: &str, is_batch: bool) -> String {
-    let ep = if episode.trim().is_empty() { "?" } else { episode.trim() };
+    let ep = if episode.trim().is_empty() {
+        "?"
+    } else {
+        episode.trim()
+    };
     let mut title = format!("[SubsPlease] {} - {ep} ({PREFERRED_RES}p)", show.trim());
     if is_batch {
         title.push_str(" [Batch]");
@@ -272,21 +312,56 @@ pub fn build_title(show: &str, episode: &str, is_batch: bool) -> String {
     title
 }
 
-fn build_from_release(release: &SubsPleaseReleaseDto, host: &str, show_sid: Option<&str>, section: Option<&str>) -> Option<SubsPleaseDetails> {
+fn build_from_release(
+    release: &SubsPleaseReleaseDto,
+    host: &str,
+    show_sid: Option<&str>,
+    section: Option<&str>,
+) -> Option<SubsPleaseDetails> {
     let downloads = release.downloads.as_ref().filter(|d| !d.is_empty())?;
-    let show = release.show.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let episode = release.episode.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let page = release.page.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let show = release
+        .show
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let episode = release
+        .episode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let page = release
+        .page
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
 
-    let is_batch = section.map(|s| s.eq_ignore_ascii_case("batch")).unwrap_or(false) || is_batch_episode(episode);
-    let dl = downloads.iter().find(|d| d.res.as_deref().map(|r| r.eq_ignore_ascii_case(PREFERRED_RES)).unwrap_or(false))?;
-    let magnet = dl.magnet.as_deref().filter(|m| !m.trim().is_empty())?.trim().to_string();
+    let is_batch = section
+        .map(|s| s.eq_ignore_ascii_case("batch"))
+        .unwrap_or(false)
+        || is_batch_episode(episode);
+    let dl = downloads.iter().find(|d| {
+        d.res
+            .as_deref()
+            .map(|r| r.eq_ignore_ascii_case(PREFERRED_RES))
+            .unwrap_or(false)
+    })?;
+    let magnet = dl
+        .magnet
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())?
+        .trim()
+        .to_string();
 
     let xl = try_parse_xl(&magnet);
     let info_hash = try_parse_info_hash(&magnet);
     let create_time = parse_release_date(release.release_date.as_deref()).unwrap_or_else(Utc::now);
 
-    let mut t = TorrentDetails::new(TRACKER_NAME, &["anime"], build_url(host, page, episode), build_title(show, episode, is_batch));
+    let mut t = TorrentDetails::new(
+        TRACKER_NAME,
+        &["anime"],
+        build_url(host, page, episode),
+        build_title(show, episode, is_batch),
+    );
     t.name = show.to_string();
     t.originalname = show.to_string();
     t.sid = 1;
@@ -296,7 +371,12 @@ fn build_from_release(release: &SubsPleaseReleaseDto, host: &str, show_sid: Opti
     t.createTime = create_time;
     t.updateTime = Utc::now();
     t.magnet = magnet;
-    t._sn = dl.torrent.as_deref().map(str::trim).unwrap_or("").to_string();
+    t._sn = dl
+        .torrent
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
 
     Some(SubsPleaseDetails {
         t,

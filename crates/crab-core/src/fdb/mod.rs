@@ -10,15 +10,17 @@
 //! ```ignore
 //! crab_core::fdb::add_or_update(&torrents);                       // bulk upsert
 //! crab_core::fdb::add_or_update_async(items, fdb::by_url, |t, cached| async { Some(t) }).await
-//! let mut w = crab_core::fdb::open_write(&key); w.add_or_update(&t); // explicit shard
+//! if let Some(w) = crab_core::fdb::open_write(&key) {
+//!     w.add_or_update(&t);
+//! }
 //! ```
 
 mod details;
+pub mod id_index;
 mod jsonstream;
 mod master;
-mod url_ids;
-pub mod id_index;
 pub mod pace;
+mod url_ids;
 
 pub use details::{all_voices, rus_voices, size_from_name, ukr_voices, update_full_details};
 pub use jsonstream::{read_gz_json, write_gz_json};
@@ -67,10 +69,23 @@ pub(crate) static OPEN_WRITE_TASK: Lazy<DashMap<String, Arc<WriteTask>>> = Lazy:
 /// Read a shard file, skipping `null` or malformed rows instead of failing the whole shard.
 pub fn read_shard(path: &str) -> Option<ShardMap> {
     if let Some(m) = read_gz_json::<IndexMap<String, Option<TorrentDetails>>>(path) {
-        return Some(m.into_iter().filter_map(|(k, v)| v.map(|t| (k, t))).collect());
+        return Some(
+            m.into_iter()
+                .filter_map(|(k, v)| v.map(|t| (k, t)))
+                .collect(),
+        );
     }
     let raw = read_gz_json::<IndexMap<String, serde_json::Value>>(path)?;
-    Some(raw.into_iter().filter(|(_, v)| v.is_object()).filter_map(|(k, v)| serde_json::from_value::<TorrentDetails>(v).ok().map(|t| (k, t))).collect())
+    Some(
+        raw.into_iter()
+            .filter(|(_, v)| v.is_object())
+            .filter_map(|(k, v)| {
+                serde_json::from_value::<TorrentDetails>(v)
+                    .ok()
+                    .map(|t| (k, t))
+            })
+            .collect(),
+    )
 }
 
 /// `$"Data/fdb/{md5[0..2]}/{md5[2..]}"` (fdbPathLevels=2) or `Data/fdb/{md5[0]}/{md5}`.
@@ -109,15 +124,31 @@ pub fn path_for_key(key: &str) -> String {
 }
 
 impl FileDb {
-    fn load(key: &str) -> FileDb {
+    fn load(key: &str) -> Option<FileDb> {
         let path = path_db(key);
         pace::before_read();
-        let db = if std::path::Path::new(&path).exists() {
-            read_shard(&path).unwrap_or_default()
-        } else {
-            ShardMap::new()
-        };
-        FileDb { key: key.to_string(), inner: Mutex::new(ShardState { db, savechanges: false }) }
+        let rows =
+            match jsonstream::try_read_gz_json::<IndexMap<String, Option<TorrentDetails>>>(&path) {
+                Ok(rows) => rows
+                    .into_iter()
+                    .filter_map(|(k, row)| row.map(|t| (k, t)))
+                    .collect(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => ShardMap::new(),
+                Err(error) => {
+                    log::error(
+                        cat::FDB,
+                        format!("Cannot open shard for writing: {path}: {error}"),
+                    );
+                    return None;
+                }
+            };
+        Some(FileDb {
+            key: key.to_string(),
+            inner: Mutex::new(ShardState {
+                db: rows,
+                savechanges: false,
+            }),
+        })
     }
 
     pub fn key(&self) -> &str {
@@ -160,15 +191,32 @@ impl FileDb {
 
     pub fn save_changes_if_needed(&self) {
         let mut g = self.inner.lock();
-        if !g.db.is_empty() && g.savechanges && jsonstream::try_write_gz_json(&path_db(&self.key), &g.db).is_ok() {
+        if !g.db.is_empty()
+            && g.savechanges
+            && jsonstream::try_write_gz_json(&path_db(&self.key), &g.db).is_ok()
+        {
             g.savechanges = false;
         }
     }
 
-    /// Persist unconditionally (also writes an empty shard - used by maintenance).
-    pub fn save_now(&self) {
+    /// Persist even an empty shard. A failed write stays dirty for a retry.
+    pub fn save_now(&self) -> bool {
         let mut g = self.inner.lock();
         g.savechanges = jsonstream::try_write_gz_json(&path_db(&self.key), &g.db).is_err();
+        !g.savechanges
+    }
+
+    /// A migration stages its row outside the source lock. Put it back if the
+    /// destination could not be opened, so the next pass can retry safely.
+    pub fn migrate_or_restore(&self, row: TorrentDetails, new_key: &str) -> bool {
+        if migrate_torrent_to_new_key(&row, new_key) {
+            return true;
+        }
+        self.modify(|rows| {
+            rows.entry(row.url.clone()).or_insert(row);
+            true
+        });
+        false
     }
 
     pub fn add_or_update(&self, torrent: &TorrentDetails) {
@@ -179,7 +227,9 @@ impl FileDb {
         }
         let mut final_key = self.key.clone();
         if let Some((t, new_key, now_empty)) = migrate {
-            migrate_torrent_to_new_key(&t, &new_key);
+            if !self.migrate_or_restore(t, &new_key) {
+                return;
+            }
             if now_empty {
                 remove_key_from_master_db(&self.key);
             }
@@ -209,7 +259,9 @@ pub fn dedupe_ids(dups: &[id_index::Duplicate]) -> usize {
         let mut copies: Vec<(Arc<str>, String, bool, chrono::DateTime<chrono::Utc>)> = Vec::new();
         for key in &d.keys {
             for (url, t) in open_read(key, false, false) {
-                if t.trackerName.eq_ignore_ascii_case(&d.tracker) && torrent_id_from_url(&d.tracker, &url) == d.id {
+                if t.trackerName.eq_ignore_ascii_case(&d.tracker)
+                    && torrent_id_from_url(&d.tracker, &url) == d.id
+                {
                     copies.push((key.clone(), url, !is_blank(&t.magnet), t.updateTime));
                 }
             }
@@ -219,7 +271,8 @@ pub fn dedupe_ids(dups: &[id_index::Duplicate]) -> usize {
         }
         copies.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
         let keep_key = copies[0].0.clone();
-        let mut per_key: std::collections::HashMap<Arc<str>, Vec<String>> = std::collections::HashMap::new();
+        let mut per_key: std::collections::HashMap<Arc<str>, Vec<String>> =
+            std::collections::HashMap::new();
         for (k, u, _, _) in copies.into_iter().skip(1) {
             per_key.entry(k).or_default().push(u);
         }
@@ -240,7 +293,9 @@ pub fn remove_urls(key: &str, urls: &[String]) -> usize {
     if key.is_empty() || urls.is_empty() || !MASTER_DB.contains_key(key) {
         return 0;
     }
-    let w = open_write(key);
+    let Some(w) = open_write(key) else {
+        return 0;
+    };
     let mut removed = 0usize;
     let mut now_empty = false;
     w.modify(|db| {
@@ -269,13 +324,17 @@ pub fn remove_by_id(key: &str, tracker: &str, id: i32) -> usize {
     if key.is_empty() || !MASTER_DB.contains_key(key) {
         return 0;
     }
-    let w = open_write(key);
+    let Some(w) = open_write(key) else {
+        return 0;
+    };
     let mut removed = 0usize;
     let mut now_empty = false;
     w.modify(|db| {
         let urls: Vec<String> = db
             .iter()
-            .filter(|(u, t)| t.trackerName.eq_ignore_ascii_case(tracker) && torrent_id_from_url(tracker, u) == id)
+            .filter(|(u, t)| {
+                t.trackerName.eq_ignore_ascii_case(tracker) && torrent_id_from_url(tracker, u) == id
+            })
             .map(|(u, _)| u.clone())
             .collect();
         for u in &urls {
@@ -298,7 +357,13 @@ pub fn remove_by_id(key: &str, tracker: &str, id: i32) -> usize {
     removed
 }
 
-fn upt(t: &mut TorrentDetails, st: &mut ShardState, update_full: &mut bool, uptfull: bool, updatetime: bool) {
+fn upt(
+    t: &mut TorrentDetails,
+    st: &mut ShardState,
+    update_full: &mut bool,
+    uptfull: bool,
+    updatetime: bool,
+) {
     st.savechanges = true;
     if updatetime {
         t.updateTime = time::now();
@@ -369,7 +434,10 @@ fn add_or_update_core(
                 t.types = torrent.types.clone();
                 upt(&mut t, st, &mut update_full, true, true);
             } else {
-                let added = torrent.types.iter().any(|ty| !ty.is_empty() && !t.types.contains(ty));
+                let added = torrent
+                    .types
+                    .iter()
+                    .any(|ty| !ty.is_empty() && !t.types.contains(ty));
                 if added {
                     upt(&mut t, st, &mut update_full, true, true);
                 }
@@ -442,7 +510,11 @@ fn add_or_update_core(
             t._so = search_name_or_empty(&t.originalname);
             upt(&mut t, st, &mut update_full, false, true);
         } else if is_blank(&t.originalname) {
-            t.originalname = if !is_blank(&t.name) { t.name.clone() } else { torrent.title.clone() };
+            t.originalname = if !is_blank(&t.name) {
+                t.name.clone()
+            } else {
+                torrent.title.clone()
+            };
             t._so = search_name_or_empty(&t.originalname);
             upt(&mut t, st, &mut update_full, false, true);
         }
@@ -482,7 +554,10 @@ fn add_or_update_core(
 
         if is_lostfilm(&t.trackerName) {
             let new_key = key_db(&t.name, &t.originalname);
-            if !new_key.is_empty() && new_key != fdbkey && new_key.find(':').map(|i| i > 0).unwrap_or(false) {
+            if !new_key.is_empty()
+                && new_key != fdbkey
+                && new_key.find(':').map(|i| i > 0).unwrap_or(false)
+            {
                 st.db.shift_remove(&t.url);
                 st.savechanges = true;
                 let now_empty = st.db.is_empty();
@@ -502,13 +577,25 @@ fn add_or_update_core(
             return;
         }
 
-        let mut name = if !torrent.name.is_empty() { torrent.name.clone() } else { torrent.title.clone() };
-        let mut originalname = if !torrent.originalname.is_empty() { torrent.originalname.clone() } else { name.clone() };
+        let mut name = if !torrent.name.is_empty() {
+            torrent.name.clone()
+        } else {
+            torrent.title.clone()
+        };
+        let mut originalname = if !torrent.originalname.is_empty() {
+            torrent.originalname.clone()
+        } else {
+            name.clone()
+        };
         if is_blank(&name) && !is_blank(&torrent.title) {
             name = torrent.title.clone();
         }
         if is_blank(&originalname) {
-            originalname = if !name.is_empty() { name.clone() } else { torrent.title.clone() };
+            originalname = if !name.is_empty() {
+                name.clone()
+            } else {
+                torrent.title.clone()
+            };
         }
 
         let mut t = TorrentDetails {
@@ -593,7 +680,9 @@ impl Drop for WriteGuard {
             }
         }
         if remove {
-            OPEN_WRITE_TASK.remove_if(&key, |_, v| Arc::ptr_eq(&v.db, &self.db) && v.openconnection.load(Ordering::SeqCst) <= 0);
+            OPEN_WRITE_TASK.remove_if(&key, |_, v| {
+                Arc::ptr_eq(&v.db, &self.db) && v.openconnection.load(Ordering::SeqCst) <= 0
+            });
         }
     }
 }
@@ -608,12 +697,20 @@ pub fn open_read(key: &str, update_lastread: bool, cache: bool) -> ShardMap {
         return val.db.snapshot();
     }
 
-    let fdb = Arc::new(FileDb::load(key));
+    let Some(shard) = FileDb::load(key) else {
+        // Keep legacy partial reads available without caching an incomplete writable shard.
+        return read_shard(&path_db(key)).unwrap_or_default();
+    };
+    let fdb = Arc::new(shard);
     let c = conf();
     if c.evercache.enable && (cache || c.evercache.validHour == 0) {
         let wtm = Arc::new(WriteTask {
             db: fdb.clone(),
-            lastread: Mutex::new(if update_lastread { time::now() } else { time::min() }),
+            lastread: Mutex::new(if update_lastread {
+                time::now()
+            } else {
+                time::min()
+            }),
             create: time::now(),
             countread: AtomicI32::new(if update_lastread { 1 } else { 0 }),
             openconnection: AtomicI32::new(0),
@@ -628,7 +725,9 @@ pub fn open_read(key: &str, update_lastread: bool, cache: bool) -> ShardMap {
 /// Drop every row of shard `key` for which `keep` is false; returns how many were removed.
 /// A shard left empty is unregistered from masterDb.
 pub fn retain_rows(key: &str, keep: impl Fn(&TorrentDetails) -> bool) -> usize {
-    let w = open_write(key);
+    let Some(w) = open_write(key) else {
+        return 0;
+    };
     let mut removed = 0usize;
     let mut now_empty = false;
     w.modify(|db| {
@@ -644,13 +743,15 @@ pub fn retain_rows(key: &str, keep: impl Fn(&TorrentDetails) -> bool) -> usize {
     removed
 }
 
-pub fn open_write(key: &str) -> WriteGuard {
+pub fn open_write(key: &str) -> Option<WriteGuard> {
     loop {
         if let Some(existing) = OPEN_WRITE_TASK.get(key).map(|e| e.clone()) {
             existing.openconnection.fetch_add(1, Ordering::SeqCst);
             if let Some(again) = OPEN_WRITE_TASK.get(key) {
                 if Arc::ptr_eq(&again, &existing) {
-                    return WriteGuard { db: existing.db.clone() };
+                    return Some(WriteGuard {
+                        db: existing.db.clone(),
+                    });
                 }
             }
             let left = existing.openconnection.fetch_sub(1, Ordering::SeqCst) - 1;
@@ -660,7 +761,7 @@ pub fn open_write(key: &str) -> WriteGuard {
             continue;
         }
 
-        let fdb = Arc::new(FileDb::load(key));
+        let fdb = Arc::new(FileDb::load(key)?);
         let wtm = Arc::new(WriteTask {
             db: fdb.clone(),
             lastread: Mutex::new(time::min()),
@@ -671,7 +772,7 @@ pub fn open_write(key: &str) -> WriteGuard {
         match OPEN_WRITE_TASK.entry(key.to_string()) {
             dashmap::mapref::entry::Entry::Vacant(v) => {
                 v.insert(wtm);
-                return WriteGuard { db: fdb };
+                return Some(WriteGuard { db: fdb });
             }
             dashmap::mapref::entry::Entry::Occupied(_) => continue,
         }
@@ -679,9 +780,12 @@ pub fn open_write(key: &str) -> WriteGuard {
 }
 
 /// Move a row into another bucket (after name/originalname change).
-pub fn migrate_torrent_to_new_key(t: &TorrentDetails, new_key: &str) {
-    let w = open_write(new_key);
+pub fn migrate_torrent_to_new_key(t: &TorrentDetails, new_key: &str) -> bool {
+    let Some(w) = open_write(new_key) else {
+        return false;
+    };
     w.add_or_update(t);
+    true
 }
 
 /// Group by bucket key and upsert.
@@ -689,10 +793,15 @@ pub fn add_or_update<T: AsRef<TorrentDetails>>(torrents: &[T]) {
     let mut groups: IndexMap<String, Vec<&TorrentDetails>> = IndexMap::new();
     for t in torrents {
         let t = t.as_ref();
-        groups.entry(key_db(&t.name, &t.originalname)).or_default().push(t);
+        groups
+            .entry(key_db(&t.name, &t.originalname))
+            .or_default()
+            .push(t);
     }
     for (key, list) in groups {
-        let w = open_write(&key);
+        let Some(w) = open_write(&key) else {
+            continue;
+        };
         for t in list {
             w.add_or_update(t);
         }
@@ -718,7 +827,9 @@ where
         groups.entry(key).or_default().push(t);
     }
     for (key, list) in groups {
-        let w = open_write(&key);
+        let Some(w) = open_write(&key) else {
+            continue;
+        };
         for t in list {
             let cached = w.with_db(|db| lookup(db, &t));
             if let Some(t) = step(t, cached).await {
@@ -743,10 +854,15 @@ pub fn update_torrent_ffprobe_info(
     if torrent_key.is_empty() || magnet.is_empty() {
         return;
     }
-    let w = open_write(torrent_key);
+    let Some(w) = open_write(torrent_key) else {
+        return;
+    };
     let mut touched: Option<TorrentDetails> = None;
     w.modify(|db| {
-        let Some(t) = db.values_mut().find(|t| !t.magnet.is_empty() && t.magnet.eq_ignore_ascii_case(magnet)) else {
+        let Some(t) = db
+            .values_mut()
+            .find(|t| !t.magnet.is_empty() && t.magnet.eq_ignore_ascii_case(magnet))
+        else {
             return false;
         };
         let mut updated = false;
@@ -781,7 +897,10 @@ fn fdb_log_files() -> Vec<(std::path::PathBuf, u64, chrono::NaiveDate)> {
     if let Ok(rd) = std::fs::read_dir(FDB_LOG_DIR) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            let Some(stem) = name.strip_prefix(FDB_LOG_PREFIX).and_then(|s| s.strip_suffix(".log")) else {
+            let Some(stem) = name
+                .strip_prefix(FDB_LOG_PREFIX)
+                .and_then(|s| s.strip_suffix(".log"))
+            else {
                 continue;
             };
             if let Ok(d) = chrono::NaiveDate::parse_from_str(stem, "%Y-%m-%d") {
@@ -801,9 +920,16 @@ fn append_fdb_log(torrent: &TorrentDetails, t: &TorrentDetails) {
     use std::io::Write;
     let c = conf();
     let _ = std::fs::create_dir_all(FDB_LOG_DIR);
-    let path = format!("{FDB_LOG_DIR}/{FDB_LOG_PREFIX}{}.log", Utc::now().format("%Y-%m-%d"));
+    let path = format!(
+        "{FDB_LOG_DIR}/{FDB_LOG_PREFIX}{}.log",
+        Utc::now().format("%Y-%m-%d")
+    );
     if let Ok(line) = serde_json::to_string(&[torrent, t]) {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             let _ = f.write_all(line.as_bytes());
             let _ = f.write_all(b"\n");
         }
@@ -811,7 +937,14 @@ fn append_fdb_log(torrent: &TorrentDetails, t: &TorrentDetails) {
     let now = Utc::now().timestamp();
     let last = FDB_LOG_CLEANUP_AT.load(std::sync::atomic::Ordering::Relaxed);
     if now - last >= FDB_LOG_CLEANUP_EVERY_SECS
-        && FDB_LOG_CLEANUP_AT.compare_exchange(last, now, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::Relaxed).is_ok()
+        && FDB_LOG_CLEANUP_AT
+            .compare_exchange(
+                last,
+                now,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
     {
         cleanup_fdb_logs(c.logFdbRetentionDays, c.logFdbMaxSizeMb, c.logFdbMaxFiles);
     }
@@ -831,7 +964,12 @@ pub fn cleanup_fdb_logs(retention_days: i32, max_size_mb: i32, max_files: i32) {
 }
 
 /// FileDB change journals on disk: (files, total bytes, oldest day, newest day).
-pub fn fdb_log_usage() -> (usize, u64, Option<chrono::NaiveDate>, Option<chrono::NaiveDate>) {
+pub fn fdb_log_usage() -> (
+    usize,
+    u64,
+    Option<chrono::NaiveDate>,
+    Option<chrono::NaiveDate>,
+) {
     let list = fdb_log_files();
     let total = list.iter().map(|x| x.1).sum();
     let oldest = list.iter().map(|x| x.2).min();
@@ -856,8 +994,16 @@ fn purge_fdb_log(max_size_mb: i32, max_files: i32) {
     if max_size_mb <= 0 && max_files <= 0 {
         return;
     }
-    let max_bytes = if max_size_mb > 0 { max_size_mb as u64 * 1024 * 1024 } else { u64::MAX };
-    let max_files = if max_files > 0 { max_files as usize } else { usize::MAX };
+    let max_bytes = if max_size_mb > 0 {
+        max_size_mb as u64 * 1024 * 1024
+    } else {
+        u64::MAX
+    };
+    let max_files = if max_files > 0 {
+        max_files as usize
+    } else {
+        usize::MAX
+    };
     let mut list = fdb_log_files();
     list.sort_by_key(|x| x.2);
     let mut total: u64 = list.iter().map(|x| x.1).sum();

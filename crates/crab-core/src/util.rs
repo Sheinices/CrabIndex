@@ -76,7 +76,9 @@ pub fn url_encode(s: &str) -> String {
 }
 
 pub fn url_decode(s: &str) -> String {
-    urlencoding::decode(&s.replace('+', " ")).map(|c| c.into_owned()).unwrap_or_else(|_| s.to_string())
+    urlencoding::decode(&s.replace('+', " "))
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|_| s.to_string())
 }
 
 /// Text before the first `end`.
@@ -116,12 +118,18 @@ pub fn magnet_infohash(magnet: &str) -> Option<String> {
     let lower = magnet.to_ascii_lowercase();
     let idx = lower.find("urn:btih:")?;
     let rest = &magnet[idx + "urn:btih:".len()..];
-    let token: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
     if token.len() == 40 && token.chars().all(|c| c.is_ascii_hexdigit()) {
         return Some(token.to_ascii_lowercase());
     }
     if token.len() == 32 {
-        let bytes = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, &token.to_ascii_uppercase())?;
+        let bytes = base32::decode(
+            base32::Alphabet::Rfc4648 { padding: false },
+            &token.to_ascii_uppercase(),
+        )?;
         if bytes.len() == 20 {
             return Some(hex::encode(bytes));
         }
@@ -171,7 +179,8 @@ mod tests {
     #[test]
     fn magnet_hash() {
         assert_eq!(
-            magnet_infohash("magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&dn=x").as_deref(),
+            magnet_infohash("magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&dn=x")
+                .as_deref(),
             Some("abcdef0123456789abcdef0123456789abcdef01")
         );
     }

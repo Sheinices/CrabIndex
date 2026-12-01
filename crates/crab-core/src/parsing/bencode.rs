@@ -92,7 +92,10 @@ impl<'a> Parser<'a> {
             }
             b'0'..=b'9' => {
                 let colon = self.data[self.pos..].iter().position(|&b| b == b':')? + self.pos;
-                let len: usize = std::str::from_utf8(&self.data[self.pos..colon]).ok()?.parse().ok()?;
+                let len: usize = std::str::from_utf8(&self.data[self.pos..colon])
+                    .ok()?
+                    .parse()
+                    .ok()?;
                 let start = colon + 1;
                 let end = start.checked_add(len)?;
                 if end > self.data.len() {
@@ -117,20 +120,37 @@ pub struct TorrentMeta {
 }
 
 pub fn decode(data: &[u8]) -> Option<Bval> {
-    Parser { data, pos: 0, info_span: None, depth: 0 }.parse()
+    Parser {
+        data,
+        pos: 0,
+        info_span: None,
+        depth: 0,
+    }
+    .parse()
 }
 
 pub fn parse_torrent(data: &[u8]) -> Option<TorrentMeta> {
-    let mut p = Parser { data, pos: 0, info_span: None, depth: 0 };
+    let mut p = Parser {
+        data,
+        pos: 0,
+        info_span: None,
+        depth: 0,
+    };
     let root = p.parse()?;
     let (s, e) = p.info_span?;
     let mut h = Sha1::new();
     h.update(&data[s..e]);
     let info_hash = hex::encode(h.finalize());
     let info = root.get("info")?;
-    let name = info.get("name.utf-8").or_else(|| info.get("name")).and_then(|v| v.as_str());
+    let name = info
+        .get("name.utf-8")
+        .or_else(|| info.get("name"))
+        .and_then(|v| v.as_str());
     let total_size = if let Some(files) = info.get("files").and_then(|f| f.as_list()) {
-        files.iter().filter_map(|f| f.get("length").and_then(|l| l.as_int())).sum()
+        files
+            .iter()
+            .filter_map(|f| f.get("length").and_then(|l| l.as_int()))
+            .sum()
     } else {
         info.get("length").and_then(|l| l.as_int()).unwrap_or(0)
     };
@@ -151,7 +171,12 @@ pub fn parse_torrent(data: &[u8]) -> Option<TorrentMeta> {
             }
         }
     }
-    Some(TorrentMeta { info_hash, name, total_size, trackers })
+    Some(TorrentMeta {
+        info_hash,
+        name,
+        total_size,
+        trackers,
+    })
 }
 
 /// Magnet with lowercase btih, display name and trackers.

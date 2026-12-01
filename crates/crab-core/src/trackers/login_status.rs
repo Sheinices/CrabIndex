@@ -40,7 +40,14 @@ pub fn report(tracker: &str, result: Result<(), String>) {
         Ok(()) => (true, String::new()),
         Err(e) => (false, e.trim().chars().take(300).collect()),
     };
-    STATUS.insert(key(tracker), LoginStatus { ok, at: Utc::now(), error });
+    STATUS.insert(
+        key(tracker),
+        LoginStatus {
+            ok,
+            at: Utc::now(),
+            error,
+        },
+    );
 }
 
 pub fn get(tracker: &str) -> Option<LoginStatus> {
@@ -81,7 +88,10 @@ mod tests {
 
     #[tokio::test]
     async fn checker_runs_and_records() {
-        register_checker("demo", Arc::new(|| Box::pin(async { Err("no cookie".to_string()) })));
+        register_checker(
+            "demo",
+            Arc::new(|| Box::pin(async { Err("no cookie".to_string()) })),
+        );
         assert!(has_checker("demo"));
         assert_eq!(check("demo").await, Some(Err("no cookie".to_string())));
         assert_eq!(get("demo").map(|s| s.error), Some("no cookie".to_string()));

@@ -38,7 +38,10 @@ fn positive(v: &str) -> Option<i32> {
 }
 
 pub fn parse(query: Option<&str>, kind: Option<&str>) -> Parsed {
-    let mut result = Parsed { query: query.map(str::to_string), ..Default::default() };
+    let mut result = Parsed {
+        query: query.map(str::to_string),
+        ..Default::default()
+    };
     let Some(query) = query.filter(|q| !is_blank(q)) else {
         return result;
     };
@@ -63,8 +66,20 @@ pub fn parse(query: Option<&str>, kind: Option<&str>) -> Parsed {
             .map(|c| {
                 let whole = c.get(0).map(|m| m.as_str().to_string()).unwrap_or_default();
                 let names: [&'static str; 14] = [
-                    "imdbid", "tvdbid", "tmdbid", "season", "episode", "year", "genre", "artist", "album", "title", "author",
-                    "rid", "doubanid", "publisher",
+                    "imdbid",
+                    "tvdbid",
+                    "tmdbid",
+                    "season",
+                    "episode",
+                    "year",
+                    "genre",
+                    "artist",
+                    "album",
+                    "title",
+                    "author",
+                    "rid",
+                    "doubanid",
+                    "publisher",
                 ];
                 let found = names
                     .iter()
@@ -75,7 +90,12 @@ pub fn parse(query: Option<&str>, kind: Option<&str>) -> Parsed {
             .collect();
 
         for (whole, groups) in matches {
-            let g = |name: &str| groups.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+            let g = |name: &str| {
+                groups
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.clone())
+            };
             match t.as_str() {
                 "tvsearch" | "tv" => {
                     if g("tvdbid").is_some() {
@@ -163,7 +183,11 @@ pub fn parse(query: Option<&str>, kind: Option<&str>) -> Parsed {
     }
     if !nb(&q) && nb(&result.artist) {
         q = if nb(&result.album) {
-            Some(format!("{} {}", result.artist.as_deref().unwrap_or(""), result.album.as_deref().unwrap_or("")))
+            Some(format!(
+                "{} {}",
+                result.artist.as_deref().unwrap_or(""),
+                result.album.as_deref().unwrap_or("")
+            ))
         } else {
             result.artist.clone()
         };
@@ -175,7 +199,8 @@ pub fn parse(query: Option<&str>, kind: Option<&str>) -> Parsed {
     }
 
     result.query = q;
-    result.tvdb_id_only = had_tvdb && !nb(&result.query) && !nb(&result.imdb_id) && !nb(&result.tmdb_id);
+    result.tvdb_id_only =
+        had_tvdb && !nb(&result.query) && !nb(&result.imdb_id) && !nb(&result.tmdb_id);
     result
 }
 

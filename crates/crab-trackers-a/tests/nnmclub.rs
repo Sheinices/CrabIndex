@@ -67,9 +67,14 @@ fn fixtures_yield_typed_torrents() {
     let mut cats: Vec<_> = MAP.keys().copied().collect();
     cats.sort_by_key(|c| c.parse::<i32>().unwrap());
     for cat in cats {
-        let torrents = parser::parse_torrents_from_page(&fixture(&format!("nnmclub/portal_c{cat}.html")), cat);
+        let torrents =
+            parser::parse_torrents_from_page(&fixture(&format!("nnmclub/portal_c{cat}.html")), cat);
         let min = if cat == "7" { 1 } else { 10 };
-        assert!(torrents.len() >= min, "expected >={min} torrents for cat {cat}, got {}", torrents.len());
+        assert!(
+            torrents.len() >= min,
+            "expected >={min} torrents for cat {cat}, got {}",
+            torrents.len()
+        );
         for t in &torrents {
             assert_eq!(t.trackerName, "nnmclub");
             assert_eq!(types(t), MAP[cat].types);
@@ -129,7 +134,12 @@ fn single(title: &str, extra: &str, cat: &str) -> crab_core::models::TorrentDeta
 #[test]
 fn foreign_cinema_parses_name_orig_year() {
     for (title, name, orig, year) in [
-        ("Страна грёз / Dreamland (2019) BDRip", "Страна грез", "Dreamland", 2019),
+        (
+            "Страна грёз / Dreamland (2019) BDRip",
+            "Страна грез",
+            "Dreamland",
+            2019,
+        ),
         (
             "Академия монстров / Escuela de Miedo / Cranston Academy: Monster Zone (2020)",
             "Академия монстров",
@@ -144,16 +154,25 @@ fn foreign_cinema_parses_name_orig_year() {
         assert_eq!(t.relased, year);
         assert_eq!(t.trackerName, "nnmclub");
         assert!(t.url.contains("viewtopic.php?t=12345"));
-        assert_eq!(t.createTime.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-07-16 16:16:38");
+        assert_eq!(
+            t.createTime.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-07-16 16:16:38"
+        );
     }
 }
 
 #[test]
 fn ru_movie_and_serial() {
     let t = single("Не одна дома (2024) WEB-DL", "", "13");
-    assert_eq!((types(&t), t.name.as_str(), t.relased), (vec!["movie"], "Не одна дома", 2024));
+    assert_eq!(
+        (types(&t), t.name.as_str(), t.relased),
+        (vec!["movie"], "Не одна дома", 2024)
+    );
     let t = single("Тайны следствия (2020) WEBRip", "", "4");
-    assert_eq!((types(&t), t.name.as_str(), t.relased), (vec!["serial"], "Тайны следствия", 2020));
+    assert_eq!(
+        (types(&t), t.name.as_str(), t.relased),
+        (vec!["serial"], "Тайны следствия", 2020)
+    );
 }
 
 #[test]
@@ -187,15 +206,29 @@ fn kids_requires_cartoon_hint_and_skips_pdf() {
     assert_eq!(t.name, "Спина к спине");
     assert_eq!(t.relased, 2020);
     assert!(parse("Сказки PDF (2020)", "мульт", "7").is_empty());
-    assert_eq!(single("Спина к спине (2020)", "Длительность: 90 мин", "7").name, "Спина к спине");
+    assert_eq!(
+        single("Спина к спине (2020)", "Длительность: 90 мин", "7").name,
+        "Спина к спине"
+    );
 }
 
 // ---------------------------------------------------------------- pagination
 
 #[test]
 fn clamp_task_page_count_respects_portal_limit() {
-    for (max, expected) in [(2333, 500), (499, 500), (500, 500), (84, 85), (0, 1), (-1, 1)] {
-        assert_eq!(pagination::clamp_task_page_count(max), expected, "max {max}");
+    for (max, expected) in [
+        (2333, 500),
+        (499, 500),
+        (500, 500),
+        (84, 85),
+        (0, 1),
+        (-1, 1),
+    ] {
+        assert_eq!(
+            pagination::clamp_task_page_count(max),
+            expected,
+            "max {max}"
+        );
     }
 }
 
@@ -203,7 +236,10 @@ fn clamp_task_page_count_respects_portal_limit() {
 fn portal_limit_faq_fixture() {
     let html = fixture("nnmclub/portal_limit_faq.html");
     assert!(pagination::is_portal_limit_faq(&html));
-    assert_eq!(pagination::classify_page(Some(&html), 0), PageParseStatus::PortalLimitFaq);
+    assert_eq!(
+        pagination::classify_page(Some(&html), 0),
+        PageParseStatus::PortalLimitFaq
+    );
 
     let normal = fixture("nnmclub/portal_c6.html");
     assert!(!pagination::is_portal_limit_faq(&normal));
@@ -228,7 +264,10 @@ fn classify_page_statuses() {
 
 #[test]
 fn prune_tasks_beyond_portal_limit() {
-    let mut tasks: Vec<TaskParse> = [0, 499, 500, 11371].into_iter().map(TaskParse::new).collect();
+    let mut tasks: Vec<TaskParse> = [0, 499, 500, 11371]
+        .into_iter()
+        .map(TaskParse::new)
+        .collect();
     assert_eq!(pagination::prune_tasks_beyond_portal_limit(&mut tasks), 2);
     assert_eq!(tasks.len(), 2);
     assert!(tasks.iter().all(|t| t.page < pagination::MAX_PORTAL_PAGES));
@@ -239,5 +278,8 @@ fn prune_tasks_beyond_portal_limit() {
     assert_eq!(pruned, total - pagination::MAX_PORTAL_PAGES);
     assert_eq!(all.len() as i32, pagination::MAX_PORTAL_PAGES);
     assert!(pruned >= 6286);
-    assert_eq!(pagination::clamp_task_page_count(2333), pagination::MAX_PORTAL_PAGES);
+    assert_eq!(
+        pagination::clamp_task_page_count(2333),
+        pagination::MAX_PORTAL_PAGES
+    );
 }

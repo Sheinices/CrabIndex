@@ -22,7 +22,11 @@ pub fn register_id_extractor(tracker: &str, f: IdExtractor) {
 }
 
 fn num(url: &str, pattern: &str, ic: bool) -> i32 {
-    let g = if ic { rx::group_i(url, pattern, 1) } else { rx::group(url, pattern, 1) };
+    let g = if ic {
+        rx::group_i(url, pattern, 1)
+    } else {
+        rx::group(url, pattern, 1)
+    };
     g.parse().unwrap_or(0)
 }
 
@@ -52,10 +56,11 @@ pub fn torrent_id_from_url(tracker: &str, url: &str) -> i32 {
             // details.php?id= but not userdetails.php?id= (fallback when parser crate did not register)
             num(url, r"(?<![a-z])details\.php\?id=(\d+)", true)
         }
-        "nnmclub" | "anibelka" | "korsars" | "rutracker" => num(url, r"viewtopic\.php\?t=(\d+)", true),
+        "nnmclub" | "anibelka" | "korsars" | "rutracker" => {
+            num(url, r"viewtopic\.php\?t=(\d+)", true)
+        }
         "anistar" | "leproduction" => num(url, r"[?&]id=(\d+)", true),
         "viruseproject" => num(url, r"[#?&]id=(\d+)", true),
         _ => 0,
     }
 }
-

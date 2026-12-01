@@ -21,7 +21,7 @@ fn failed_writes_retry_and_clean_shards_are_not_rewritten() {
         "https://example.test/persistence",
         "Persistence Test",
     );
-    let guard = fdb::open_write(&key);
+    let guard = fdb::open_write(&key).unwrap();
     guard.modify(|rows| {
         rows.insert(torrent.url.clone(), torrent);
         true
@@ -65,6 +65,37 @@ fn failed_writes_retry_and_clean_shards_are_not_rewritten() {
         fdb::read_gz_json("Data/masterDb.bz").unwrap();
     assert!(saved.contains_key(&key));
     assert!(!fdb::save_changes_if_dirty());
+
+    // A damaged shard must never become an empty writable cache entry.
+    let bad_key = fdb::key_for_torrent("Unreadable", "Unreadable");
+    let bad_path = fdb::path_for_key(&bad_key);
+    let damaged = b"incomplete gzip";
+    std::fs::write(&bad_path, damaged).unwrap();
+    assert!(fdb::open_read(&bad_key, true, true).is_empty());
+    assert!(fdb::open_write(&bad_key).is_none());
+    let mut replacement =
+        TorrentDetails::new("rutor", &["movie"], "http://example.test/2", "Unreadable");
+    replacement.name = "Unreadable".into();
+    replacement.originalname = replacement.name.clone();
+    fdb::add_or_update(std::slice::from_ref(&replacement));
+    assert_eq!(std::fs::read(&bad_path).unwrap(), damaged);
+
+    let source = fdb::open_write(&key).unwrap();
+    assert!(!source.migrate_or_restore(replacement.clone(), &bad_key));
+    assert!(source.snapshot().contains_key(&replacement.url));
+    drop(source);
+
+    let malformed = serde_json::json!({"invalid": 7, "valid": replacement});
+    fdb::write_gz_json(&bad_path, &malformed);
+    assert_eq!(fdb::open_read(&bad_key, true, true).len(), 1);
+    assert!(fdb::open_write(&bad_key).is_none());
+    assert_eq!(
+        fdb::read_gz_json::<serde_json::Value>(&bad_path).unwrap(),
+        malformed
+    );
+
+    fdb::write_gz_json(&bad_path, &fdb::ShardMap::new());
+    assert!(fdb::open_write(&bad_key).is_some());
 
     std::env::set_current_dir(original_dir).unwrap();
     std::fs::remove_dir_all(dir).unwrap();

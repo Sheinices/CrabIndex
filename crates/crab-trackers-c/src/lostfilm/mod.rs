@@ -8,6 +8,7 @@
 
 pub mod parser;
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::time::Instant;
 
 use axum::extract::Query;
@@ -97,16 +98,24 @@ pub async fn parse_pages(page_from: i32, page_to: i32) -> String {
         let cookie = cookie();
         let delay = conf().Lostfilm.parse_delay();
         let page_from = page_from.max(1);
-        let mut page_to = if page_to < page_from { page_from } else { page_to };
+        let mut page_to = if page_to < page_from {
+            page_from
+        } else {
+            page_to
+        };
 
-        log(format!("ParsePages start pageFrom={page_from} pageTo={page_to} host={host}"));
+        log(format!(
+            "ParsePages start pageFrom={page_from} pageTo={page_to} host={host}"
+        ));
 
         let first = net::get(&format!("{host}/new/"), &req(&cookie).http2()).await;
         let total = parser::extract_total_pages_from_new_page_html(first.as_deref().unwrap_or(""));
         if page_to > total {
             page_to = total;
         }
-        log(format!("Pagination: totalPages={total} will parse pages {page_from}..{page_to}"));
+        log(format!(
+            "Pagination: totalPages={total} will parse pages {page_from}..{page_to}"
+        ));
 
         for page in page_from..=page_to {
             if page > 1 && delay > 0 {
@@ -207,7 +216,9 @@ pub async fn verify_page(series: Option<String>) -> Value {
     let host = host();
     let cookie = cookie();
     let url = format!("{host}/new/");
-    let html = net::get(&url, &req(&cookie).http2()).await.unwrap_or_default();
+    let html = net::get(&url, &req(&cookie).http2())
+        .await
+        .unwrap_or_default();
     if html.is_empty() || !html.contains("LostFilm.TV") {
         return json!({ "error": "empty", "url": url });
     }
@@ -231,7 +242,10 @@ pub async fn verify_page(series: Option<String>) -> Value {
         obj.insert("filteredBy".into(), json!(f));
     }
     obj.insert("count".into(), json!(items.len()));
-    obj.insert("items".into(), serde_json::to_value(&items).unwrap_or(Value::Array(vec![])));
+    obj.insert(
+        "items".into(),
+        serde_json::to_value(&items).unwrap_or(Value::Array(vec![])),
+    );
     Value::Object(obj)
 }
 
@@ -287,7 +301,12 @@ async fn parse_page(
     start_from: Option<DateTime<Utc>>,
     preloaded: Option<String>,
 ) -> bool {
-    let url = if page > 1 { format!("{host}/new/page_{page}") } else { format!("{host}/new/") };
+    let attempt = ListingAttempt::new(TRACKER, None);
+    let url = if page > 1 {
+        format!("{host}/new/page_{page}")
+    } else {
+        format!("{host}/new/")
+    };
     let html = match preloaded.filter(|h| !h.is_empty()) {
         Some(h) => {
             log(format!("Page {page}: use preloaded"));
@@ -295,7 +314,9 @@ async fn parse_page(
         }
         None => {
             log(format!("Page {page}: GET {url}"));
-            net::get(&url, &req(cookie).http2()).await.unwrap_or_default()
+            net::get(&url, &req(cookie).http2())
+                .await
+                .unwrap_or_default()
         }
     };
     if html.is_empty() {
@@ -303,10 +324,13 @@ async fn parse_page(
         return false;
     }
     if !html.contains("LostFilm.TV") {
-        log(format!("Page {page}: no 'LostFilm.TV' in response (cookies/redirect?)"));
+        log(format!(
+            "Page {page}: no 'LostFilm.TV' in response (cookies/redirect?)"
+        ));
         return false;
     }
 
+    attempt.finish(true);
     let normalized = tparse::replace_bad_names(&html);
     let mut list: Vec<TorrentDetails> = Vec::new();
     let map = parser::build_hor_breaker_name_map(&normalized);
@@ -336,12 +360,18 @@ async fn parse_page(
             let before = list.len();
             list.retain(|t| t.createTime <= sf);
             if list.len() < before {
-                log(format!("Page {page}: filtered by startFromDate {before} -> {}", list.len()));
+                log(format!(
+                    "Page {page}: filtered by startFromDate {before} -> {}",
+                    list.len()
+                ));
             }
         }
     }
 
-    log(format!("Page {page}: collected {} items (source={source})", list.len()));
+    log(format!(
+        "Page {page}: collected {} items (source={source})",
+        list.len()
+    ));
 
     if let (Some(sb), Some(o)) = (stop_before, oldest) {
         if o <= sb {
@@ -357,7 +387,9 @@ async fn parse_page(
 
     let (mut added, mut from_cache, mut no_magnet) = (0, 0, 0);
     for (key, group) in group_by_key(list) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in group {
             if !t.magnet.is_empty() {
                 w.add_or_update(&t);
@@ -400,13 +432,21 @@ async fn parse_page(
 }
 
 /// Resolve V-page magnets for each episode and emit one row per quality (`{url}#1080p`).
-async fn expand_serial_episodes_to_qualities(host: &str, cookie: &Option<String>, list: Vec<TorrentDetails>) -> (Vec<TorrentDetails>, i32) {
+async fn expand_serial_episodes_to_qualities(
+    host: &str,
+    cookie: &Option<String>,
+    list: Vec<TorrentDetails>,
+) -> (Vec<TorrentDetails>, i32) {
     let mut result = Vec::with_capacity(list.len() * 2);
     let mut expand_failed = 0;
     let delay = conf().Lostfilm.parse_delay();
 
     for t in list {
-        if !t.magnet.is_empty() || t.has_type("movie") || t.url.contains('#') || !parser::is_episode_path_url(&t.url) {
+        if !t.magnet.is_empty()
+            || t.has_type("movie")
+            || t.url.contains('#')
+            || !parser::is_episode_path_url(&t.url)
+        {
             result.push(t);
             continue;
         }
@@ -420,7 +460,11 @@ async fn expand_serial_episodes_to_qualities(host: &str, cookie: &Option<String>
         for (magnet, quality, size_name) in &magnets {
             result.push(parser::clone_with_quality(&t, magnet, quality, size_name));
         }
-        log(format!("  expand {} → 1080p/2160p ({})", t.name, magnets.len()));
+        log(format!(
+            "  expand {} → 1080p/2160p ({})",
+            t.name,
+            magnets.len()
+        ));
         if delay > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(delay.min(2000) as u64)).await;
         }
@@ -429,17 +473,30 @@ async fn expand_serial_episodes_to_qualities(host: &str, cookie: &Option<String>
 }
 
 /// Movies from `/new/`: movie page → V-page → 1080p / 2160p rows.
-async fn collect_from_movies(html: &str, host: &str, cookie: &Option<String>, list: &mut Vec<TorrentDetails>) {
+async fn collect_from_movies(
+    html: &str,
+    host: &str,
+    cookie: &Option<String>,
+    list: &mut Vec<TorrentDetails>,
+) {
     let mut seen: IndexSet<String> = IndexSet::new();
     for row in parser::movie_rows(html) {
-        let movie_page_url = format!("{}/{}", host.trim_end_matches('/'), row.url.trim_start_matches('/'));
+        let movie_page_url = format!(
+            "{}/{}",
+            host.trim_end_matches('/'),
+            row.url.trim_start_matches('/')
+        );
         if !seen.insert(movie_page_url.to_lowercase()) {
             continue;
         }
-        let create_time = tparse::parse_create_time(&row.date_str, "dd.MM.yyyy").unwrap_or_else(time::now);
+        let create_time =
+            tparse::parse_create_time(&row.date_str, "dd.MM.yyyy").unwrap_or_else(time::now);
         let relased = create_time.year();
 
-        let Some(v_page_url) = get_v_url_from_movie_page(host, cookie, &movie_page_url).await.filter(|u| !u.is_empty()) else {
+        let Some(v_page_url) = get_v_url_from_movie_page(host, cookie, &movie_page_url)
+            .await
+            .filter(|u| !u.is_empty())
+        else {
             log(format!("  movie no V link: {}", row.name));
             continue;
         };
@@ -471,21 +528,38 @@ async fn collect_from_movies(html: &str, host: &str, cookie: &Option<String>, li
     }
 }
 
-const META_REDIRECT_RE: &str = r#"(?:content="[^"]*url\s*=\s*|location\.replace\s*\(\s*["'])([^"]+)"#;
+const META_REDIRECT_RE: &str =
+    r#"(?:content="[^"]*url\s*=\s*|location\.replace\s*\(\s*["'])([^"]+)"#;
 
 /// Movie page `/movies/Slug` → V-page url (direct link or via `v_search.php`).
-async fn get_v_url_from_movie_page(host: &str, cookie: &Option<String>, movie_page_url: &str) -> Option<String> {
-    let html = net::get(movie_page_url, &req(cookie)).await.filter(|h| !h.is_empty())?;
+async fn get_v_url_from_movie_page(
+    host: &str,
+    cookie: &Option<String>,
+    movie_page_url: &str,
+) -> Option<String> {
+    let html = net::get(movie_page_url, &req(cookie))
+        .await
+        .filter(|h| !h.is_empty())?;
     let v = rx::group_i(&html, r#"href="(/V/\?[^"]+)""#, 1);
     if !v.is_empty() {
-        return Some(if v.starts_with("http") { v } else { format!("{}{v}", host.trim_end_matches('/')) });
+        return Some(if v.starts_with("http") {
+            v
+        } else {
+            format!("{}{v}", host.trim_end_matches('/'))
+        });
     }
     let id = parser::try_extract_play_movie_or_episode_id(&html)?;
-    let search = net::get(&format!("{host}/v_search.php?a={id}"), &req(cookie)).await.filter(|h| !h.is_empty())?;
+    let search = net::get(&format!("{host}/v_search.php?a={id}"), &req(cookie))
+        .await
+        .filter(|h| !h.is_empty())?;
     let meta = rx::groups(&search, META_REDIRECT_RE);
     if !meta[0].is_empty() {
         let u = meta[1].trim();
-        return Some(if u.starts_with("http") { u.to_string() } else { format!("{}{u}", host.trim_end_matches('/')) });
+        return Some(if u.starts_with("http") {
+            u.to_string()
+        } else {
+            format!("{}{u}", host.trim_end_matches('/'))
+        });
     }
     let href = rx::group(&search, r#"href="(/V/\?[^"]+)""#, 1);
     if !href.is_empty() {
@@ -495,24 +569,49 @@ async fn get_v_url_from_movie_page(host: &str, cookie: &Option<String>, movie_pa
 }
 
 /// Movie fallback: first available quality.
-async fn get_magnet_for_movie(host: &str, cookie: &Option<String>, movie_url: &str) -> Option<Magnet> {
-    let v = get_v_url_from_movie_page(host, cookie, movie_url).await.filter(|u| !u.is_empty())?;
-    get_magnets_from_v_page(host, cookie, &v).await.into_iter().next()
+async fn get_magnet_for_movie(
+    host: &str,
+    cookie: &Option<String>,
+    movie_url: &str,
+) -> Option<Magnet> {
+    let v = get_v_url_from_movie_page(host, cookie, movie_url)
+        .await
+        .filter(|u| !u.is_empty())?;
+    get_magnets_from_v_page(host, cookie, &v)
+        .await
+        .into_iter()
+        .next()
 }
 
 /// Download the 1080p / 2160p torrents listed on a V-page and convert them to magnets.
-async fn parse_v_page_quality_links(host: &str, cookie: &Option<String>, search_html: &str) -> Vec<Magnet> {
-    let links: Vec<(String, String)> =
-        parser::parse_v_page_quality_link_urls(search_html).into_iter().filter(|x| parser::is_preferred_quality(&x.1)).collect();
+async fn parse_v_page_quality_links(
+    host: &str,
+    cookie: &Option<String>,
+    search_html: &str,
+) -> Vec<Magnet> {
+    let links: Vec<(String, String)> = parser::parse_v_page_quality_link_urls(search_html)
+        .into_iter()
+        .filter(|x| parser::is_preferred_quality(&x.1))
+        .collect();
     let mut results = Vec::new();
     let delay = conf().Lostfilm.parse_delay().min(2000);
     for (torrent_url, quality) in links {
         if delay > 0 && !results.is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(delay as u64)).await;
         }
-        let r = Req::new().cookie_opt(cookie.clone()).referer(format!("{host}/")).timeout(30);
-        let Some(data) = net::download(&torrent_url, &r).await.filter(|d| !d.is_empty()) else { continue };
-        let Some(magnet) = bencode::magnet(&data).filter(|m| !m.is_empty()) else { continue };
+        let r = Req::new()
+            .cookie_opt(cookie.clone())
+            .referer(format!("{host}/"))
+            .timeout(30);
+        let Some(data) = net::download(&torrent_url, &r)
+            .await
+            .filter(|d| !d.is_empty())
+        else {
+            continue;
+        };
+        let Some(magnet) = bencode::magnet(&data).filter(|m| !m.is_empty()) else {
+            continue;
+        };
         let size_name = bencode::size_name(&data).unwrap_or_default();
         results.push((magnet, parser::normalize_quality(&quality), size_name));
     }
@@ -520,13 +619,22 @@ async fn parse_v_page_quality_links(host: &str, cookie: &Option<String>, search_
 }
 
 /// V-page html (direct url or through `v_search.php?a=`), following meta/JS redirects once.
-async fn fetch_v_page_html(host: &str, cookie: &Option<String>, v_page_url: Option<&str>, episode_id: Option<&str>) -> Option<String> {
+async fn fetch_v_page_html(
+    host: &str,
+    cookie: &Option<String>,
+    v_page_url: Option<&str>,
+    episode_id: Option<&str>,
+) -> Option<String> {
     let h = host.trim_end_matches('/');
     let search_html = if let Some(id) = episode_id.filter(|s| !s.is_empty()) {
-        net::get(&format!("{host}/v_search.php?a={id}"), &req(cookie)).await.filter(|s| !s.is_empty())?
+        net::get(&format!("{host}/v_search.php?a={id}"), &req(cookie))
+            .await
+            .filter(|s| !s.is_empty())?
     } else if let Some(v) = v_page_url.filter(|s| !s.is_empty()) {
         let url = absolutize(host, v);
-        net::get(&url, &req(cookie).referer(format!("{host}/"))).await.filter(|s| !s.is_empty())?
+        net::get(&url, &req(cookie).referer(format!("{host}/")))
+            .await
+            .filter(|s| !s.is_empty())?
     } else {
         return None;
     };
@@ -540,7 +648,9 @@ async fn fetch_v_page_html(host: &str, cookie: &Option<String>, v_page_url: Opti
         v_url = meta[1].trim().to_string();
     }
     if v_url.is_empty() {
-        v_url = rx::group(&search_html, r#"href="(/V/\?[^"]+)""#, 1).trim().to_string();
+        v_url = rx::group(&search_html, r#"href="(/V/\?[^"]+)""#, 1)
+            .trim()
+            .to_string();
     }
     let has_cookie = cookie.as_deref().map(|c| !is_blank(c)).unwrap_or(false);
     if v_url.is_empty() {
@@ -552,26 +662,42 @@ async fn fetch_v_page_html(host: &str, cookie: &Option<String>, v_page_url: Opti
     if v_url.starts_with('/') {
         v_url = format!("{h}{v_url}");
     }
-    let html = net::get(&v_url, &req(cookie).referer(format!("{host}/"))).await.unwrap_or_default();
+    let html = net::get(&v_url, &req(cookie).referer(format!("{host}/")))
+        .await
+        .unwrap_or_default();
     if has_cookie && !html.is_empty() && !html.contains("inner-box--link") {
         log("auth/V-page: final HTML missing inner-box--link (cookie expired?)");
     }
     Some(html)
 }
 
-async fn get_magnets_for_episode(host: &str, cookie: &Option<String>, episode_url: &str) -> Vec<Magnet> {
-    let html = net::get(episode_url, &req(cookie)).await.unwrap_or_default();
+async fn get_magnets_for_episode(
+    host: &str,
+    cookie: &Option<String>,
+    episode_url: &str,
+) -> Vec<Magnet> {
+    let html = net::get(episode_url, &req(cookie))
+        .await
+        .unwrap_or_default();
     if html.is_empty() {
-        log(format!("      GetMagnetsForEpisode: empty episode page {episode_url}"));
+        log(format!(
+            "      GetMagnetsForEpisode: empty episode page {episode_url}"
+        ));
         return Vec::new();
     }
     let Some(episode_id) = parser::try_extract_play_episode_id(&html) else {
-        log(format!("      GetMagnetsForEpisode: no PlayEpisode in {episode_url}"));
+        log(format!(
+            "      GetMagnetsForEpisode: no PlayEpisode in {episode_url}"
+        ));
         return Vec::new();
     };
-    log(format!("      GetMagnetsForEpisode: episodeId={episode_id}"));
+    log(format!(
+        "      GetMagnetsForEpisode: episodeId={episode_id}"
+    ));
 
-    let search_html = fetch_v_page_html(host, cookie, None, Some(&episode_id)).await.unwrap_or_default();
+    let search_html = fetch_v_page_html(host, cookie, None, Some(&episode_id))
+        .await
+        .unwrap_or_default();
     if search_html.is_empty() {
         log(format!("      GetMagnetsForEpisode: empty V-page response for {episode_url} (no authorization?)"));
         return Vec::new();
@@ -587,13 +713,26 @@ async fn get_magnets_for_episode(host: &str, cookie: &Option<String>, episode_ur
     parse_v_page_quality_links(host, cookie, &search_html).await
 }
 
-async fn get_magnet_first_quality(host: &str, cookie: &Option<String>, episode_url: &str) -> Option<Magnet> {
-    get_magnets_for_episode(host, cookie, episode_url).await.into_iter().next()
+async fn get_magnet_first_quality(
+    host: &str,
+    cookie: &Option<String>,
+    episode_url: &str,
+) -> Option<Magnet> {
+    get_magnets_for_episode(host, cookie, episode_url)
+        .await
+        .into_iter()
+        .next()
 }
 
 /// Direct V-page (e.g. `/V/?c=589&s=4&e=999`) → 1080p / 2160p magnets.
-async fn get_magnets_from_v_page(host: &str, cookie: &Option<String>, v_page_url: &str) -> Vec<Magnet> {
-    let html = fetch_v_page_html(host, cookie, Some(v_page_url), None).await.unwrap_or_default();
+async fn get_magnets_from_v_page(
+    host: &str,
+    cookie: &Option<String>,
+    v_page_url: &str,
+) -> Vec<Magnet> {
+    let html = fetch_v_page_html(host, cookie, Some(v_page_url), None)
+        .await
+        .unwrap_or_default();
     if html.is_empty() || !html.contains("inner-box--link") {
         return Vec::new();
     }
@@ -645,5 +784,9 @@ async fn h_verify(Query(q): Query<SeriesQ>) -> Json<Value> {
 }
 
 async fn h_stats() -> Json<Value> {
-    Json(tokio::task::spawn_blocking(get_stats).await.unwrap_or_else(|_| json!({})))
+    Json(
+        tokio::task::spawn_blocking(get_stats)
+            .await
+            .unwrap_or_else(|_| json!({})),
+    )
 }

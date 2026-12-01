@@ -41,7 +41,10 @@ fn first_number(s: &str) -> Option<u64> {
 /// `memory.max` / `memory.limit_in_bytes`: `None` when unlimited or absent.
 fn cgroup_limit() -> Option<u64> {
     let v2 = read("/sys/fs/cgroup/memory.max").and_then(|s| s.trim().parse::<u64>().ok());
-    let v1 = || read("/sys/fs/cgroup/memory/memory.limit_in_bytes").and_then(|s| s.trim().parse::<u64>().ok());
+    let v1 = || {
+        read("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    };
     v2.or_else(v1).filter(|n| *n < (1u64 << 60))
 }
 
@@ -104,7 +107,10 @@ fn loadavg() -> Option<[f64; 3]> {
 
 /// Free / total bytes of the filesystem holding `Data` (`df -Pk`).
 fn disk() -> Option<(u64, u64)> {
-    let out = std::process::Command::new("df").args(["-Pk", "Data"]).output().ok()?;
+    let out = std::process::Command::new("df")
+        .args(["-Pk", "Data"])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -117,8 +123,12 @@ fn disk() -> Option<(u64, u64)> {
 }
 
 fn process_and_host() -> Value {
-    let (mem_total, mem_avail) = meminfo().map(|(t, a)| (Some(t), Some(a))).unwrap_or((None, None));
-    let (disk_free, disk_total) = disk().map(|(f, t)| (Some(f), Some(t))).unwrap_or((None, None));
+    let (mem_total, mem_avail) = meminfo()
+        .map(|(t, a)| (Some(t), Some(a)))
+        .unwrap_or((None, None));
+    let (disk_free, disk_total) = disk()
+        .map(|(f, t)| (Some(f), Some(t)))
+        .unwrap_or((None, None));
     json!({
         "process": {
             "rss": rss_bytes(),
@@ -158,9 +168,13 @@ pub struct Container {
 #[cfg(unix)]
 async fn docker_get(path: &str) -> Result<String, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut s = tokio::net::UnixStream::connect(DOCKER_SOCKET).await.map_err(|e| e.to_string())?;
+    let mut s = tokio::net::UnixStream::connect(DOCKER_SOCKET)
+        .await
+        .map_err(|e| e.to_string())?;
     let req = format!("GET {path} HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n");
-    s.write_all(req.as_bytes()).await.map_err(|e| e.to_string())?;
+    s.write_all(req.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).await.map_err(|e| e.to_string())?;
     parse_http(&buf)
@@ -173,15 +187,31 @@ async fn docker_get(_path: &str) -> Result<String, String> {
 
 /// Split status/headers/body; decode `Transfer-Encoding: chunked`; error on non-2xx.
 fn parse_http(raw: &[u8]) -> Result<String, String> {
-    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("bad response")?;
     let head = String::from_utf8_lossy(&raw[..sep]).to_string();
     let body = &raw[sep + 4..];
-    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let chunked = head.to_ascii_lowercase().contains("transfer-encoding: chunked");
-    let body = if chunked { dechunk(body) } else { body.to_vec() };
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let chunked = head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked");
+    let body = if chunked {
+        dechunk(body)
+    } else {
+        body.to_vec()
+    };
     let text = String::from_utf8_lossy(&body).to_string();
     if !(200..300).contains(&status) {
-        return Err(format!("docker api {status}: {}", text.chars().take(120).collect::<String>()));
+        return Err(format!(
+            "docker api {status}: {}",
+            text.chars().take(120).collect::<String>()
+        ));
     }
     Ok(text)
 }
@@ -190,7 +220,8 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(nl) = b.windows(2).position(|w| w == b"\r\n") {
         let size_line = String::from_utf8_lossy(&b[..nl]);
-        let size = usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("0"), 16).unwrap_or(0);
+        let size = usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("0"), 16)
+            .unwrap_or(0);
         b = &b[nl + 2..];
         if size == 0 || b.len() < size {
             break;
@@ -207,7 +238,10 @@ fn docker_cpu_percent(st: &Value) -> Option<f64> {
     let pre = st["precpu_stats"]["cpu_usage"]["total_usage"].as_f64()?;
     let sys = st["cpu_stats"]["system_cpu_usage"].as_f64()?;
     let presys = st["precpu_stats"]["system_cpu_usage"].as_f64()?;
-    let ncpu = st["cpu_stats"]["online_cpus"].as_f64().filter(|n| *n > 0.0).unwrap_or(1.0);
+    let ncpu = st["cpu_stats"]["online_cpus"]
+        .as_f64()
+        .filter(|n| *n > 0.0)
+        .unwrap_or(1.0);
     let (d, ds) = (cpu - pre, sys - presys);
     if d <= 0.0 || ds <= 0.0 {
         return Some(0.0);
@@ -219,7 +253,10 @@ fn docker_cpu_percent(st: &Value) -> Option<f64> {
 fn docker_mem(st: &Value) -> (Option<u64>, Option<u64>) {
     let m = &st["memory_stats"];
     let usage = m["usage"].as_u64().map(|u| {
-        let cache = m["stats"]["inactive_file"].as_u64().or_else(|| m["stats"]["total_inactive_file"].as_u64()).unwrap_or(0);
+        let cache = m["stats"]["inactive_file"]
+            .as_u64()
+            .or_else(|| m["stats"]["total_inactive_file"].as_u64())
+            .unwrap_or(0);
         u.saturating_sub(cache)
     });
     let limit = m["limit"].as_u64().filter(|l| *l < (1u64 << 60));
@@ -227,7 +264,13 @@ fn docker_mem(st: &Value) -> (Option<u64>, Option<u64>) {
 }
 
 pub fn container_from(list_entry: &Value, stats: Option<&Value>) -> Container {
-    let name = list_entry["Names"].as_array().and_then(|a| a.first()).and_then(|n| n.as_str()).unwrap_or("").trim_start_matches('/').to_string();
+    let name = list_entry["Names"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|n| n.as_str())
+        .unwrap_or("")
+        .trim_start_matches('/')
+        .to_string();
     let (mem_usage, mem_limit) = stats.map(docker_mem).unwrap_or((None, None));
     Container {
         name,
@@ -245,11 +288,12 @@ async fn docker() -> Value {
     if !Path::new(DOCKER_SOCKET).exists() {
         return json!({ "available": false });
     }
-    let list = match tokio::time::timeout(DOCKER_TIMEOUT, docker_get("/containers/json?all=1")).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return json!({ "available": false, "error": e }),
-        Err(_) => return json!({ "available": false, "error": "docker api timeout" }),
-    };
+    let list =
+        match tokio::time::timeout(DOCKER_TIMEOUT, docker_get("/containers/json?all=1")).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return json!({ "available": false, "error": e }),
+            Err(_) => return json!({ "available": false, "error": "docker api timeout" }),
+        };
     let entries: Vec<Value> = serde_json::from_str(&list).unwrap_or_default();
     let entries: Vec<Value> = entries.into_iter().take(MAX_CONTAINERS).collect();
     let stats = futures::future::join_all(entries.iter().map(|e| async move {
@@ -257,12 +301,27 @@ async fn docker() -> Value {
             return None;
         }
         let id = e["Id"].as_str()?;
-        let s = tokio::time::timeout(DOCKER_TIMEOUT, docker_get(&format!("/containers/{id}/stats?stream=false"))).await.ok()?.ok()?;
+        let s = tokio::time::timeout(
+            DOCKER_TIMEOUT,
+            docker_get(&format!("/containers/{id}/stats?stream=false")),
+        )
+        .await
+        .ok()?
+        .ok()?;
         serde_json::from_str::<Value>(&s).ok()
     }))
     .await;
-    let mut containers: Vec<Container> = entries.iter().zip(stats.iter()).map(|(e, s)| container_from(e, s.as_ref())).collect();
-    containers.sort_by(|a, b| b.mem_usage.unwrap_or(0).cmp(&a.mem_usage.unwrap_or(0)).then_with(|| a.name.cmp(&b.name)));
+    let mut containers: Vec<Container> = entries
+        .iter()
+        .zip(stats.iter())
+        .map(|(e, s)| container_from(e, s.as_ref()))
+        .collect();
+    containers.sort_by(|a, b| {
+        b.mem_usage
+            .unwrap_or(0)
+            .cmp(&a.mem_usage.unwrap_or(0))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     json!({ "available": true, "containers": containers })
 }
 
@@ -273,7 +332,8 @@ struct Cached {
     value: Value,
 }
 
-static CACHE: Lazy<tokio::sync::Mutex<Option<Cached>>> = Lazy::new(|| tokio::sync::Mutex::new(None));
+static CACHE: Lazy<tokio::sync::Mutex<Option<Cached>>> =
+    Lazy::new(|| tokio::sync::Mutex::new(None));
 
 /// The full snapshot, at most once per [`CACHE_SECS`].
 pub async fn snapshot() -> Value {
@@ -283,16 +343,24 @@ pub async fn snapshot() -> Value {
             return c.value.clone();
         }
     }
-    let mut v = tokio::task::spawn_blocking(process_and_host).await.unwrap_or(Value::Null);
+    let mut v = tokio::task::spawn_blocking(process_and_host)
+        .await
+        .unwrap_or(Value::Null);
     v["docker"] = docker().await;
     v["at"] = json!(chrono::Utc::now());
-    *g = Some(Cached { at: Instant::now(), value: v.clone() });
+    *g = Some(Cached {
+        at: Instant::now(),
+        value: v.clone(),
+    });
     v
 }
 
 /// Last snapshot without refreshing (for health signals), `None` before the first request.
 pub fn last() -> Option<Value> {
-    CACHE.try_lock().ok().and_then(|g| g.as_ref().map(|c| c.value.clone()))
+    CACHE
+        .try_lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| c.value.clone()))
 }
 
 #[cfg(test)]
@@ -305,7 +373,11 @@ mod tests {
         assert_eq!(parse_http(raw).unwrap(), "[{\"a\":1}]");
         let plain = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
         assert_eq!(parse_http(plain).unwrap(), "{}");
-        assert!(parse_http(b"HTTP/1.1 404 Not Found\r\n\r\nno such container").unwrap_err().contains("404"));
+        assert!(
+            parse_http(b"HTTP/1.1 404 Not Found\r\n\r\nno such container")
+                .unwrap_err()
+                .contains("404")
+        );
     }
 
     #[test]
@@ -321,7 +393,10 @@ mod tests {
         assert_eq!(c.mem_usage, Some(1_000_000_000));
         assert_eq!(c.mem_limit, Some(6_442_450_944));
         assert_eq!(c.cpu_percent, Some(100.0));
-        let stopped = container_from(&json!({ "Names": ["/warp"], "State": "exited", "Status": "Exited (0)" }), None);
+        let stopped = container_from(
+            &json!({ "Names": ["/warp"], "State": "exited", "Status": "Exited (0)" }),
+            None,
+        );
         assert_eq!((stopped.mem_usage, stopped.cpu_percent), (None, None));
     }
 

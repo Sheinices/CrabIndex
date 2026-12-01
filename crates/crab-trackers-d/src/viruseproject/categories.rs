@@ -12,11 +12,31 @@ pub struct ViruseprojectCategory {
 
 /// Categories in crawl order.
 pub const MAP: &[ViruseprojectCategory] = &[
-    ViruseprojectCategory { slug: "serials", types: &["serial"], page_step: 10 },
-    ViruseprojectCategory { slug: "movies", types: &["movie"], page_step: 10 },
-    ViruseprojectCategory { slug: "documentary", types: &["docuserial", "documovie"], page_step: 6 },
-    ViruseprojectCategory { slug: "cartoons", types: &["multfilm", "multserial"], page_step: 6 },
-    ViruseprojectCategory { slug: "reality-show", types: &["tvshow"], page_step: 6 },
+    ViruseprojectCategory {
+        slug: "serials",
+        types: &["serial"],
+        page_step: 10,
+    },
+    ViruseprojectCategory {
+        slug: "movies",
+        types: &["movie"],
+        page_step: 10,
+    },
+    ViruseprojectCategory {
+        slug: "documentary",
+        types: &["docuserial", "documovie"],
+        page_step: 6,
+    },
+    ViruseprojectCategory {
+        slug: "cartoons",
+        types: &["multfilm", "multserial"],
+        page_step: 6,
+    },
+    ViruseprojectCategory {
+        slug: "reality-show",
+        types: &["tvshow"],
+        page_step: 6,
+    },
 ];
 
 pub fn ids() -> impl Iterator<Item = &'static str> {

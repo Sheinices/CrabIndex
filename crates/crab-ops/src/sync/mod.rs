@@ -94,16 +94,27 @@ pub fn router() -> Router {
 /// unknown or revoked key is refused; without a key the request passes unless
 /// `syncRequireKey` is on.
 async fn sync_gate(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let ip = peers::client_ip(req.headers(), req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = peers::client_ip(
+        req.headers(),
+        req.extensions().get::<ConnectInfo<SocketAddr>>(),
+    );
     match keys::check(req.headers(), req.uri().query(), &ip) {
         keys::Access::Named(name) => peers::note_name(&ip, &name),
         keys::Access::Rejected => {
             log::warn(cat::SYNC, format!("{ip}: sync key rejected"));
-            return (StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": "sync key rejected" }))).into_response();
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(json!({ "error": "sync key rejected" })),
+            )
+                .into_response();
         }
         keys::Access::Anonymous => {
             if conf().syncRequireKey {
-                return (StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": "sync key required (X-CrabIndex-Key)" }))).into_response();
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({ "error": "sync key required (X-CrabIndex-Key)" })),
+                )
+                    .into_response();
             }
         }
     }
@@ -173,7 +184,9 @@ pub fn spawn_workers(shutdown: CancellationToken) {
 
 /// Clients that pulled from this host (admin panel, section "Clients").
 async fn cron_peers() -> axum::Json<serde_json::Value> {
-    axum::Json(json!({ "ok": true, "opensync": conf().opensync, "requireKey": conf().syncRequireKey, "staleHours": conf().syncClientStaleHours, "peers": peers::list() }))
+    axum::Json(
+        json!({ "ok": true, "opensync": conf().opensync, "requireKey": conf().syncRequireKey, "staleHours": conf().syncClientStaleHours, "peers": peers::list() }),
+    )
 }
 
 /// Start an integrity check against `syncapi` now: `ok` / `work` / `disabled`.
@@ -182,7 +195,9 @@ async fn cron_check() -> String {
 }
 
 async fn cron_check_status() -> axum::Json<serde_json::Value> {
-    axum::Json(json!({ "ok": true, "running": check::is_running(), "progress": check::progress(), "last": check::last_report() }))
+    axum::Json(
+        json!({ "ok": true, "running": check::is_running(), "progress": check::progress(), "last": check::last_report() }),
+    )
 }
 
 /// `[[key, fileTime], ...]` for every bucket: the integrity check on a client compares it with
@@ -191,7 +206,11 @@ async fn fdb_digest(headers: HeaderMap, peer: Option<ConnectInfo<SocketAddr>>) -
     if !conf().opensync {
         return axum::Json(json!({ "count": 0, "buckets": [] })).into_response();
     }
-    peers::record(&peers::client_ip(&headers, peer.as_ref()), &peers::client_version(&headers), peers::Hit::Digest);
+    peers::record(
+        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_version(&headers),
+        peers::Hit::Digest,
+    );
     let res = tokio::task::spawn_blocking(|| {
         let snap = fdb::master_db_snapshot();
         let buckets: Vec<(String, i64)> = snap.into_iter().map(|(k, s)| (k, s.fileTime)).collect();
@@ -199,7 +218,11 @@ async fn fdb_digest(headers: HeaderMap, peer: Option<ConnectInfo<SocketAddr>>) -
     })
     .await;
     match res {
-        Ok(Ok(body)) => ([(header::CONTENT_TYPE, "application/json; charset=utf-8")], body).into_response(),
+        Ok(Ok(body)) => (
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            body,
+        )
+            .into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -209,22 +232,43 @@ async fn fdb_digest(headers: HeaderMap, peer: Option<ConnectInfo<SocketAddr>>) -
 /// drop local rows of that tracker the bucket no longer contains.
 pub fn served_trackers() -> Vec<String> {
     let c = conf();
-    let disabled: Vec<String> = c.disable_trackers.iter().map(|d| d.to_lowercase()).collect();
+    let disabled: Vec<String> = c
+        .disable_trackers
+        .iter()
+        .map(|d| d.to_lowercase())
+        .collect();
     let source: Vec<String> = match c.synctrackers.as_ref() {
         Some(list) => list.iter().map(|s| s.trim().to_lowercase()).collect(),
-        None => crab_core::config::TRACKER_SLUGS.iter().map(|s| s.to_string()).collect(),
+        None => crab_core::config::TRACKER_SLUGS
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
     };
-    let mut out: Vec<String> = source.into_iter().filter(|s| !s.is_empty() && !disabled.contains(s)).collect();
+    let mut out: Vec<String> = source
+        .into_iter()
+        .filter(|s| !s.is_empty() && !disabled.contains(s))
+        .collect();
     out.sort();
     out.dedup();
     out
 }
 
-async fn sync_conf(headers: HeaderMap, peer: Option<ConnectInfo<SocketAddr>>) -> axum::Json<serde_json::Value> {
-    peers::record(&peers::client_ip(&headers, peer.as_ref()), &peers::client_version(&headers), peers::Hit::Conf { status: peers::client_status(&headers) });
+async fn sync_conf(
+    headers: HeaderMap,
+    peer: Option<ConnectInfo<SocketAddr>>,
+) -> axum::Json<serde_json::Value> {
+    peers::record(
+        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_version(&headers),
+        peers::Hit::Conf {
+            status: peers::client_status(&headers),
+        },
+    );
     // `count` lets a client show how full its copy is versus this host (admin progress only).
     let count = crab_core::index::current_len().unwrap_or(0);
-    axum::Json(json!({ "fbd": true, "spidr": true, "version": 2, "count": count, "trackers": served_trackers() }))
+    axum::Json(
+        json!({ "fbd": true, "spidr": true, "version": 2, "count": count, "trackers": served_trackers() }),
+    )
 }
 
 #[derive(Serialize)]
@@ -261,11 +305,23 @@ pub fn fdb_key_items(key: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-async fn fdb_key(headers: HeaderMap, peer: Option<ConnectInfo<SocketAddr>>, q: Query<HashMap<String, String>>) -> Response {
+async fn fdb_key(
+    headers: HeaderMap,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    q: Query<HashMap<String, String>>,
+) -> Response {
     let p = Params::from_query(q);
-    peers::record(&peers::client_ip(&headers, peer.as_ref()), &peers::client_version(&headers), peers::Hit::Bucket);
+    peers::record(
+        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_version(&headers),
+        peers::Hit::Bucket,
+    );
     if !conf().opensync {
-        return ([(header::CONTENT_TYPE, "application/json; charset=utf-8")], "[]").into_response();
+        return (
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            "[]",
+        )
+            .into_response();
     }
     let Some(key) = p.str("key").map(|s| s.to_string()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -287,11 +343,21 @@ pub struct TorrentsPage {
 
 /// Minimal row sent in spidr mode (or for rows older than `start`): sid/pir/url only.
 fn slim_row(t: &TorrentDetails) -> TorrentDetails {
-    TorrentDetails { sid: t.sid, pir: t.pir, url: t.url.clone(), ..Default::default() }
+    TorrentDetails {
+        sid: t.sid,
+        pir: t.pir,
+        url: t.url.clone(),
+        ..Default::default()
+    }
 }
 
 /// Build one `/sync/fdb/torrents` page from an ordered masterDb snapshot.
-pub fn build_torrents_page(master: &[(String, MasterDbShard)], time: i64, start: i64, spidr: bool) -> TorrentsPage {
+pub fn build_torrents_page(
+    master: &[(String, MasterDbShard)],
+    time: i64,
+    start: i64,
+    spidr: bool,
+) -> TorrentsPage {
     let c = conf();
     let mut nextread = false;
     let mut countread = 0i32;
@@ -328,7 +394,11 @@ pub fn build_torrents_page(master: &[(String, MasterDbShard)], time: i64, start:
             countread += torrents.len() as i32;
             collections.push(Collection {
                 Key: key.clone(),
-                Value: SyncValue { time: shard.updateTime, fileTime: shard.fileTime, torrents },
+                Value: SyncValue {
+                    time: shard.updateTime,
+                    fileTime: shard.fileTime,
+                    torrents,
+                },
             });
         }
 
@@ -338,15 +408,31 @@ pub fn build_torrents_page(master: &[(String, MasterDbShard)], time: i64, start:
         }
     }
 
-    TorrentsPage { nextread, countread, take: TAKE, collections }
+    TorrentsPage {
+        nextread,
+        countread,
+        take: TAKE,
+        collections,
+    }
 }
 
-async fn fdb_torrents(headers: HeaderMap, peer: Option<ConnectInfo<SocketAddr>>, q: Query<HashMap<String, String>>) -> Response {
+async fn fdb_torrents(
+    headers: HeaderMap,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    q: Query<HashMap<String, String>>,
+) -> Response {
     let p = Params::from_query(q);
     let time = p.i64("time", 0);
     let start = p.i64("start", -1);
     let spidr = p.bool("spidr", false);
-    peers::record(&peers::client_ip(&headers, peer.as_ref()), &peers::client_version(&headers), peers::Hit::Torrents { cursor: time, spidr });
+    peers::record(
+        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_version(&headers),
+        peers::Hit::Torrents {
+            cursor: time,
+            spidr,
+        },
+    );
 
     if !conf().opensync || time == 0 {
         return axum::Json(json!({ "nextread": false, "collections": [] })).into_response();

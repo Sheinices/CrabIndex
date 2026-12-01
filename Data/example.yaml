@@ -178,7 +178,7 @@ logging:
   tracksConsoleDetail: false
   cronSkipFastMs: 100
   files: true # те же строки, что в консоли, в Data/log/app.log и sync.log (видны в админке)
-  fileMaxMb: 20 # ротация в app.1.log / sync.1.log
+  fileMaxMb: 20 # app.log, tracks.log и журналы парсеров, по одной предыдущей копии
   categories:
     parsers: None # parser detail → Data/log/{tracker}.log only
 

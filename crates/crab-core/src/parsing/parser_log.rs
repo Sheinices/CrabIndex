@@ -3,11 +3,8 @@
 
 //! Per-tracker parser log files `Data/log/{tracker}.log`.
 
-use std::io::Write;
-
 use crate::models::TorrentDetails;
 
-const LOG_DIR: &str = "Data/log";
 const MAX_NAME_LENGTH: usize = 50;
 const MAX_TITLE_LENGTH: usize = 60;
 
@@ -17,7 +14,13 @@ fn sanitize(tracker: &str) -> String {
     }
     let s: String = tracker
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let s = s.trim_start_matches('.').to_string();
     if s.is_empty() {
@@ -31,13 +34,16 @@ fn append(tracker: &str, line: &str) {
     if !crate::conf().tracker_log_enabled(tracker) {
         return;
     }
-    let _ = std::fs::create_dir_all(LOG_DIR);
-    let path = format!("{LOG_DIR}/{}.log", sanitize(tracker));
-    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        Ok(mut f) => {
-            let _ = writeln!(f, "[{}] {line}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
-        }
-        Err(e) => crate::log::error(crate::log::cat::PARSER, format!("I/O error while writing tracker log for '{tracker}': {e}")),
+    let name = format!("{}.log", sanitize(tracker));
+    let entry = format!(
+        "[{}] {line}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+    );
+    if let Err(e) = crate::log::append_worker_line(&name, &entry) {
+        crate::log::error(
+            crate::log::cat::PARSER,
+            format!("Writing {name} failed: {e}"),
+        );
     }
 }
 
@@ -56,7 +62,14 @@ pub fn write_kv(tracker: &str, message: &str, data: &[(String, String)]) {
     append(tracker, &format!("{message} | {}", kv.join(", ")));
 }
 
-pub fn write_stats(tracker: &str, message: &str, parsed: i32, processed: i32, updated: i32, failed: i32) {
+pub fn write_stats(
+    tracker: &str,
+    message: &str,
+    parsed: i32,
+    processed: i32,
+    updated: i32,
+    failed: i32,
+) {
     let mut d = Vec::new();
     if parsed > 0 {
         d.push(("parsed".to_string(), parsed.to_string()));
@@ -109,10 +122,16 @@ fn torrent_data(action: &str, t: &TorrentDetails, reason: Option<&str>) -> Vec<(
         d.push(("magnet".into(), if h.is_empty() { "yes".into() } else { h }));
     }
     if !crate::time::is_min(&t.createTime) {
-        d.push(("createTime".into(), t.createTime.format("%Y-%m-%d").to_string()));
+        d.push((
+            "createTime".into(),
+            t.createTime.format("%Y-%m-%d").to_string(),
+        ));
     }
     if !crate::time::is_min(&t.updateTime) {
-        d.push(("updateTime".into(), t.updateTime.format("%Y-%m-%d %H:%M:%S").to_string()));
+        d.push((
+            "updateTime".into(),
+            t.updateTime.format("%Y-%m-%d %H:%M:%S").to_string(),
+        ));
     }
     if !t.sizeName.trim().is_empty() {
         d.push(("size".into(), t.sizeName.clone()));
@@ -128,13 +147,25 @@ pub fn write_added(tracker: &str, t: &TorrentDetails) {
 }
 
 pub fn write_updated(tracker: &str, t: &TorrentDetails, reason: Option<&str>) {
-    write_kv(tracker, "Torrent updated", &torrent_data("updated", t, reason));
+    write_kv(
+        tracker,
+        "Torrent updated",
+        &torrent_data("updated", t, reason),
+    );
 }
 
 pub fn write_skipped(tracker: &str, t: &TorrentDetails, reason: Option<&str>) {
-    write_kv(tracker, "Torrent skipped", &torrent_data("skipped", t, reason));
+    write_kv(
+        tracker,
+        "Torrent skipped",
+        &torrent_data("skipped", t, reason),
+    );
 }
 
 pub fn write_failed(tracker: &str, t: &TorrentDetails, reason: Option<&str>) {
-    write_kv(tracker, "Torrent failed", &torrent_data("failed", t, reason));
+    write_kv(
+        tracker,
+        "Torrent failed",
+        &torrent_data("failed", t, reason),
+    );
 }

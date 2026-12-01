@@ -78,11 +78,17 @@ impl IpNet {
         match addr {
             IpAddr::V4(v4) => {
                 let p = prefix.min(32);
-                IpNet { addr: IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask32(p))), prefix: p }
+                IpNet {
+                    addr: IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask32(p))),
+                    prefix: p,
+                }
             }
             IpAddr::V6(v6) => {
                 let p = prefix.min(128);
-                IpNet { addr: IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask128(p))), prefix: p }
+                IpNet {
+                    addr: IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask128(p))),
+                    prefix: p,
+                }
             }
         }
     }
@@ -129,7 +135,10 @@ impl fmt::Display for IpNet {
 
 /// `127.0.0.0/8` and `::1`.
 pub fn loopback_nets() -> [IpNet; 2] {
-    [IpNet::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)), 8), IpNet::host(IpAddr::V6(Ipv6Addr::LOCALHOST))]
+    [
+        IpNet::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)), 8),
+        IpNet::host(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+    ]
 }
 
 pub fn is_loopback(ip: IpAddr) -> bool {
@@ -146,15 +155,44 @@ mod tests {
 
     #[test]
     fn parse_and_canonical_form() {
-        assert_eq!(IpNet::parse("203.0.113.7").unwrap().to_string(), "203.0.113.7");
-        assert_eq!(IpNet::parse(" 198.51.100.77/24 ").unwrap().to_string(), "198.51.100.0/24");
+        assert_eq!(
+            IpNet::parse("203.0.113.7").unwrap().to_string(),
+            "203.0.113.7"
+        );
+        assert_eq!(
+            IpNet::parse(" 198.51.100.77/24 ").unwrap().to_string(),
+            "198.51.100.0/24"
+        );
         assert_eq!(IpNet::parse("10.0.0.1/32").unwrap().to_string(), "10.0.0.1");
         assert_eq!(IpNet::parse("0.0.0.0/0").unwrap().to_string(), "0.0.0.0/0");
-        assert_eq!(IpNet::parse("2001:DB8::1").unwrap().to_string(), "2001:db8::1");
-        assert_eq!(IpNet::parse("2001:db8:abcd::5/48").unwrap().to_string(), "2001:db8:abcd::/48");
-        assert_eq!(IpNet::parse("::ffff:192.0.2.9").unwrap().to_string(), "192.0.2.9");
-        assert_eq!(IpNet::parse("::ffff:192.0.2.0/120").unwrap().to_string(), "192.0.2.0/24");
-        for bad in ["", "x", "1.2.3", "1.2.3.4/33", "1.2.3.4/", "1.2.3.4/-1", "1.2.3.4/+8", "::1/129", "1.2.3.4/8/8", "[::1]"] {
+        assert_eq!(
+            IpNet::parse("2001:DB8::1").unwrap().to_string(),
+            "2001:db8::1"
+        );
+        assert_eq!(
+            IpNet::parse("2001:db8:abcd::5/48").unwrap().to_string(),
+            "2001:db8:abcd::/48"
+        );
+        assert_eq!(
+            IpNet::parse("::ffff:192.0.2.9").unwrap().to_string(),
+            "192.0.2.9"
+        );
+        assert_eq!(
+            IpNet::parse("::ffff:192.0.2.0/120").unwrap().to_string(),
+            "192.0.2.0/24"
+        );
+        for bad in [
+            "",
+            "x",
+            "1.2.3",
+            "1.2.3.4/33",
+            "1.2.3.4/",
+            "1.2.3.4/-1",
+            "1.2.3.4/+8",
+            "::1/129",
+            "1.2.3.4/8/8",
+            "[::1]",
+        ] {
             assert!(IpNet::parse(bad).is_none(), "{bad}");
         }
     }
@@ -193,9 +231,15 @@ mod tests {
         let big = IpNet::parse("0.0.0.0/0").unwrap();
         let lo = IpNet::parse("127.0.0.1").unwrap();
         assert!(big.overlaps(&lo) && lo.overlaps(&big));
-        assert!(!IpNet::parse("128.0.0.0/1").unwrap().overlaps(&loopback_nets()[0]));
+        assert!(!IpNet::parse("128.0.0.0/1")
+            .unwrap()
+            .overlaps(&loopback_nets()[0]));
         assert!(IpNet::parse("::/0").unwrap().overlaps(&loopback_nets()[1]));
-        assert!(is_loopback(ip("127.3.4.5")) && is_loopback(ip("::1")) && is_loopback(ip("::ffff:127.0.0.1")));
+        assert!(
+            is_loopback(ip("127.3.4.5"))
+                && is_loopback(ip("::1"))
+                && is_loopback(ip("::ffff:127.0.0.1"))
+        );
         assert!(!is_loopback(ip("10.0.0.1")));
     }
 }

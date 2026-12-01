@@ -9,6 +9,7 @@
 pub mod categories;
 pub mod parser;
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::time::{Duration, Instant};
 
 use axum::extract::Query;
@@ -52,7 +53,10 @@ fn log_kv(msg: &str, data: Vec<(String, String)>) {
 }
 
 fn page_req(cookie: &Option<String>) -> Req {
-    Req::new().cp1251().cookie_opt(cookie.clone()).useproxy(useproxy())
+    Req::new()
+        .cp1251()
+        .cookie_opt(cookie.clone())
+        .useproxy(useproxy())
 }
 
 pub async fn parse(limit_page: i32) -> String {
@@ -84,11 +88,13 @@ pub async fn parse(limit_page: i32) -> String {
                 let list_url = if page <= 1 { format!("{rq_host}/{cat_path}/") } else { format!("{rq_host}/{cat_path}/page/{page}/") };
                 log_kv("Parsing list page", kv!("category" => cat_path, "page" => page, "url" => list_url));
 
+                let attempt = ListingAttempt::new(TRACKER, None);
                 let list_html = net::get(&list_url, &page_req(&cookie).referer(format!("{rq_host}/"))).await;
                 let Some(post_urls) = try_use_list_html(list_html.as_deref(), &list_url, cat_path, page, &canon_host, cookie_set) else {
                     empty_pages += 1;
                     continue;
                 };
+                attempt.finish(true);
                 fetched += post_urls.len() as i32;
 
                 for canon_post in &post_urls {
@@ -120,7 +126,14 @@ pub async fn parse(limit_page: i32) -> String {
     .await
 }
 
-fn try_use_list_html(list_html: Option<&str>, list_url: &str, cat_path: &str, page: i32, canon_host: &str, cookie_set: bool) -> Option<Vec<String>> {
+fn try_use_list_html(
+    list_html: Option<&str>,
+    list_url: &str,
+    cat_path: &str,
+    page: i32,
+    canon_host: &str,
+    cookie_set: bool,
+) -> Option<Vec<String>> {
     let html = list_html.unwrap_or("");
     if html.is_empty() {
         log_kv(
@@ -150,7 +163,7 @@ fn try_use_list_html(list_html: Option<&str>, list_url: &str, cat_path: &str, pa
                 "hasDleContent" => b(html.to_lowercase().contains("dle-content"))
             ),
         );
-        return None;
+        return html.contains("dle-content").then_some(urls);
     }
     Some(urls)
 }
@@ -164,7 +177,9 @@ async fn parse_detail_and_save(
     cookie_set: bool,
 ) -> (i32, i32, i32, i32) {
     let fetch_post_url = fetch_url(canon_post_url);
-    let post_html = net::get(&fetch_post_url, &page_req(cookie).referer(referer)).await.unwrap_or_default();
+    let post_html = net::get(&fetch_post_url, &page_req(cookie).referer(referer))
+        .await
+        .unwrap_or_default();
     if post_html.is_empty() || cf::is_challenge_body(&post_html) {
         log_kv(
             "Detail fetch failed",
@@ -190,7 +205,9 @@ async fn parse_detail_and_save(
 
     let (mut added, mut updated, mut skipped, mut failed) = (0, 0, 0, 0);
     for (key, group) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in group {
             let existing = cached(&w, &t.t.url);
             let need_magnet = match existing.as_ref() {
@@ -207,7 +224,11 @@ async fn parse_detail_and_save(
 
             if !is_blank(&t.download_id) {
                 let down_url = format!("{rq_host}/engine/gettorrent.php?id={}", t.download_id);
-                let r = Req::new().cookie_opt(cookie.clone()).referer(rq_host).useproxy(useproxy()).timeout(30);
+                let r = Req::new()
+                    .cookie_opt(cookie.clone())
+                    .referer(rq_host)
+                    .useproxy(useproxy())
+                    .timeout(30);
                 if let Some(file) = net::download(&down_url, &r).await.filter(|d| !d.is_empty()) {
                     if let Some(magnet) = bencode::magnet(&file).filter(|m| !is_blank(m)) {
                         t.t.magnet = magnet;

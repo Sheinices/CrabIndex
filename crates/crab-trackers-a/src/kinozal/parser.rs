@@ -21,7 +21,8 @@ const TRACKER_NAME: &str = "kinozal";
 const ROW_SPLIT: &str = r#"<tr class=["']?(?:first )?bg["']?>"#;
 /// `/details.php` only - `userdetails.php?id=` contains the substring `details.php?id=`.
 const TORRENT_LISTING_HREF: &str = r#"href=["']/details\.php\?id=\d+"#;
-const NAM_TORRENT_HREF: &str = r#"<td class=["']?nam["']?>\s*<a href=["']/details\.php\?id=(\d+)["']"#;
+const NAM_TORRENT_HREF: &str =
+    r#"<td class=["']?nam["']?>\s*<a href=["']/details\.php\?id=(\d+)["']"#;
 const DETAILS_ID_IN_URL: &str = r"/details\.php\?id=(\d+)";
 const HTML_TITLE: &str = r"<title>([^<]+)</title>";
 /// Digit immediately before `rel="next"` - 1-based last listing page.
@@ -43,17 +44,31 @@ pub fn parse_listing_update_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
     let raw = raw.filter(|r| !r.trim().is_empty())?;
     let raw = rx::replace(raw.trim(), "[\n\r\t ]+", " ");
 
-    if let Some(c) = rx::captures_i(&raw, "^(сегодня|вчера) в ([0-9]{2}):([0-9]{2})$") {
+    if let Some(c) = rx::captures_i(&raw, "^(сегодня|вчера) в ([0-9]{2}):([0-9]{2})$")
+    {
         let today = time::now().date_naive().and_hms_opt(0, 0, 0)?.and_utc();
-        let base = if c.get(1)?.as_str().to_lowercase() == "сегодня" { today } else { today - Duration::days(1) };
+        let base = if c.get(1)?.as_str().to_lowercase() == "сегодня" {
+            today
+        } else {
+            today - Duration::days(1)
+        };
         let hour: i64 = c.get(2)?.as_str().parse().ok()?;
         let minute: i64 = c.get(3)?.as_str().parse().ok()?;
         return Some(base + Duration::hours(hour) + Duration::minutes(minute));
     }
 
-    let a = rx::groups(&raw, r"^([0-9]{2})\.([0-9]{2})\.([0-9]{4}) в ([0-9]{2}):([0-9]{2})$");
+    let a = rx::groups(
+        &raw,
+        r"^([0-9]{2})\.([0-9]{2})\.([0-9]{4}) в ([0-9]{2}):([0-9]{2})$",
+    );
     if !a[0].is_empty() {
-        return utc_datetime(a[3].parse().ok()?, a[2].parse().ok()?, a[1].parse().ok()?, a[4].parse().ok()?, a[5].parse().ok()?);
+        return utc_datetime(
+            a[3].parse().ok()?,
+            a[2].parse().ok()?,
+            a[1].parse().ok()?,
+            a[4].parse().ok()?,
+            a[5].parse().ok()?,
+        );
     }
 
     tparse::parse_create_time(&raw, "dd.MM.yyyy")
@@ -61,7 +76,9 @@ pub fn parse_listing_update_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
     let mut torrents = Vec::new();
-    let Some(meta) = MAP.get(cat) else { return torrents };
+    let Some(meta) = MAP.get(cat) else {
+        return torrents;
+    };
 
     let html = tparse::replace_bad_names(html);
     for row in rx::split_i(&html, ROW_SPLIT).into_iter().skip(1) {
@@ -69,15 +86,27 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
             continue;
         }
 
-        let listing_time = m(&row, r#"<td class=["']?sl_p["']?>[0-9]+</td>\s*<td class=["']?s["']?>([^<]+)</td>"#, 1);
-        let Some(create_time) = parse_listing_update_time(Some(&listing_time)) else { continue };
+        let listing_time = m(
+            &row,
+            r#"<td class=["']?sl_p["']?>[0-9]+</td>\s*<td class=["']?s["']?>([^<]+)</td>"#,
+            1,
+        );
+        let Some(create_time) = parse_listing_update_time(Some(&listing_time)) else {
+            continue;
+        };
 
-        let Some(details_id) = details_id_from_row(&row) else { continue };
+        let Some(details_id) = details_id_from_row(&row) else {
+            continue;
+        };
 
         let title = m(&row, r#"class=["']?r[0-9]+["']?>([^<]+)</a>"#, 1);
         let sid = m(&row, r#"<td class=["']?sl_s["']?>([0-9]+)</td>"#, 1);
         let pir = m(&row, r#"<td class=["']?sl_p["']?>([0-9]+)</td>"#, 1);
-        let size_name = m(&row, r#"<td class=["']?s["']?>([0-9\.,]+ (МБ|ГБ|ТБ))</td>"#, 1);
+        let size_name = m(
+            &row,
+            r#"<td class=["']?s["']?>([0-9\.,]+ (МБ|ГБ|ТБ))</td>"#,
+            1,
+        );
 
         if !nb(&title) || !nb(&sid) || !nb(&pir) || !nb(&size_name) {
             continue;
@@ -116,7 +145,10 @@ type Names = (String, String, i32);
 fn parse_movie_title(title: &str) -> Names {
     // Бэд трип (Приколисты в дороге) / Bad Trip / 2020 / ДБ, СТ / WEB-DLRip (AVC)
     // Интерстеллар / Interstellar (IMAX Edition) / 2014 / ДБ / BDRip
-    let x = g(title, r"^([^\(/]+) (\([^\)/]+\) )?/ ([^\(/]+) (\([^\)/]+\) )?/ ([0-9]{4})");
+    let x = g(
+        title,
+        r"^([^\(/]+) (\([^\)/]+\) )?/ ([^\(/]+) (\([^\)/]+\) )?/ ([0-9]{4})",
+    );
     if nb(&x[1]) && nb(&x[3]) && nb(&x[5]) {
         return (x[1].clone(), x[3].clone(), year(&x[5]));
     }
@@ -124,7 +156,11 @@ fn parse_movie_title(title: &str) -> Names {
     // Голая правда / 2020 / ЛМ / WEB-DLRip
     if let Some(c) = rx::captures(title, r" / ((?:19|20)[0-9]{2}) / ") {
         if let (Some(whole), Some(y)) = (c.get(0), c.get(1)) {
-            return (title[..whole.start()].trim().to_string(), String::new(), year(y.as_str()));
+            return (
+                title[..whole.start()].trim().to_string(),
+                String::new(),
+                year(y.as_str()),
+            );
         }
     }
     (String::new(), String::new(), 0)
@@ -134,14 +170,20 @@ fn parse_serial_ru_title(title: &str, row: &str) -> Names {
     if row.contains("сезон") {
         // Сельский детектив (6 сезон: 1-2 серии из 2) / 2020 / РУ / WEB-DLRip (AVC)
         // Фитнес (Королева фитнеса) (1-4 сезон: 1-80 серии из 80) / 2018-2020 / РУ / WEB-DLRip
-        let x = g(title, r"^([^\(/]+) (\([^\)/]+\) )?\([0-9\-]+ сезоны?: [^\)/]+\) ([^/]+ )?/ ([0-9]{4})");
+        let x = g(
+            title,
+            r"^([^\(/]+) (\([^\)/]+\) )?\([0-9\-]+ сезоны?: [^\)/]+\) ([^/]+ )?/ ([0-9]{4})",
+        );
         if nb(&x[1]) && nb(&x[4]) {
             return (x[1].clone(), String::new(), year(&x[4]));
         }
         (String::new(), String::new(), 0)
     } else {
         // Авантюра на двоих (1-8 серии из 8) / 2021 / РУ /  WEBRip (AVC)
-        let x = g(title, r"^([^\(/]+) (\([^\)/]+\) )?\([^\)/]+\) ([^/]+ )?/ ([0-9]{4})");
+        let x = g(
+            title,
+            r"^([^\(/]+) (\([^\)/]+\) )?\([^\)/]+\) ([^/]+ )?/ ([0-9]{4})",
+        );
         (x[1].clone(), String::new(), year(&x[4]))
     }
 }
@@ -149,14 +191,20 @@ fn parse_serial_ru_title(title: &str, row: &str) -> Names {
 fn parse_serial_en_title(title: &str, row: &str) -> Names {
     if row.contains("сезон") {
         // Сокол и Зимний солдат (1 сезон: 1-2 серия из 6) / The Falcon and the Winter Soldier / 2021 / …
-        let x = g(title, r"^([^\(/]+) (\([^\)/]+\) )?\([0-9\-]+ сезоны?: [^\)/]+\) ([^/]+ )?/ ([^\(/]+) / ([0-9]{4})");
+        let x = g(
+            title,
+            r"^([^\(/]+) (\([^\)/]+\) )?\([0-9\-]+ сезоны?: [^\)/]+\) ([^/]+ )?/ ([^\(/]+) / ([0-9]{4})",
+        );
         if nb(&x[1]) && nb(&x[4]) && nb(&x[5]) {
             return (x[1].clone(), x[4].clone(), year(&x[5]));
         }
         (String::new(), String::new(), 0)
     } else {
         // Дикий ангел (151-270 серии из 270) / Muneca Brava / 1998-1999 / ПМ / DVB
-        let x = g(title, r"^([^\(/]+) (\([^\)/]+\) )?\([^\)/]+\) ([^/]+ )?/ ([^\(/]+) / ([0-9]{4})");
+        let x = g(
+            title,
+            r"^([^\(/]+) (\([^\)/]+\) )?\([^\)/]+\) ([^/]+ )?/ ([^\(/]+) / ([0-9]{4})",
+        );
         if nb(&x[1]) && nb(&x[4]) && nb(&x[5]) {
             return (x[1].clone(), x[4].clone(), year(&x[5]));
         }
@@ -197,7 +245,9 @@ pub fn is_logged_in(html: &str) -> bool {
 
 /// Missing body, nginx 503 behind Cloudflare, or a CF interstitial - retry, do not log in again.
 pub fn is_transient_browse_failure(html: Option<&str>) -> bool {
-    let Some(html) = html.filter(|h| !h.trim().is_empty()) else { return true };
+    let Some(html) = html.filter(|h| !h.trim().is_empty()) else {
+        return true;
+    };
     let lower = html.to_lowercase();
     if lower.contains("just a moment") || lower.contains("один момент") {
         return true;
@@ -206,12 +256,16 @@ pub fn is_transient_browse_failure(html: Option<&str>) -> bool {
 }
 
 pub fn is_login_wall(html: Option<&str>) -> bool {
-    let Some(h) = html.filter(|h| !h.trim().is_empty()) else { return false };
+    let Some(h) = html.filter(|h| !h.trim().is_empty()) else {
+        return false;
+    };
     if is_transient_browse_failure(html) || is_logged_in(h) {
         return false;
     }
     let lower = h.to_lowercase();
-    lower.contains("takelogin.php") || lower.contains("take_login") || lower.contains("name=\"username\"")
+    lower.contains("takelogin.php")
+        || lower.contains("take_login")
+        || lower.contains("name=\"username\"")
 }
 
 /// Torrent id from a details URL; `None` for `userdetails.php` profile links.
@@ -219,16 +273,28 @@ pub fn try_get_details_id(url: &str) -> Option<i32> {
     if url.is_empty() || url.to_lowercase().contains("userdetails") {
         return None;
     }
-    rx::captures_i(url, DETAILS_ID_IN_URL)?.get(1)?.as_str().parse::<i32>().ok().filter(|id| *id > 0)
+    rx::captures_i(url, DETAILS_ID_IN_URL)?
+        .get(1)?
+        .as_str()
+        .parse::<i32>()
+        .ok()
+        .filter(|id| *id > 0)
 }
 
 pub fn details_url(host: &str, id: i32) -> String {
-    let base = if host.trim().is_empty() { "https://kinozal.guru" } else { host.trim_end_matches('/') };
+    let base = if host.trim().is_empty() {
+        "https://kinozal.guru"
+    } else {
+        host.trim_end_matches('/')
+    };
     format!("{base}/details.php?id={id}")
 }
 
 fn details_id_from_row(row: &str) -> Option<i32> {
-    if let Some(id) = rx::captures_i(row, NAM_TORRENT_HREF).and_then(|c| c.get(1)?.as_str().parse::<i32>().ok()).filter(|id| *id > 0) {
+    if let Some(id) = rx::captures_i(row, NAM_TORRENT_HREF)
+        .and_then(|c| c.get(1)?.as_str().parse::<i32>().ok())
+        .filter(|id| *id > 0)
+    {
         return Some(id);
     }
     let href = rx::group_i(row, TORRENT_LISTING_HREF, 0);
@@ -240,7 +306,10 @@ fn details_id_from_row(row: &str) -> Option<i32> {
 
 pub fn count_torrent_listing_links(html: Option<&str>) -> usize {
     match html {
-        Some(h) if !h.is_empty() => rx::re_i(TORRENT_LISTING_HREF).find_iter(h).filter(|m| m.is_ok()).count(),
+        Some(h) if !h.is_empty() => rx::re_i(TORRENT_LISTING_HREF)
+            .find_iter(h)
+            .filter(|m| m.is_ok())
+            .count(),
         _ => 0,
     }
 }
@@ -312,7 +381,9 @@ pub fn try_get_requested_year(arg: Option<&str>) -> Option<String> {
 /// fields it is not a mismatch; selected year 0 (all years) is not a mismatch either.
 /// Hourly parse (`arg == None`) checks the category only.
 pub fn browse_filters_mismatch(html: Option<&str>, cat: &str, arg: Option<&str>) -> bool {
-    let Some(html) = html.filter(|h| !h.trim().is_empty()) else { return false };
+    let Some(html) = html.filter(|h| !h.trim().is_empty()) else {
+        return false;
+    };
     if cat.trim().is_empty() {
         return false;
     }
@@ -364,9 +435,23 @@ pub fn prune_pages_beyond_year_count(tasks: &mut Vec<TaskParse>, page_count: i32
 
 /// Length / t_peer / title for stale-page logs (no cookies, no body).
 pub fn format_browse_diag(html: Option<&str>) -> String {
-    let Some(html) = html.filter(|h| !h.is_empty()) else { return "len=0".into() };
-    let t: String = rx::group_i(html, HTML_TITLE, 1).trim().chars().take(80).collect();
-    format!("len={} t_peer={} title={t}", len16(html), if html.contains("t_peer") { "True" } else { "False" })
+    let Some(html) = html.filter(|h| !h.is_empty()) else {
+        return "len=0".into();
+    };
+    let t: String = rx::group_i(html, HTML_TITLE, 1)
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    format!(
+        "len={} t_peer={} title={t}",
+        len16(html),
+        if html.contains("t_peer") {
+            "True"
+        } else {
+            "False"
+        }
+    )
 }
 
 /// UpdateTasksParse year-page delay, capped so 25 cats × ~37 years finish inside the wall clock.
@@ -389,7 +474,11 @@ pub fn is_stale_listing_html(html: Option<&str>) -> bool {
 
 /// Empty listing (no torrent hrefs) → done. Parser miss (hrefs but 0 rows) → not done.
 /// Rows still needing a magnet → not done until every row is resolved.
-pub fn should_mark_page_done(parsed_count: usize, resolved_count: usize, listing_href_count: usize) -> bool {
+pub fn should_mark_page_done(
+    parsed_count: usize,
+    resolved_count: usize,
+    listing_href_count: usize,
+) -> bool {
     if listing_href_count > 0 && parsed_count == 0 {
         return false;
     }

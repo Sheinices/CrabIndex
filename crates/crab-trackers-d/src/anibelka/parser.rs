@@ -15,9 +15,11 @@ use crate::common::{has_cyrillic, has_latin, moscow_to_utc, try_int};
 pub const TRACKER_NAME: &str = "anibelka";
 pub const TOPICS_PER_PAGE: i32 = 15;
 
-const ROW_TOPIC_RE: &str = r#"(?is)href="\./viewtopic\.php\?t=(\d+)[^"]*"\s+class="topictitle">(.*?)</a>"#;
+const ROW_TOPIC_RE: &str =
+    r#"(?is)href="\./viewtopic\.php\?t=(\d+)[^"]*"\s+class="topictitle">(.*?)</a>"#;
 const PAGE_START_RE: &str = r#"viewforum\.php\?f=[0-9]+[^"'\s>]*?start=([0-9]+)"#;
-const TORRENT_LINK_RE: &str = r#"(?is)href="\./download/file\.php\?id=(\d+)[^"]*"[^>]*tooltip="Скачать торрент""#;
+const TORRENT_LINK_RE: &str =
+    r#"(?is)href="\./download/file\.php\?id=(\d+)[^"]*"[^>]*tooltip="Скачать торрент""#;
 const SIZE_RE: &str = r"(?is)Размер:\s*<b>([0-9.,]+)&nbsp;(КБ|МБ|ГБ|ТБ)</b>";
 const ADDED_RE: &str = r"(?is)Добавлен:\s*<b>\s*<span[^>]*>([^<]+)</span>";
 const SEED_RE: &str = r#"(?is)Сидеров:\s*<span class="seed">\s*<b>(\d+)</b>"#;
@@ -64,7 +66,13 @@ pub struct AnibelkaTopicInfo {
 
 impl Default for AnibelkaTopicInfo {
     fn default() -> Self {
-        AnibelkaTopicInfo { torrent_id: String::new(), size_name: String::new(), sid: 0, pir: 0, create_time: time::min() }
+        AnibelkaTopicInfo {
+            torrent_id: String::new(),
+            size_name: String::new(),
+            sid: 0,
+            pir: 0,
+            create_time: time::min(),
+        }
     }
 }
 
@@ -73,7 +81,10 @@ pub fn forum_url(host: &str, section_id: &str, page: i32) -> String {
     if page <= 0 {
         format!("{host}/viewforum.php?f={section_id}")
     } else {
-        format!("{host}/viewforum.php?f={section_id}&start={}", page * TOPICS_PER_PAGE)
+        format!(
+            "{host}/viewforum.php?f={section_id}&start={}",
+            page * TOPICS_PER_PAGE
+        )
     }
 }
 
@@ -82,7 +93,10 @@ pub fn topic_url(host: &str, topic_id: &str) -> String {
 }
 
 pub fn torrent_download_url(host: &str, torrent_id: &str) -> String {
-    format!("{}/download/file.php?id={torrent_id}", host.trim_end_matches('/'))
+    format!(
+        "{}/download/file.php?id={torrent_id}",
+        host.trim_end_matches('/')
+    )
 }
 
 /// Zero-based last page from the largest `viewforum.php?f=…&start=N` pager link.
@@ -119,7 +133,10 @@ pub fn parse_listing_html(body: &str) -> Vec<AnibelkaListingItem> {
         if util::is_blank(&title) || !title.starts_with('[') || !seen.insert(g[1].clone()) {
             continue;
         }
-        out.push(AnibelkaListingItem { topic_id: g[1].clone(), title });
+        out.push(AnibelkaListingItem {
+            topic_id: g[1].clone(),
+            title,
+        });
     }
     out
 }
@@ -132,7 +149,10 @@ pub fn try_parse_topic_html(body: &str) -> Option<AnibelkaTopicInfo> {
     if tm[0].is_empty() {
         return None;
     }
-    let mut info = AnibelkaTopicInfo { torrent_id: tm[1].clone(), ..Default::default() };
+    let mut info = AnibelkaTopicInfo {
+        torrent_id: tm[1].clone(),
+        ..Default::default()
+    };
 
     let sm = rx::groups(body, SIZE_RE);
     if !sm[0].is_empty() {
@@ -174,7 +194,12 @@ pub fn parse_title(title: &str) -> (String, String, i32) {
         return (String::new(), String::new(), year);
     }
     let name = parts[0];
-    let original = parts.iter().skip(1).find(|p| has_latin(p) && !has_cyrillic(p)).copied().unwrap_or("");
+    let original = parts
+        .iter()
+        .skip(1)
+        .find(|p| has_latin(p) && !has_cyrillic(p))
+        .copied()
+        .unwrap_or("");
     (name.trim().to_string(), original.trim().to_string(), year)
 }
 
@@ -182,23 +207,40 @@ pub fn category_tag(title: &str) -> String {
     rx::group(title, TAG_RE, 1)
 }
 
-pub fn build_torrent(host: &str, item: &AnibelkaListingItem, info: &AnibelkaTopicInfo, magnet: &str) -> Option<AnibelkaDetails> {
+pub fn build_torrent(
+    host: &str,
+    item: &AnibelkaListingItem,
+    info: &AnibelkaTopicInfo,
+    magnet: &str,
+) -> Option<AnibelkaDetails> {
     let (name, original, year) = parse_title(&item.title);
     if util::is_blank(&name) || util::is_blank(magnet) {
         return None;
     }
     let now = time::now();
-    let mut t = TorrentDetails::new(TRACKER_NAME, &["anime"], topic_url(host, &item.topic_id), item.title.clone());
+    let mut t = TorrentDetails::new(
+        TRACKER_NAME,
+        &["anime"],
+        topic_url(host, &item.topic_id),
+        item.title.clone(),
+    );
     t.sid = info.sid;
     t.pir = info.pir;
     t.sizeName = info.size_name.clone();
     t.magnet = magnet.to_string();
-    t.createTime = if time::is_min(&info.create_time) { now } else { info.create_time };
+    t.createTime = if time::is_min(&info.create_time) {
+        now
+    } else {
+        info.create_time
+    };
     t.updateTime = now;
     t.name = name;
     t.originalname = original;
     t.relased = year;
-    Some(AnibelkaDetails { t, download_id: info.torrent_id.clone() })
+    Some(AnibelkaDetails {
+        t,
+        download_id: info.torrent_id.clone(),
+    })
 }
 
 fn ru_month(key: &str) -> Option<u32> {
@@ -225,11 +267,17 @@ pub fn parse_ru_date(s: &str) -> DateTime<Utc> {
         return time::min();
     }
     let s = rx::replace(s.replace('\u{00A0}', " ").trim(), WHITESPACE_RE, " ");
-    let Some(c) = rx::captures(&s, RU_DATE_RE) else { return time::min() };
+    let Some(c) = rx::captures(&s, RU_DATE_RE) else {
+        return time::min();
+    };
     let g = |i: usize| c.get(i).map(|m| m.as_str()).unwrap_or("");
-    let (Some(day), Some(year)) = (try_int(g(1)), try_int(g(3))) else { return time::min() };
+    let (Some(day), Some(year)) = (try_int(g(1)), try_int(g(3))) else {
+        return time::min();
+    };
     let key: String = g(2).to_lowercase().chars().take(3).collect();
-    let Some(month) = ru_month(&key) else { return time::min() };
+    let Some(month) = ru_month(&key) else {
+        return time::min();
+    };
     let (mut hour, mut minute) = (0u32, 0u32);
     if !g(4).is_empty() {
         hour = g(4).parse().unwrap_or(0);

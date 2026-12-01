@@ -34,13 +34,19 @@ async fn spa() -> Response {
             let mut r = bytes.into_response();
             let h = r.headers_mut();
             h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-store, must-revalidate"));
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+            );
             h.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
             h.insert(header::EXPIRES, HeaderValue::from_static("0"));
             r
         }
         Err(e) => {
-            crab_core::log::error(crab_core::log::cat::HOST, format!("wwwroot/index.html: {e}"));
+            crab_core::log::error(
+                crab_core::log::cat::HOST,
+                format!("wwwroot/index.html: {e}"),
+            );
             crate::app::internal_error_response()
         }
     }
@@ -71,8 +77,14 @@ pub fn opensearch_xml(base_url: &str) -> String {
         "  <ShortName>CrabIndex</ShortName>".to_string(),
         "  <Description>Поиск торрентов CrabIndex</Description>".to_string(),
         "  <InputEncoding>UTF-8</InputEncoding>".to_string(),
-        format!("  <Image width=\"32\" height=\"32\" type=\"image/png\">{}</Image>", xml_escape(&icon_url)),
-        format!("  <Url type=\"text/html\" method=\"get\" template=\"{}\"/>", xml_escape(&search_template)),
+        format!(
+            "  <Image width=\"32\" height=\"32\" type=\"image/png\">{}</Image>",
+            xml_escape(&icon_url)
+        ),
+        format!(
+            "  <Url type=\"text/html\" method=\"get\" template=\"{}\"/>",
+            xml_escape(&search_template)
+        ),
         "</OpenSearchDescription>".to_string(),
     ]
     .join("\n")
@@ -92,8 +104,10 @@ async fn opensearch(req: Request) -> Response {
         .unwrap_or_default();
     let xml = opensearch_xml(&format!("{}://{}", net.scheme, host));
     let mut r = xml.into_response();
-    r.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/opensearchdescription+xml; charset=utf-8"));
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/opensearchdescription+xml; charset=utf-8"),
+    );
     r
 }
 

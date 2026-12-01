@@ -23,7 +23,11 @@ fn build(pattern: &str, ignore_case: bool) -> Arc<Regex> {
     }
     // The flag is embedded in the pattern: fancy_regex ignores builder case-insensitivity
     // for patterns that need backtracking (\b, lookarounds, backreferences).
-    let full = if ignore_case { format!("(?i){pattern}") } else { pattern.to_string() };
+    let full = if ignore_case {
+        format!("(?i){pattern}")
+    } else {
+        pattern.to_string()
+    };
     let r = RegexBuilder::new(&full)
         .backtrack_limit(10_000_000)
         .build()
@@ -66,11 +70,15 @@ pub fn captures_i<'t>(text: &'t str, pattern: &str) -> Option<Captures<'t>> {
 
 /// Group `idx` of the first match ("" if no match).
 pub fn group(text: &str, pattern: &str, idx: usize) -> String {
-    captures(text, pattern).and_then(|c| c.get(idx).map(|m| m.as_str().to_string())).unwrap_or_default()
+    captures(text, pattern)
+        .and_then(|c| c.get(idx).map(|m| m.as_str().to_string()))
+        .unwrap_or_default()
 }
 
 pub fn group_i(text: &str, pattern: &str, idx: usize) -> String {
-    captures_i(text, pattern).and_then(|c| c.get(idx).map(|m| m.as_str().to_string())).unwrap_or_default()
+    captures_i(text, pattern)
+        .and_then(|c| c.get(idx).map(|m| m.as_str().to_string()))
+        .unwrap_or_default()
 }
 
 /// All groups of the first match as owned strings (index 0 = whole match); missing groups are "".
@@ -86,7 +94,9 @@ fn groups_impl(text: &str, pattern: &str, ic: bool) -> Vec<String> {
     let r = get(pattern, ic);
     let n = r.captures_len();
     match r.captures(text).ok().flatten() {
-        Some(c) => (0..n).map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default()).collect(),
+        Some(c) => (0..n)
+            .map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default())
+            .collect(),
         None => vec![String::new(); n],
     }
 }
@@ -105,17 +115,25 @@ fn all_groups_impl(text: &str, pattern: &str, ic: bool) -> Vec<Vec<String>> {
     let n = r.captures_len();
     r.captures_iter(text)
         .filter_map(|c| c.ok())
-        .map(|c| (0..n).map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default()).collect())
+        .map(|c| {
+            (0..n)
+                .map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default())
+                .collect()
+        })
         .collect()
 }
 
 /// Replace all matches.
 pub fn replace(text: &str, pattern: &str, replacement: &str) -> String {
-    get(pattern, false).replace_all(text, replacement).into_owned()
+    get(pattern, false)
+        .replace_all(text, replacement)
+        .into_owned()
 }
 
 pub fn replace_i(text: &str, pattern: &str, replacement: &str) -> String {
-    get(pattern, true).replace_all(text, replacement).into_owned()
+    get(pattern, true)
+        .replace_all(text, replacement)
+        .into_owned()
 }
 
 fn split_impl(text: &str, pattern: &str, ic: bool, with_caps: bool) -> Vec<String> {
@@ -163,7 +181,13 @@ mod tests {
     fn basics() {
         assert_eq!(group("abc 2020)", r"([0-9]{4})\)", 1), "2020");
         assert_eq!(group("abc", r"([0-9]{4})", 1), "");
-        assert_eq!(split("a<tr class=\"gai\">b<tr class=\"tum\">c", "<tr class=\"(gai|tum)\">"), vec!["a", "b", "c"]);
+        assert_eq!(
+            split(
+                "a<tr class=\"gai\">b<tr class=\"tum\">c",
+                "<tr class=\"(gai|tum)\">"
+            ),
+            vec!["a", "b", "c"]
+        );
         assert_eq!(
             split_with_captures("a<tr class=\"gai\">b", "<tr class=\"(gai|tum)\">"),
             vec!["a", "gai", "b"]

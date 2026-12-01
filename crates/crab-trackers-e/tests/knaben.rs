@@ -34,7 +34,11 @@ async fn fetch_with_retry_empty_then_full_returns_full_on_second_attempt() {
             async move {
                 let mut g = a.lock().unwrap();
                 *g += 1;
-                Ok(Some(if *g == 1 { page(0, 10000, "gte") } else { page(300, 10000, "gte") }))
+                Ok(Some(if *g == 1 {
+                    page(0, 10000, "gte")
+                } else {
+                    page(300, 10000, "gte")
+                }))
             }
         },
         300,
@@ -86,14 +90,26 @@ async fn fetch_with_retry_exhausts_attempts_with_backoff_ladder() {
 
 #[test]
 fn classify_full_raw_page_is_full_even_if_mapped_count_would_be_lower() {
-    assert_eq!(backfill::classify(true, 300, 300, 0, Some(10000), Some("gte")), KnabenPageOutcome::Full);
-    assert_eq!(backfill::classify(true, 280, 300, 0, Some(10000), Some("gte")), KnabenPageOutcome::Retryable);
+    assert_eq!(
+        backfill::classify(true, 300, 300, 0, Some(10000), Some("gte")),
+        KnabenPageOutcome::Full
+    );
+    assert_eq!(
+        backfill::classify(true, 280, 300, 0, Some(10000), Some("gte")),
+        KnabenPageOutcome::Retryable
+    );
 }
 
 #[test]
 fn classify_eq_total_confirms_end_of_feed() {
-    assert_eq!(backfill::classify(true, 171, 300, 4500, Some(4671), Some("eq")), KnabenPageOutcome::EndOfFeed);
-    assert_eq!(backfill::classify(false, 300, 300, 0, None, None), KnabenPageOutcome::Retryable);
+    assert_eq!(
+        backfill::classify(true, 171, 300, 4500, Some(4671), Some("eq")),
+        KnabenPageOutcome::EndOfFeed
+    );
+    assert_eq!(
+        backfill::classify(false, 300, 300, 0, None, None),
+        KnabenPageOutcome::Retryable
+    );
 }
 
 #[test]
@@ -151,7 +167,9 @@ fn backfill_state_json_uses_pascal_case_and_roundtrips() {
     assert!(json.contains("\"UpdatedAt\""));
     let back: KnabenBackfillState = serde_json::from_str(&json).unwrap();
     assert_eq!(back.CategoryStatus.len(), 16);
-    let lenient: KnabenBackfillState = serde_json::from_str(r#"{"CategoryStatus":null,"AscEdgeIds":null,"Direction":null}"#).unwrap();
+    let lenient: KnabenBackfillState =
+        serde_json::from_str(r#"{"CategoryStatus":null,"AscEdgeIds":null,"Direction":null}"#)
+            .unwrap();
     assert!(lenient.CategoryStatus.is_empty());
     assert!(lenient.AscEdgeIds.is_empty());
 }
@@ -211,24 +229,43 @@ fn response_maps_hits_and_ids() {
 
 #[test]
 fn missing_hits_is_invalid_page() {
-    let resp: KnabenApiResponse = serde_json::from_str(r#"{"total":{"relation":"eq","value":0}}"#).unwrap();
+    let resp: KnabenApiResponse =
+        serde_json::from_str(r#"{"total":{"relation":"eq","value":0}}"#).unwrap();
     assert!(!KnabenFetchPage::from_response(Some(&resp)).is_valid);
     assert!(!KnabenFetchPage::from_response(None).is_valid);
 }
 
 #[test]
 fn name_and_year_shapes() {
-    assert_eq!(parser::parse_name_and_year("Some Movie (2024) 1080p"), (Some("Some Movie".to_string()), 2024));
-    assert_eq!(parser::parse_name_and_year("Фильм [2026, драма, WEB-DL 1080p]"), (Some("Фильм".to_string()), 2026));
+    assert_eq!(
+        parser::parse_name_and_year("Some Movie (2024) 1080p"),
+        (Some("Some Movie".to_string()), 2024)
+    );
+    assert_eq!(
+        parser::parse_name_and_year("Фильм [2026, драма, WEB-DL 1080p]"),
+        (Some("Фильм".to_string()), 2026)
+    );
     assert_eq!(parser::parse_name_and_year("  "), (None, 0));
-    assert_eq!(parser::clean_title_for_search("Show.Name.S01E02.720p.HDTV.x264-GRP"), "Show Name");
+    assert_eq!(
+        parser::clean_title_for_search("Show.Name.S01E02.720p.HDTV.x264-GRP"),
+        "Show Name"
+    );
 }
 
 #[test]
 fn build_title_for_filedb_normalises_hdr() {
-    assert_eq!(parser::build_title_for_filedb("Movie 2160P.HDR10 x265"), "Movie 2160p HDR10 x265");
-    assert_eq!(parser::build_title_for_filedb("Movie 1080p Dolby Vision"), "Movie 1080p Dolby Vision HDR");
-    assert_eq!(parser::build_title_for_filedb("Movie [HDR] Dolby Vision"), "Movie [HDR] Dolby Vision");
+    assert_eq!(
+        parser::build_title_for_filedb("Movie 2160P.HDR10 x265"),
+        "Movie 2160p HDR10 x265"
+    );
+    assert_eq!(
+        parser::build_title_for_filedb("Movie 1080p Dolby Vision"),
+        "Movie 1080p Dolby Vision HDR"
+    );
+    assert_eq!(
+        parser::build_title_for_filedb("Movie [HDR] Dolby Vision"),
+        "Movie [HDR] Dolby Vision"
+    );
 }
 
 #[test]
@@ -237,5 +274,8 @@ fn quality_and_types_from_category_ids() {
     assert_eq!(parser::quality_from_category_id(Some(&[3001000])), 1080);
     assert_eq!(parser::quality_from_category_id(None), 480);
     assert_eq!(parser::types_from_category_id(None), &["movie", "serial"]);
-    assert_eq!(parser::types_from_category_id(Some(&[5000000])), &["movie", "serial"]);
+    assert_eq!(
+        parser::types_from_category_id(Some(&[5000000])),
+        &["movie", "serial"]
+    );
 }

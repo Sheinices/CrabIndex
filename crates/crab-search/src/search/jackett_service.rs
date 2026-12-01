@@ -82,13 +82,30 @@ pub fn search_results(
     is_serial: i32,
     rqnum: bool,
 ) -> Vec<Result> {
-    let cachekey = serde_json::to_string(&(query, title, title_original, year, category, is_serial, rqnum, apikey == Some("rus")))
-        .expect("search cache key serialization");
+    let cachekey = serde_json::to_string(&(
+        query,
+        title,
+        title_original,
+        year,
+        category,
+        is_serial,
+        rqnum,
+        apikey == Some("rus"),
+    ))
+    .expect("search cache key serialization");
     if let Some(r) = RESULTS_CACHE.get(&cachekey) {
         return r;
     }
 
-    let torrents = card_matcher::search(query, title, title_original, year, category, is_serial, rqnum);
+    let torrents = card_matcher::search(
+        query,
+        title,
+        title_original,
+        year,
+        category,
+        is_serial,
+        rqnum,
+    );
     let results = result_builder::build(&torrents, apikey, rqnum);
 
     let c = conf();

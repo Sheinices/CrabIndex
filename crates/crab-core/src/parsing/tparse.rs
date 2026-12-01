@@ -9,7 +9,10 @@ use crate::rx;
 
 /// Normalise names that break search keys (ё→е, щ→ш, known titles).
 pub fn replace_bad_names(html: &str) -> String {
-    html.replace("Ванда/Вижн ", "ВандаВижн ").replace('Ё', "Е").replace('ё', "е").replace('щ', "ш")
+    html.replace("Ванда/Вижн ", "ВандаВижн ")
+        .replace('Ё', "Е")
+        .replace('ё', "е")
+        .replace('щ', "ш")
 }
 
 const MONTHS: [(&str, &str); 36] = [

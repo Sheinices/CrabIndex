@@ -10,8 +10,10 @@ use axum::http::HeaderMap;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-static APIKEY_QUERY: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\?|&)apikey=([^&]+)").expect("regex"));
-static DEVKEY_QUERY: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\?|&)devkey=([^&]+)").expect("regex"));
+static APIKEY_QUERY: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(\?|&)apikey=([^&]+)").expect("regex"));
+static DEVKEY_QUERY: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(\?|&)devkey=([^&]+)").expect("regex"));
 
 /// Constant-time string comparison (length leak only).
 pub fn secure_equals(a: Option<&str>, b: Option<&str>) -> bool {
@@ -69,7 +71,11 @@ pub fn api_key_from_request(headers: &HeaderMap, raw_query: Option<&str>) -> Opt
 }
 
 /// True when the request carries the configured DEV key (or no key is configured).
-pub fn dev_key_matches(headers: &HeaderMap, raw_query: Option<&str>, configured: Option<&str>) -> bool {
+pub fn dev_key_matches(
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    configured: Option<&str>,
+) -> bool {
     let Some(configured) = configured.filter(|c| !c.is_empty()) else {
         return true;
     };
@@ -127,8 +133,14 @@ mod tests {
     #[test]
     fn api_key_sources() {
         let h = headers(&[]);
-        assert_eq!(api_key_from_request(&h, Some("a=1&apikey=k%20y")), Some("k y".into()));
-        assert_eq!(api_key_from_request(&h, Some("apikey=abc")), Some("abc".into()));
+        assert_eq!(
+            api_key_from_request(&h, Some("a=1&apikey=k%20y")),
+            Some("k y".into())
+        );
+        assert_eq!(
+            api_key_from_request(&h, Some("apikey=abc")),
+            Some("abc".into())
+        );
         assert_eq!(api_key_from_request(&h, Some("xapikey=abc")), None);
         let h = headers(&[("X-Api-Key", " hdr ")]);
         assert_eq!(api_key_from_request(&h, None), Some("hdr".into()));
@@ -138,11 +150,15 @@ mod tests {
 
     #[test]
     fn api_key_validator() {
-        let v = ApiKeyValidator { configured: Some("secret") };
+        let v = ApiKeyValidator {
+            configured: Some("secret"),
+        };
         assert!(v.validate(&headers(&[]), Some("apikey=secret")));
         assert!(!v.validate(&headers(&[]), Some("apikey=wrong")));
         assert!(!v.validate(&headers(&[]), None));
-        let open = ApiKeyValidator { configured: Some("") };
+        let open = ApiKeyValidator {
+            configured: Some(""),
+        };
         assert!(!open.is_configured());
         assert!(open.validate(&headers(&[]), None));
     }
@@ -151,7 +167,11 @@ mod tests {
     fn dev_key_header_wins_over_query() {
         let h = headers(&[("X-Dev-Key", "wrong")]);
         assert!(!dev_key_matches(&h, Some("devkey=ok"), Some("ok")));
-        assert!(dev_key_matches(&headers(&[]), Some("devkey=ok"), Some("ok")));
+        assert!(dev_key_matches(
+            &headers(&[]),
+            Some("devkey=ok"),
+            Some("ok")
+        ));
         assert!(dev_key_matches(&headers(&[]), None, None));
         assert!(!dev_key_matches(&headers(&[]), None, Some("ok")));
     }

@@ -5,7 +5,9 @@
 
 pub const MOVIE_IDS: &[&str] = &["282", "31", "33", "125", "146", "270"];
 
-pub const SERIAL_IDS: &[&str] = &["287", "286", "267", "303", "288", "39", "40", "300", "41", "121", "144", "271"];
+pub const SERIAL_IDS: &[&str] = &[
+    "287", "286", "267", "303", "288", "39", "40", "300", "41", "121", "144", "271",
+];
 
 pub const CARTOON_IDS: &[&str] = &["43", "44", "277", "46", "272", "273"];
 
@@ -16,7 +18,11 @@ const CARTOON: &[&str] = &["multfilm", "multserial"];
 
 /// All forum ids in crawl order (movies, serials, cartoons).
 pub fn ids() -> impl Iterator<Item = &'static str> {
-    MOVIE_IDS.iter().chain(SERIAL_IDS.iter()).chain(CARTOON_IDS.iter()).copied()
+    MOVIE_IDS
+        .iter()
+        .chain(SERIAL_IDS.iter())
+        .chain(CARTOON_IDS.iter())
+        .copied()
 }
 
 /// Number of distinct forum ids.

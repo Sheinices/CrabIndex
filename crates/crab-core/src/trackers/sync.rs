@@ -73,7 +73,9 @@ pub struct ParseLock {
 
 impl ParseLock {
     pub const fn new() -> Self {
-        ParseLock { started: parking_lot::const_mutex(None) }
+        ParseLock {
+            started: parking_lot::const_mutex(None),
+        }
     }
     pub fn try_start(&self) -> bool {
         let mut g = self.started.lock();
@@ -109,7 +111,9 @@ impl WorkFlag {
         WorkFlag(AtomicBool::new(false))
     }
     pub fn try_start(&self) -> bool {
-        self.0.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        self.0
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
     pub fn end(&self) {
         self.0.store(false, Ordering::SeqCst)
@@ -133,7 +137,9 @@ impl LatestLock {
         LatestLock(AtomicBool::new(false))
     }
     pub fn try_enter(&self) -> bool {
-        self.0.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        self.0
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
     pub fn exit(&self) {
         self.0.store(false, Ordering::SeqCst)
@@ -157,6 +163,7 @@ pub struct JobInfo {
     pub started_at_utc: DateTime<Utc>,
     pub pages_completed: AtomicI64,
     pub pages_total: AtomicI64,
+    page_results: Mutex<Option<(i64, i64)>>,
     /// Unix millis of last activity.
     pub last_activity_ms: AtomicI64,
     pub cancel_reason: Mutex<Option<String>>,
@@ -173,6 +180,7 @@ pub struct JobSnapshot {
     pub started_at_utc: DateTime<Utc>,
     pub pages_completed: i64,
     pub pages_total: i64,
+    pub page_results: Option<(i64, i64)>,
     pub last_activity_utc: Option<DateTime<Utc>>,
     pub current_category: Option<String>,
     pub current_page: Option<i32>,
@@ -189,11 +197,18 @@ pub fn app_stopping() -> CancellationToken {
 }
 
 fn backfill_gate(tracker: &str) -> Arc<WorkFlag> {
-    BACKFILL_GATES.entry(tracker.to_ascii_lowercase()).or_insert_with(|| Arc::new(WorkFlag::new())).clone()
+    BACKFILL_GATES
+        .entry(tracker.to_ascii_lowercase())
+        .or_insert_with(|| Arc::new(WorkFlag::new()))
+        .clone()
 }
 
 fn job_key(tracker: &str, label: &str) -> String {
-    format!("{}:{}", tracker.to_ascii_lowercase(), label.to_ascii_lowercase())
+    format!(
+        "{}:{}",
+        tracker.to_ascii_lowercase(),
+        label.to_ascii_lowercase()
+    )
 }
 
 fn now_ms() -> i64 {
@@ -205,20 +220,35 @@ pub fn get_active_jobs() -> Vec<JobSnapshot> {
         .iter()
         .map(|j| {
             let la = j.last_activity_ms.load(Ordering::SeqCst);
+            let page_results = *j.page_results.lock();
+            let pages_completed = match page_results {
+                Some((ok, failed)) => ok + failed,
+                None => j.pages_completed.load(Ordering::SeqCst),
+            };
             JobSnapshot {
                 key: j.key.clone(),
                 tracker: j.tracker.clone(),
                 job_label: j.job_label.clone(),
                 started_at_utc: j.started_at_utc,
-                pages_completed: j.pages_completed.load(Ordering::SeqCst),
+                pages_completed,
                 pages_total: j.pages_total.load(Ordering::SeqCst),
-                last_activity_utc: if la > 0 { DateTime::from_timestamp_millis(la) } else { None },
+                page_results,
+                last_activity_utc: if la > 0 {
+                    DateTime::from_timestamp_millis(la)
+                } else {
+                    None
+                },
                 current_category: j.current_category.lock().clone(),
                 current_page: *j.current_page.lock(),
             }
         })
         .collect();
-    v.sort_by(|a, b| a.tracker.to_lowercase().cmp(&b.tracker.to_lowercase()).then(a.job_label.to_lowercase().cmp(&b.job_label.to_lowercase())));
+    v.sort_by(|a, b| {
+        a.tracker
+            .to_lowercase()
+            .cmp(&b.tracker.to_lowercase())
+            .then(a.job_label.to_lowercase().cmp(&b.job_label.to_lowercase()))
+    });
     v
 }
 
@@ -228,12 +258,24 @@ pub fn has_active_job(tracker: &str, except_job_label: Option<&str>) -> bool {
         return false;
     }
     ACTIVE_JOBS.iter().any(|j| {
-        j.tracker.eq_ignore_ascii_case(tracker) && !except_job_label.map(|e| j.job_label.eq_ignore_ascii_case(e)).unwrap_or(false)
+        j.tracker.eq_ignore_ascii_case(tracker)
+            && !except_job_label
+                .map(|e| j.job_label.eq_ignore_ascii_case(e))
+                .unwrap_or(false)
     })
 }
 
-pub fn report_progress(tracker: &str, label: &str, done: i64, total: i64, category: Option<&str>, page: Option<i32>) {
-    let Some(info) = ACTIVE_JOBS.get(&job_key(tracker, label)).map(|x| x.clone()) else { return };
+pub fn report_progress(
+    tracker: &str,
+    label: &str,
+    done: i64,
+    total: i64,
+    category: Option<&str>,
+    page: Option<i32>,
+) {
+    let Some(info) = ACTIVE_JOBS.get(&job_key(tracker, label)).map(|x| x.clone()) else {
+        return;
+    };
     info.pages_completed.store(done, Ordering::SeqCst);
     info.pages_total.store(total, Ordering::SeqCst);
     info.last_activity_ms.store(now_ms(), Ordering::SeqCst);
@@ -249,9 +291,28 @@ pub fn report_progress(tracker: &str, label: &str, done: i64, total: i64, catego
         let loc = if cc.is_none() && cp.is_none() {
             String::new()
         } else {
-            format!(" (category={} page={})", cc.unwrap_or_default(), cp.map(|p| p.to_string()).unwrap_or_default())
+            format!(
+                " (category={} page={})",
+                cc.unwrap_or_default(),
+                cp.map(|p| p.to_string()).unwrap_or_default()
+            )
         };
-        log::info(cat::TRACKERS, format!("{tracker}: {label} progress={done}/{total}{loc}"));
+        log::info(
+            cat::TRACKERS,
+            format!("{tracker}: {label} progress={done}/{total}{loc}"),
+        );
+    }
+}
+
+pub fn report_page_outcome(tracker: &str, label: &str, success: bool) {
+    if let Some(job) = ACTIVE_JOBS.get(&job_key(tracker, label)) {
+        let mut results = job.page_results.lock();
+        let (ok, failed) = results.get_or_insert((0, 0));
+        if success {
+            *ok += 1;
+        } else {
+            *failed += 1;
+        }
     }
 }
 
@@ -268,6 +329,9 @@ pub fn format_summary(job: &JobSnapshot) -> String {
         return "running".into();
     }
     let mut s = format!("{}/{} pages", job.pages_completed, job.pages_total);
+    if let Some((ok, failed)) = job.page_results {
+        s.push_str(&format!(" attempted · {ok} succeeded · {failed} failed"));
+    }
     if let Some(c) = job.current_category.as_ref().filter(|c| !c.is_empty()) {
         s.push_str(&format!(" · category {c}"));
     }
@@ -282,7 +346,10 @@ pub fn is_tracker_disabled(tracker: &str) -> bool {
 }
 
 pub fn log_parse_skipped(tracker: &str, reason: &str) {
-    log::debug(cat::TRACKERS, format!("{tracker}: parse skipped ({reason})"));
+    log::debug(
+        cat::TRACKERS,
+        format!("{tracker}: parse skipped ({reason})"),
+    );
 }
 
 pub fn note_job_activity(tracker: &str, label: &str) {
@@ -292,7 +359,11 @@ pub fn note_job_activity(tracker: &str, label: &str) {
 }
 
 /// Pause ParseAll/ParseLatest between pages while hourly parse holds `lock`.
-pub async fn wait_while_hourly_parse_busy(lock: &ParseLock, ct: &CancellationToken, tracker: &str) -> Result<(), Cancelled> {
+pub async fn wait_while_hourly_parse_busy(
+    lock: &ParseLock,
+    ct: &CancellationToken,
+    tracker: &str,
+) -> Result<(), Cancelled> {
     while lock.is_busy() {
         check(ct)?;
         note_job_activity(tracker, "ParseAllTask");
@@ -302,11 +373,18 @@ pub async fn wait_while_hourly_parse_busy(lock: &ParseLock, ct: &CancellationTok
 }
 
 /// Sleep only the remainder of `delay_ms` since the last [`note_request`].
-pub async fn throttle(tracker: &str, delay_ms: i32, ct: &CancellationToken) -> Result<(), Cancelled> {
+pub async fn throttle(
+    tracker: &str,
+    delay_ms: i32,
+    ct: &CancellationToken,
+) -> Result<(), Cancelled> {
     if delay_ms <= 0 || tracker.trim().is_empty() {
         return Ok(());
     }
-    let last = RATE_STAMPS.get(&tracker.to_ascii_lowercase()).map(|x| *x).unwrap_or(0);
+    let last = RATE_STAMPS
+        .get(&tracker.to_ascii_lowercase())
+        .map(|x| *x)
+        .unwrap_or(0);
     if last <= 0 {
         return Ok(());
     }
@@ -324,7 +402,12 @@ pub fn note_request(tracker: &str) {
     RATE_STAMPS.insert(tracker.to_ascii_lowercase(), now_ms());
 }
 
-pub async fn yield_to_hourly_parse_and_throttle(lock: &ParseLock, tracker: &str, delay_ms: i32, ct: &CancellationToken) -> Result<(), Cancelled> {
+pub async fn yield_to_hourly_parse_and_throttle(
+    lock: &ParseLock,
+    tracker: &str,
+    delay_ms: i32,
+    ct: &CancellationToken,
+) -> Result<(), Cancelled> {
     wait_while_hourly_parse_busy(lock, ct, tracker).await?;
     throttle(tracker, delay_ms, ct).await
 }
@@ -347,7 +430,13 @@ pub fn should_persist_checkpoint(completed: i64, total: i64) -> bool {
 }
 
 fn format_cancel_message(tracker: &str, label: &str, info: &JobInfo) -> String {
-    let reason = info.cancel_reason.lock().clone().unwrap_or_else(|| if APP_STOPPING.is_cancelled() { "shutdown".into() } else { "cancelled".into() });
+    let reason = info.cancel_reason.lock().clone().unwrap_or_else(|| {
+        if APP_STOPPING.is_cancelled() {
+            "shutdown".into()
+        } else {
+            "cancelled".into()
+        }
+    });
     let reason_text = match reason.as_str() {
         "stall" => "no progress (stall)".to_string(),
         "shutdown" => "shutdown".to_string(),
@@ -366,7 +455,10 @@ fn format_cancel_message(tracker: &str, label: &str, info: &JobInfo) -> String {
     if slot_total <= 0 && cycle.as_ref().map(|c| c.MapCount <= 0).unwrap_or(true) {
         return prefix;
     }
-    format!("{prefix}; {}", super::cycle::format_cancel_log(cycle.as_ref(), pending_left, slot_total))
+    format!(
+        "{prefix}; {}",
+        super::cycle::format_cancel_log(cycle.as_ref(), pending_left, slot_total)
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +466,12 @@ fn format_cancel_message(tracker: &str, label: &str, info: &JobInfo) -> String {
 // ---------------------------------------------------------------------------
 
 /// Hourly parse: exclusive per tracker; returns the action's log or `work`/`disabled`.
-pub async fn run_parse<F, Fut>(tracker: &str, lock: &ParseLock, check_disabled: bool, action: F) -> String
+pub async fn run_parse<F, Fut>(
+    tracker: &str,
+    lock: &ParseLock,
+    check_disabled: bool,
+    action: F,
+) -> String
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = String>,
@@ -384,7 +481,10 @@ where
         return DISABLED_RESULT.into();
     }
     if !lock.try_start() {
-        let held = lock.held_for().map(|d| format!("{WORK_RESULT}, lock held for {}s", d.num_seconds())).unwrap_or_else(|| WORK_RESULT.into());
+        let held = lock
+            .held_for()
+            .map(|d| format!("{WORK_RESULT}, lock held for {}s", d.num_seconds()))
+            .unwrap_or_else(|| WORK_RESULT.into());
         log_parse_skipped(tracker, &held);
         return WORK_RESULT.into();
     }
@@ -435,6 +535,7 @@ where
         started_at_utc: Utc::now(),
         pages_completed: AtomicI64::new(0),
         pages_total: AtomicI64::new(0),
+        page_results: Mutex::new(None),
         last_activity_ms: AtomicI64::new(now_ms()),
         cancel_reason: Mutex::new(None),
         current_category: Mutex::new(None),
@@ -459,7 +560,9 @@ where
                 }
             });
         }
-        let stall_watch = if label.eq_ignore_ascii_case("ParseAllTask") && max_duration.map(|d| d.is_zero()).unwrap_or(true) {
+        let stall_watch = if label.eq_ignore_ascii_case("ParseAllTask")
+            && max_duration.map(|d| d.is_zero()).unwrap_or(true)
+        {
             let ct2 = ct.clone();
             let info2 = info.clone();
             Some(tokio::spawn(async move {
@@ -468,11 +571,19 @@ where
                         _ = ct2.cancelled() => return,
                         _ = tokio::time::sleep(Duration::from_secs(30)) => {}
                     }
-                    if is_stalled(info2.last_activity_ms.load(Ordering::SeqCst), Utc::now(), PARSE_ALL_STALL_TIMEOUT) {
+                    if is_stalled(
+                        info2.last_activity_ms.load(Ordering::SeqCst),
+                        Utc::now(),
+                        PARSE_ALL_STALL_TIMEOUT,
+                    ) {
                         *info2.cancel_reason.lock() = Some("stall".into());
                         log::warn(
                             cat::TRACKERS,
-                            format!("{}: ParseAllTask stall watchdog - no activity for {}m", info2.tracker, PARSE_ALL_STALL_TIMEOUT.as_secs() / 60),
+                            format!(
+                                "{}: ParseAllTask stall watchdog - no activity for {}m",
+                                info2.tracker,
+                                PARSE_ALL_STALL_TIMEOUT.as_secs() / 60
+                            ),
                         );
                         ct2.cancel();
                         return;
@@ -486,16 +597,29 @@ where
             Some(d) => format!("limit={}s", d.as_secs()),
             None => "no wall-clock; stall watchdog on".into(),
         };
-        log::info(cat::TRACKERS, format!("{tracker}: {label} started (background, {limit_label})"));
+        log::info(
+            cat::TRACKERS,
+            format!("{tracker}: {label} started (background, {limit_label})"),
+        );
 
         // awaited in place (not spawned) so the crawl-lane task-local stays visible
-        let res = std::panic::AssertUnwindSafe(action(ct.clone())).catch_unwind().await;
+        let res = std::panic::AssertUnwindSafe(action(ct.clone()))
+            .catch_unwind()
+            .await;
         match res {
-            Ok(Ok(())) if !ct.is_cancelled() => log::info(cat::TRACKERS, format!("{tracker}: {label} finished")),
-            Ok(Ok(())) => log::warn(cat::TRACKERS, format_cancel_message(&tracker, &label, &info)),
+            Ok(Ok(())) if !ct.is_cancelled() => {
+                log::info(cat::TRACKERS, format!("{tracker}: {label} finished"))
+            }
+            Ok(Ok(())) => log::warn(
+                cat::TRACKERS,
+                format_cancel_message(&tracker, &label, &info),
+            ),
             Ok(Err(e)) => {
                 if ct.is_cancelled() || e.downcast_ref::<Cancelled>().is_some() {
-                    log::warn(cat::TRACKERS, format_cancel_message(&tracker, &label, &info));
+                    log::warn(
+                        cat::TRACKERS,
+                        format_cancel_message(&tracker, &label, &info),
+                    );
                 } else {
                     log::error(cat::TRACKERS, format!("{tracker}: {label} error: {e}"));
                 }
@@ -514,7 +638,12 @@ where
     OK_RESULT.into()
 }
 
-pub fn run_parse_all_task_in_background<F, Fut>(tracker: &str, flag: &'static WorkFlag, check_disabled: bool, action: F) -> String
+pub fn run_parse_all_task_in_background<F, Fut>(
+    tracker: &str,
+    flag: &'static WorkFlag,
+    check_disabled: bool,
+    action: F,
+) -> String
 where
     F: FnOnce(CancellationToken) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
@@ -522,16 +651,33 @@ where
     run_in_background(tracker, "ParseAllTask", flag, check_disabled, action, None)
 }
 
-pub fn run_update_tasks_parse_in_background<F, Fut>(tracker: &str, flag: &'static WorkFlag, check_disabled: bool, action: F) -> String
+pub fn run_update_tasks_parse_in_background<F, Fut>(
+    tracker: &str,
+    flag: &'static WorkFlag,
+    check_disabled: bool,
+    action: F,
+) -> String
 where
     F: FnOnce(CancellationToken) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    run_in_background(tracker, "UpdateTasksParse", flag, check_disabled, action, Some(DEFAULT_UPDATE_TASKS_MAX_DURATION))
+    run_in_background(
+        tracker,
+        "UpdateTasksParse",
+        flag,
+        check_disabled,
+        action,
+        Some(DEFAULT_UPDATE_TASKS_MAX_DURATION),
+    )
 }
 
 /// ParseLatest: one run per tracker, excluded with ParseAll/UpdateTasks via the backfill gate.
-pub async fn run_parse_latest<F, Fut>(tracker: &str, lock: &LatestLock, check_disabled: bool, build_log: F) -> String
+pub async fn run_parse_latest<F, Fut>(
+    tracker: &str,
+    lock: &LatestLock,
+    check_disabled: bool,
+    build_log: F,
+) -> String
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = String>,

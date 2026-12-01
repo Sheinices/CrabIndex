@@ -51,8 +51,13 @@ fn seed_cache_with_resolve(id: &str) {
 fn seed_file_db() -> String {
     let key = fdb::key_for_torrent(RU_NAME, EN_NAME);
     {
-        let w = fdb::open_write(&key);
-        let mut t = TorrentDetails::new("rutor", &["movie"], TEST_URL, format!("{RU_NAME} / {EN_NAME} (1999)"));
+        let w = fdb::open_write(&key).unwrap();
+        let mut t = TorrentDetails::new(
+            "rutor",
+            &["movie"],
+            TEST_URL,
+            format!("{RU_NAME} / {EN_NAME} (1999)"),
+        );
         t.name = RU_NAME.into();
         t.originalname = EN_NAME.into();
         t.magnet = TEST_MAGNET.into();
@@ -64,12 +69,19 @@ fn seed_file_db() -> String {
         t.updateTime = Utc::now();
         w.add_or_update(&t);
     }
-    assert!(fdb::MASTER_DB.contains_key(&key), "bucket registered in masterDb");
+    assert!(
+        fdb::MASTER_DB.contains_key(&key),
+        "bucket registered in masterDb"
+    );
     key
 }
 
 fn native_query(search: &str) -> TorrentsQuery {
-    TorrentsQuery { search: Some(search.into()), sort: Some("sid".into()), ..Default::default() }
+    TorrentsQuery {
+        search: Some(search.into()),
+        sort: Some("sid".into()),
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
@@ -93,11 +105,15 @@ async fn alloha_id_resolve_finds_seeded_torrent() {
         seed_cache_with_resolve(id);
         let rows = torrent_query::query_torrents(native_query(id)).await;
         assert!(
-            rows.iter().any(|r| r.url.as_deref() == Some(TEST_URL) || r.magnet.as_deref() == Some(TEST_MAGNET)),
+            rows.iter()
+                .any(|r| r.url.as_deref() == Some(TEST_URL)
+                    || r.magnet.as_deref() == Some(TEST_MAGNET)),
             "native {id}"
         );
         assert!(
-            rows.iter().any(|r| r.originalname.as_deref() == Some(EN_NAME) || r.name.as_deref() == Some(RU_NAME)),
+            rows.iter()
+                .any(|r| r.originalname.as_deref() == Some(EN_NAME)
+                    || r.name.as_deref() == Some(RU_NAME)),
             "native names {id}"
         );
     }
@@ -105,12 +121,24 @@ async fn alloha_id_resolve_finds_seeded_torrent() {
     // combined indexer search in id mode
     for id in [IMDB_ID, KP_ID, "TT0137523", "KP361"] {
         seed_cache_with_resolve(id);
-        let mut req = IndexerSearchRequest { query: Some(id.into()), card_mode: false, ..Default::default() };
+        let mut req = IndexerSearchRequest {
+            query: Some(id.into()),
+            card_mode: false,
+            ..Default::default()
+        };
         let results = engine::search_combined(&mut req).await;
         assert!(!results.is_empty(), "combined {id}");
         assert!(
-            results.iter().any(|r| r.MagnetUri.as_deref().map(|m| m.eq_ignore_ascii_case(TEST_MAGNET)).unwrap_or(false)
-                || r.info.as_ref().map(|i| i.originalname.as_deref() == Some(EN_NAME) || i.name.as_deref() == Some(RU_NAME)).unwrap_or(false)),
+            results.iter().any(|r| r
+                .MagnetUri
+                .as_deref()
+                .map(|m| m.eq_ignore_ascii_case(TEST_MAGNET))
+                .unwrap_or(false)
+                || r.info
+                    .as_ref()
+                    .map(|i| i.originalname.as_deref() == Some(EN_NAME)
+                        || i.name.as_deref() == Some(RU_NAME))
+                    .unwrap_or(false)),
             "combined match {id}"
         );
     }

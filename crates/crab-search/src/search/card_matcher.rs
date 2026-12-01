@@ -66,7 +66,9 @@ fn shard_rows(key: &str) -> Vec<TorrentDetails> {
 /// `number_of_seasons`), and cards from non-TMDB sources routinely have only one of those set -
 /// with a strict `1` such a series card got a handful of results instead of hundreds.
 pub fn effective_is_serial(is_serial: i32, category: Option<&str>) -> i32 {
-    let Some(cat) = category else { return is_serial };
+    let Some(cat) = category else {
+        return is_serial;
+    };
     match is_serial {
         0 => {
             if cat.contains("5020") || cat.contains("2010") {
@@ -123,7 +125,10 @@ pub fn search(
         }
     }
 
-    is_serial = effective_is_serial(is_serial, category.and_then(|c| c.values().next()).map(String::as_str));
+    is_serial = effective_is_serial(
+        is_serial,
+        category.and_then(|c| c.values().next()).map(String::as_str),
+    );
 
     if nb(title.as_deref()) || nb(title_original.as_deref()) {
         // exact search
@@ -162,24 +167,31 @@ pub fn search(
                         }
                     }
                     2 => {
-                        if has(&t, &["serial", "multserial", "anime", "docuserial", "tvshow"])
-                            && filters::matches_card_year(t.relased, year, false)
+                        if has(
+                            &t,
+                            &["serial", "multserial", "anime", "docuserial", "tvshow"],
+                        ) && filters::matches_card_year(t.relased, year, false)
                         {
                             add_torrent(&mut torrents, &t);
                         }
                     }
                     3 => {
-                        if has(&t, &["tvshow"]) && filters::matches_card_year(t.relased, year, false) {
+                        if has(&t, &["tvshow"])
+                            && filters::matches_card_year(t.relased, year, false)
+                        {
                             add_torrent(&mut torrents, &t);
                         }
                     }
                     4 => {
-                        if has(&t, &["docuserial", "documovie"]) && filters::matches_card_year(t.relased, year, false) {
+                        if has(&t, &["docuserial", "documovie"])
+                            && filters::matches_card_year(t.relased, year, false)
+                        {
                             add_torrent(&mut torrents, &t);
                         }
                     }
                     5 => {
-                        if has(&t, &["anime"]) && filters::matches_card_year(t.relased, year, false) {
+                        if has(&t, &["anime"]) && filters::matches_card_year(t.relased, year, false)
+                        {
                             add_torrent(&mut torrents, &t);
                         }
                     }
@@ -202,7 +214,10 @@ pub fn search(
             };
 
             let keys: Option<Arc<IndexSet<String>>> = if exactdb {
-                fastdb.get(s).filter(|l| !l.is_empty()).map(|l| Arc::new(l.iter().cloned().collect()))
+                fastdb
+                    .get(s)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| Arc::new(l.iter().cloned().collect()))
             } else {
                 let mkey = format!("api:torrentsSearch:{s}");
                 match TORRENTS_SEARCH_KEYS.get(&mkey) {
@@ -232,12 +247,16 @@ pub fn search(
             };
             for key in keys.iter() {
                 for t in shard_rows(key) {
-                    if exact && row_sn(&t).as_deref() != Some(s) && row_so(&t).as_deref() != Some(s) {
+                    if exact && row_sn(&t).as_deref() != Some(s) && row_so(&t).as_deref() != Some(s)
+                    {
                         continue;
                     }
                     let ok = match is_serial {
                         1 => has(&t, &["movie", "multfilm", "anime", "documovie"]),
-                        2 => has(&t, &["serial", "multserial", "anime", "docuserial", "tvshow"]),
+                        2 => has(
+                            &t,
+                            &["serial", "multserial", "anime", "docuserial", "tvshow"],
+                        ),
                         3 => has(&t, &["tvshow"]),
                         4 => has(&t, &["docuserial", "documovie"]),
                         5 => has(&t, &["anime"]),

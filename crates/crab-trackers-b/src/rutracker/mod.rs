@@ -9,17 +9,21 @@ pub mod parser;
 
 use async_trait::async_trait;
 use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::routing::get;
 use axum::Router;
 use crab_core::models::TaskMap;
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
-use crab_core::trackers::{self, cycle, Cancelled, LatestLock, ParseAllStarter, ParseLock, WorkFlag};
+use crab_core::trackers::parse_status::ListingAttempt;
+use crab_core::trackers::{
+    self, cycle, Cancelled, LatestLock, ParseAllStarter, ParseLock, WorkFlag,
+};
 use crab_core::{conf, time};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Deserialize;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +36,8 @@ fn cycle_path() -> String {
     cycle::cycle_path_for_tracker(TRACKER_NAME)
 }
 
-static TASK_PARSE: Lazy<Mutex<TaskMap>> = Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
+static TASK_PARSE: Lazy<Mutex<TaskMap>> =
+    Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
 static PARSE_ALL_TASK_WORK: WorkFlag = WorkFlag::new();
@@ -59,7 +64,13 @@ impl ParseAllStarter for Starter {
 
 /// Hourly parse: page `page` of every quick forum (or the `cat` filter).
 pub async fn parse(page: i32, cat: Option<String>, max_topics: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    parse_response(page, cat, max_topics).await.1
+}
+
+async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (StatusCode, String) {
+    let mut status = StatusCode::OK;
+    let result_status = &mut status;
+    let body = trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
         let mut log = String::new();
         let sw = Instant::now();
         let base_url = format!("{}/forum/viewforum.php", conf().Rutracker.rq_host());
@@ -67,49 +78,85 @@ pub async fn parse(page: i32, cat: Option<String>, max_topics: i32) -> String {
         let cats: Vec<&'static str> = match cat.as_deref().filter(|c| !c.trim().is_empty()) {
             None => categories::quick_parse_ids(),
             Some(c) => {
-                let filter: Vec<String> = common::split_csv(c).into_iter().map(|x| x.to_lowercase()).collect();
-                let quick: Vec<&'static str> = categories::quick_parse_ids().into_iter().filter(|id| filter.iter().any(|f| f == id)).collect();
+                let filter: Vec<String> = common::split_csv(c)
+                    .into_iter()
+                    .map(|x| x.to_lowercase())
+                    .collect();
+                let quick: Vec<&'static str> = categories::quick_parse_ids()
+                    .into_iter()
+                    .filter(|id| filter.iter().any(|f| f == id))
+                    .collect();
                 if quick.is_empty() {
                     // Smoke runs may target any known forum id, not only quick ones.
-                    categories::ids().into_iter().filter(|id| filter.iter().any(|f| f == id)).collect()
+                    categories::ids()
+                        .into_iter()
+                        .filter(|id| filter.iter().any(|f| f == id))
+                        .collect()
                 } else {
                     quick
                 }
             }
         };
 
-        parser_log::write(TRACKER_NAME, format!("Starting parse page={page}, cats={}, maxTopics={max_topics}, base: {base_url}", cats.len()));
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "Starting parse page={page}, cats={}, maxTopics={max_topics}, base: {base_url}",
+                cats.len()
+            ),
+        );
         let never = CancellationToken::new();
-        let mut failed: Option<String> = None;
+        if cats.is_empty() {
+            *result_status = StatusCode::BAD_REQUEST;
+            return "unknown category".into();
+        }
+        let mut pages_ok = 0;
+        let total = cats.len();
         for c in cats {
-            let page_url = if page == 0 { format!("{base_url}?f={c}") } else { format!("{base_url}?f={c}&start={}", page * 50) };
+            let page_url = if page == 0 {
+                format!("{base_url}?f={c}")
+            } else {
+                format!("{base_url}?f={c}&start={}", page * 50)
+            };
             parser_log::write(TRACKER_NAME, format!("Category {c}: {page_url}"));
             match parse_page(c, page, &never, max_topics).await {
-                Ok(result) => log.push_str(&format!("{c} - {page} - {}\n", common::bool_text(result))),
+                Ok(result) => {
+                    pages_ok += usize::from(result);
+                    log.push_str(&format!("{c} - {page} - {}\n", common::bool_text(result)));
+                }
                 Err(e) => {
-                    failed = Some(e.to_string());
+                    log.push_str(&format!("error: {e}\n"));
                     break;
                 }
             }
         }
-        match failed {
-            None => parser_log::write(TRACKER_NAME, format!("Parse completed successfully (took {:.1}s)", sw.elapsed().as_secs_f64())),
-            Some(e) => parser_log::write(TRACKER_NAME, format!("Error: {e}")),
+        if pages_ok < total {
+            *result_status = StatusCode::BAD_GATEWAY;
         }
-
-        if log.trim().is_empty() {
-            "ok".into()
-        } else {
-            log
-        }
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "Parse finished: {pages_ok}/{total} pages succeeded in {:.1}s",
+                sw.elapsed().as_secs_f64()
+            ),
+        );
+        log
     })
-    .await
+    .await;
+    (status, body)
 }
 
 fn resolve_cat_filter(cat: Option<&str>) -> Option<Vec<String>> {
     let cat = cat.filter(|c| !c.trim().is_empty())?;
-    let filter: Vec<String> = common::split_csv(cat).into_iter().map(|x| x.to_lowercase()).collect();
-    let cats: Vec<String> = categories::ids().into_iter().filter(|id| filter.iter().any(|f| f == id)).map(|s| s.to_string()).collect();
+    let filter: Vec<String> = common::split_csv(cat)
+        .into_iter()
+        .map(|x| x.to_lowercase())
+        .collect();
+    let cats: Vec<String> = categories::ids()
+        .into_iter()
+        .filter(|id| filter.iter().any(|f| f == id))
+        .map(|s| s.to_string())
+        .collect();
     if cats.is_empty() {
         None
     } else {
@@ -119,61 +166,114 @@ fn resolve_cat_filter(cat: Option<&str>) -> Option<Vec<String>> {
 
 /// Rebuild the page-slot map from live forum page counts (background).
 pub fn update_tasks_parse(cat: Option<String>) -> String {
-    trackers::run_update_tasks_parse_in_background(TRACKER_NAME, &UPDATE_TASKS_WORK, false, move |ct| async move {
-        let cat_filter = resolve_cat_filter(cat.as_deref());
-        let cats: Vec<String> = cat_filter.clone().unwrap_or_else(|| categories::ids().into_iter().map(|s| s.to_string()).collect());
-        parser_log::write(TRACKER_NAME, format!("UpdateTasksParse start cats={}", cats.len()));
+    trackers::run_update_tasks_parse_in_background(
+        TRACKER_NAME,
+        &UPDATE_TASKS_WORK,
+        false,
+        move |ct| async move {
+            let cat_filter = resolve_cat_filter(cat.as_deref());
+            let cats: Vec<String> = cat_filter.clone().unwrap_or_else(|| {
+                categories::ids()
+                    .into_iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            });
+            parser_log::write(
+                TRACKER_NAME,
+                format!("UpdateTasksParse start cats={}", cats.len()),
+            );
 
-        for c in &cats {
+            let mut updated = 0;
+            for c in &cats {
+                trackers::check(&ct)?;
+                let url = format!("{}/forum/viewforum.php?f={c}", conf().Rutracker.rq_host());
+                let Some(html) = net::get(
+                    &url,
+                    &Req::new().useproxy(conf().Rutracker.useproxy).cancel(&ct),
+                )
+                .await
+                else {
+                    continue;
+                };
+
+                let page_count = parser::effective_page_count(&html);
+                if page_count < 1 {
+                    continue;
+                }
+                updated += 1;
+
+                let mut map = TASK_PARSE.lock();
+                let val = map.entry(c.clone()).or_default();
+                common::ensure_pages(val, page_count);
+                let pruned = parser::prune_pages_beyond_page_count(Some(val), page_count);
+                if pruned > 0 {
+                    parser_log::write(TRACKER_NAME, format!("UpdateTasksParse cat={c}: pageCount={page_count}, pruned={pruned}, total={}", val.len()));
+                }
+            }
+
+            if cat_filter.is_none() {
+                let ids = categories::ids();
+                TASK_PARSE.lock().retain(|k, _| ids.contains(&k.as_str()));
+            }
+
+            persist_task_parse();
             trackers::check(&ct)?;
-            let url = format!("{}/forum/viewforum.php?f={c}", conf().Rutracker.rq_host());
-            let Some(html) = net::get(&url, &Req::new().useproxy(conf().Rutracker.useproxy).cancel(&ct)).await else { continue };
-
-            let page_count = parser::effective_page_count(&html);
-            if page_count < 1 {
-                continue;
-            }
-
-            let mut map = TASK_PARSE.lock();
-            let val = map.entry(c.clone()).or_default();
-            common::ensure_pages(val, page_count);
-            let pruned = parser::prune_pages_beyond_page_count(Some(val), page_count);
-            if pruned > 0 {
-                parser_log::write(TRACKER_NAME, format!("UpdateTasksParse cat={c}: pageCount={page_count}, pruned={pruned}, total={}", val.len()));
-            }
-        }
-
-        if cat_filter.is_none() {
-            let ids = categories::ids();
-            TASK_PARSE.lock().retain(|k, _| ids.contains(&k.as_str()));
-        }
-
-        persist_task_parse();
-        parser_log::write(TRACKER_NAME, format!("UpdateTasksParse done cats={}", cats.len()));
-        Ok(())
-    })
+            let total = cats.len();
+            parser_log::write(
+                TRACKER_NAME,
+                format!("UpdateTasksParse refreshed {updated}/{total} forums"),
+            );
+            anyhow::ensure!(
+                updated == total,
+                "page counts unavailable for {} of {total} forums",
+                total - updated
+            );
+            Ok(())
+        },
+    )
 }
 
 /// Full (or filtered) crawl of every slot in the page map (background, resumable cycle).
 pub fn parse_all_task(cat: Option<String>, max_pages: i32) -> String {
-    trackers::run_parse_all_task_in_background(TRACKER_NAME, &PARSE_ALL_TASK_WORK, false, move |ct| async move {
-        let res = parse_all_inner(cat, max_pages, &ct).await;
-        persist_task_parse();
-        res
-    })
+    trackers::run_parse_all_task_in_background(
+        TRACKER_NAME,
+        &PARSE_ALL_TASK_WORK,
+        false,
+        move |ct| async move {
+            let res = parse_all_inner(cat, max_pages, &ct).await;
+            persist_task_parse();
+            res
+        },
+    )
 }
 
-async fn parse_all_inner(cat: Option<String>, max_pages: i32, ct: &CancellationToken) -> anyhow::Result<()> {
+async fn parse_all_inner(
+    cat: Option<String>,
+    max_pages: i32,
+    ct: &CancellationToken,
+) -> anyhow::Result<()> {
     let cat_filter = resolve_cat_filter(cat.as_deref());
     let full_run = cat_filter.is_none() && max_pages <= 0;
 
     let cycle_state = if full_run {
         let mut map = TASK_PARSE.lock();
         let (c, map_count, pending_count) = cycle::begin_flat_full_run(TRACKER_NAME, &mut map);
-        parser_log::write(TRACKER_NAME, format!("ParseAllTask start {} maxPages={max_pages}", cycle::format_start_log(&c, pending_count, map_count)));
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "ParseAllTask start {} maxPages={max_pages}",
+                cycle::format_start_log(&c, pending_count, map_count)
+            ),
+        );
         Some(c)
     } else {
-        parser_log::write(TRACKER_NAME, format!("ParseAllTask start partial cat={} maxPages={max_pages}", cat.as_deref().unwrap_or("*")));
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "ParseAllTask start partial cat={} maxPages={max_pages}",
+                cat.as_deref().unwrap_or("*")
+            ),
+        );
         None
     };
 
@@ -199,17 +299,31 @@ async fn parse_all_inner(cat: Option<String>, max_pages: i32, ct: &CancellationT
 
     let total = pending.len() as i64;
     let mut done: i64 = 0;
+    let mut failed = 0;
     trackers::report_progress(TRACKER_NAME, "ParseAllTask", 0, total, None, None);
 
     for (c, page) in pending {
         trackers::check(ct)?;
-        trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER_NAME, conf().Rutracker.parse_delay(), ct).await?;
+        trackers::yield_to_hourly_parse_and_throttle(
+            &PARSE_LOCK,
+            TRACKER_NAME,
+            conf().Rutracker.parse_delay(),
+            ct,
+        )
+        .await?;
 
         let res = parse_page(&c, page, ct, 0).await?;
+        if !res {
+            failed += 1;
+        }
+        trackers::report_page_outcome(TRACKER_NAME, "ParseAllTask", res);
         trackers::note_request(TRACKER_NAME);
         {
             let mut map = TASK_PARSE.lock();
-            if let Some(slot) = map.get_mut(&c).and_then(|v| v.iter_mut().find(|p| p.page == page)) {
+            if let Some(slot) = map
+                .get_mut(&c)
+                .and_then(|v| v.iter_mut().find(|p| p.page == page))
+            {
                 match &cycle_state {
                     Some(cy) => {
                         cycle::note_attempt(TRACKER_NAME, slot, cy, res);
@@ -219,20 +333,44 @@ async fn parse_all_inner(cat: Option<String>, max_pages: i32, ct: &CancellationT
                 }
             }
             done += 1;
-            trackers::report_progress(TRACKER_NAME, "ParseAllTask", done, total, Some(&c), Some(page));
+            trackers::report_progress(
+                TRACKER_NAME,
+                "ParseAllTask",
+                done,
+                total,
+                Some(&c),
+                Some(page),
+            );
             if let Some(cy) = &cycle_state {
-                cycle::persist_after_page_if_needed(&cycle_path(), Some(cy), TASK_PARSE_PATH, &*map, done, total);
+                cycle::persist_after_page_if_needed(
+                    &cycle_path(),
+                    Some(cy),
+                    TASK_PARSE_PATH,
+                    &*map,
+                    done,
+                    total,
+                );
             }
         }
     }
 
-    parser_log::write(TRACKER_NAME, format!("ParseAllTask done {done}/{total}"));
+    parser_log::write(
+        TRACKER_NAME,
+        format!("ParseAllTask attempted {done}/{total} pages, {failed} failed"),
+    );
+    anyhow::ensure!(failed == 0, "{failed} of {done} pages failed");
     Ok(())
 }
 
 /// First `pages` slots of every forum in the page map.
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || async move {
+    parse_latest_response(pages).await.1
+}
+
+async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
+    let mut status = StatusCode::OK;
+    let result_status = &mut status;
+    let body = trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || async move {
         let mut log = String::new();
         let sw = Instant::now();
         parser_log::write(TRACKER_NAME, format!("Starting ParseLatest pages={pages}"));
@@ -253,69 +391,107 @@ pub async fn parse_latest(pages: i32) -> String {
         };
 
         let never = CancellationToken::new();
-        let mut error: Option<String> = None;
+        let mut failed = 0;
         'outer: for (c, ps) in work {
             for page in ps {
-                if let Err(e) = latest_step(&c, page, &never, &cycle_state, &mut log).await {
-                    error = Some(e.to_string());
-                    break 'outer;
+                match latest_step(&c, page, &never, &cycle_state).await {
+                    Ok(true) => log.push_str(&format!("{c} - {page}\n")),
+                    Ok(false) => {
+                        failed += 1;
+                        log.push_str(&format!("{c} - {page} - False\n"));
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        log.push_str(&format!("error: {e}\n"));
+                        break 'outer;
+                    }
                 }
             }
         }
 
-        match error {
-            None => {
-                persist_task_parse();
-                cycle::save_state(&cycle_path(), &cycle_state);
-                parser_log::write(TRACKER_NAME, format!("ParseLatest completed successfully (took {:.1}s)", sw.elapsed().as_secs_f64()));
-            }
-            Some(e) => parser_log::write(TRACKER_NAME, format!("ParseLatest Error: {e}")),
+        persist_task_parse();
+        cycle::save_state(&cycle_path(), &cycle_state);
+        if failed > 0 {
+            *result_status = StatusCode::BAD_GATEWAY;
         }
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "ParseLatest finished with {failed} failed pages in {:.1}s",
+                sw.elapsed().as_secs_f64()
+            ),
+        );
         log
     })
-    .await
+    .await;
+    (status, body)
 }
 
-async fn latest_step(c: &str, page: i32, ct: &CancellationToken, cy: &cycle::ParseAllCycleState, log: &mut String) -> Result<(), Cancelled> {
-    trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER_NAME, conf().Rutracker.parse_delay(), ct).await?;
+async fn latest_step(
+    c: &str,
+    page: i32,
+    ct: &CancellationToken,
+    cy: &cycle::ParseAllCycleState,
+) -> Result<bool, Cancelled> {
+    trackers::yield_to_hourly_parse_and_throttle(
+        &PARSE_LOCK,
+        TRACKER_NAME,
+        conf().Rutracker.parse_delay(),
+        ct,
+    )
+    .await?;
     let res = parse_page(c, page, ct, 0).await?;
     trackers::note_request(TRACKER_NAME);
     if res {
         let mut map = TASK_PARSE.lock();
-        if let Some(slot) = map.get_mut(c).and_then(|v| v.iter_mut().find(|p| p.page == page)) {
+        if let Some(slot) = map
+            .get_mut(c)
+            .and_then(|v| v.iter_mut().find(|p| p.page == page))
+        {
             cycle::mark_done_in_cycle(slot, cy);
         }
-        log.push_str(&format!("{c} - {page}\n"));
     }
-    Ok(())
+    Ok(res)
 }
 
-/// One forum listing page + topic pages for magnets. `Ok(false)` when the listing fetch failed.
-async fn parse_page(cat: &str, page: i32, ct: &CancellationToken, max_topics: i32) -> Result<bool, Cancelled> {
+/// Process one forum listing and its topics. Failed reads remain eligible for retry.
+async fn parse_page(
+    cat: &str,
+    page: i32,
+    ct: &CancellationToken,
+    max_topics: i32,
+) -> Result<bool, Cancelled> {
+    let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
     let c = conf();
-    let start = if page == 0 { String::new() } else { format!("&start={}", page * 50) };
-    let url = format!("{}/forum/viewforum.php?f={cat}{start}", c.Rutracker.rq_host());
+    let start = if page == 0 {
+        String::new()
+    } else {
+        format!("&start={}", page * 50)
+    };
+    let url = format!(
+        "{}/forum/viewforum.php?f={cat}{start}",
+        c.Rutracker.rq_host()
+    );
     let req = Req::new().useproxy(c.Rutracker.useproxy).cancel(ct);
     let html = net::get(&url, &req).await;
     trackers::check(ct)?;
-    let Some(html) = html.filter(|h| parser::looks_like_forum_listing(h)) else { return Ok(false) };
-
-    let mut torrents = parser::parse_torrents_from_page(&html, cat);
+    let Some(mut torrents) = html.as_deref().and_then(|h| parser::parse_listing(h, cat)) else {
+        return Ok(false);
+    };
     if max_topics > 0 && torrents.len() > max_topics as usize {
         torrents.truncate(max_topics as usize);
     }
 
-    let topics_done = AtomicI32::new(0);
+    let expected = torrents.len();
+    let topics_done = AtomicUsize::new(0);
     let delay_ms = c.Rutracker.parse_delay();
     let topic_attempts = c.Rutracker.topicFetchAttempts.max(1);
     let td = &topics_done;
     let req = &req;
 
     common::add_or_update_async(torrents, common::by_url, |mut t, cached| async move {
-        if max_topics > 0 && td.load(Ordering::SeqCst) >= max_topics {
-            return Some(t);
-        }
         if parser::should_skip_topic_fetch(cached.as_ref(), &t) {
+            td.fetch_add(1, Ordering::Relaxed);
             return Some(t);
         }
         for attempt in 1..=topic_attempts {
@@ -324,7 +500,7 @@ async fn parse_page(cat: &str, page: i32, ct: &CancellationToken, max_topics: i3
             }
             let full_news = net::get(&conf().Rutracker.rq_host_uri(&t.url), req).await;
             if parser::apply_topic_page_details(&mut t, full_news.as_deref()) {
-                td.fetch_add(1, Ordering::SeqCst);
+                td.fetch_add(1, Ordering::Relaxed);
                 return Some(t);
             }
             if attempt < topic_attempts {
@@ -339,7 +515,16 @@ async fn parse_page(cat: &str, page: i32, ct: &CancellationToken, max_topics: i3
     .await;
 
     trackers::check(ct)?;
-    Ok(true)
+    let processed = topics_done.load(Ordering::Relaxed);
+    let complete = processed == expected;
+    if !complete {
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Category {cat}, page {page}: {processed}/{expected} topics processed"),
+        );
+    }
+    attempt.finish(complete);
+    Ok(complete)
 }
 
 // ---------------------------------------------------------------------------
@@ -373,8 +558,13 @@ struct LatestQ {
     pages: Option<String>,
 }
 
-async fn h_parse(Query(q): Query<ParseQ>) -> String {
-    parse(common::q_int(&q.page, 0), common::q_str(&q.cat), common::q_int(&q.maxtopics, 0)).await
+async fn h_parse(Query(q): Query<ParseQ>) -> (StatusCode, String) {
+    parse_response(
+        common::q_int(&q.page, 0),
+        common::q_str(&q.cat),
+        common::q_int(&q.maxtopics, 0),
+    )
+    .await
 }
 
 async fn h_update_tasks_parse(Query(q): Query<CatQ>) -> String {
@@ -385,14 +575,23 @@ async fn h_parse_all_task(Query(q): Query<ParseAllQ>) -> String {
     parse_all_task(common::q_str(&q.cat), common::q_int(&q.maxpages, 0))
 }
 
-async fn h_parse_latest(Query(q): Query<LatestQ>) -> String {
-    parse_latest(common::q_int(&q.pages, 5)).await
+async fn h_parse_latest(Query(q): Query<LatestQ>) -> (StatusCode, String) {
+    parse_latest_response(common::q_int(&q.pages, 5)).await
 }
 
 pub fn router() -> Router {
     Router::new()
         .route("/cron/rutracker/parse", get(h_parse).post(h_parse))
-        .route("/cron/rutracker/updatetasksparse", get(h_update_tasks_parse).post(h_update_tasks_parse))
-        .route("/cron/rutracker/parsealltask", get(h_parse_all_task).post(h_parse_all_task))
-        .route("/cron/rutracker/parselatest", get(h_parse_latest).post(h_parse_latest))
+        .route(
+            "/cron/rutracker/updatetasksparse",
+            get(h_update_tasks_parse).post(h_update_tasks_parse),
+        )
+        .route(
+            "/cron/rutracker/parsealltask",
+            get(h_parse_all_task).post(h_parse_all_task),
+        )
+        .route(
+            "/cron/rutracker/parselatest",
+            get(h_parse_latest).post(h_parse_latest),
+        )
 }

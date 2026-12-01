@@ -4,6 +4,7 @@
 //! torrent.by listing parsing.
 
 use chrono::{Duration, NaiveDate, TimeZone, Utc};
+use crab_core::trackers::parse_status::ListingAttempt;
 use tokio_util::sync::CancellationToken;
 
 use crab_core::models::TorrentDetails;
@@ -22,10 +23,18 @@ const SERIAL_TYPES: &[&str] = &["serial"];
 /// Fetch + parse + upsert one listing page. An empty listing (pager past the last row)
 /// is still a fetched page (`Ok(true)`).
 pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result<bool, Cancelled> {
+    let attempt = ListingAttempt::new(TRACKER_NAME, Some(&ct));
     let c = conf();
-    let html = net::get(&format!("{}/{cat}/?page={page}", c.TorrentBy.rq_host()), &Req::new().useproxy(c.TorrentBy.useproxy).cancel(&ct)).await;
+    let html = net::get(
+        &format!("{}/{cat}/?page={page}", c.TorrentBy.rq_host()),
+        &Req::new().useproxy(c.TorrentBy.useproxy).cancel(&ct),
+    )
+    .await;
     trackers::check(&ct)?;
-    let Some(html) = html.filter(|h| is_listing_page(h)) else { return Ok(false) };
+    let Some(html) = html.filter(|h| is_listing_page(h)) else {
+        return Ok(false);
+    };
+    attempt.finish(true);
     let torrents = parse_torrents_from_html(&html, &cat);
     fdb::add_or_update(&torrents);
     Ok(true)
@@ -33,7 +42,8 @@ pub async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result
 
 /// Real listing chrome. Tiny WAF/error bodies are not listings.
 pub fn is_listing_page(html: &str) -> bool {
-    !html.is_empty() && (html.to_lowercase().contains("ttable_headinner") || html.contains("Страницы:"))
+    !html.is_empty()
+        && (html.to_lowercase().contains("ttable_headinner") || html.contains("Страницы:"))
 }
 
 /// At least one torrent row. The pager can continue past an empty table.
@@ -43,7 +53,9 @@ pub fn has_listing_rows(html: &str) -> bool {
 
 pub fn parse_torrents_from_html(html: &str, cat: &str) -> Vec<TorrentDetails> {
     let mut torrents = Vec::new();
-    let Some(meta) = MAP.get(cat) else { return torrents };
+    let Some(meta) = MAP.get(cat) else {
+        return torrents;
+    };
 
     let html = tparse::replace_bad_names(html);
     for row in html.split("<tr class=\"ttable_col").skip(1) {
@@ -57,7 +69,10 @@ pub fn parse_torrents_from_html(html: &str, cat: &str) -> Vec<TorrentDetails> {
             time::now() - Duration::days(1)
         } else {
             let raw = m(row, ">([0-9]{4}-[0-9]{2}-[0-9]{2})</td>", 1).replace('-', " ");
-            match NaiveDate::parse_from_str(&raw, "%Y %m %d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)) {
+            match NaiveDate::parse_from_str(&raw, "%Y %m %d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+            {
                 Some(n) => Utc.from_utc_datetime(&n),
                 None => continue,
             }
@@ -66,11 +81,19 @@ pub fn parse_torrents_from_html(html: &str, cat: &str) -> Vec<TorrentDetails> {
             continue;
         }
 
-        let url = m(row, "<a name=\"search_select\" [^>]+ href=\"/([0-9]+/[^\"]+)\"", 1);
+        let url = m(
+            row,
+            "<a name=\"search_select\" [^>]+ href=\"/([0-9]+/[^\"]+)\"",
+            1,
+        );
         let title = m(row, "<a name=\"search_select\" [^>]+>([^<]+)</a>", 1);
         let sid = m(row, "<font color=\"green\">&uarr; ([0-9]+)</font>", 1);
         let pir = m(row, "<font color=\"red\">&darr; ([0-9]+)</font>", 1);
-        let size_name = m(row, "</td><td style=\"white-space:nowrap;\">([^<]+)</td>", 1);
+        let size_name = m(
+            row,
+            "</td><td style=\"white-space:nowrap;\">([^<]+)</td>",
+            1,
+        );
         let magnet = m(row, "href=\"(magnet:\\?xt=[^\"]+)\"", 1);
 
         if !nb(&url) || !nb(&title) || !nb(&sid) || !nb(&pir) || !nb(&size_name) || !nb(&magnet) {
@@ -132,7 +155,13 @@ fn none() -> Names {
 /// name + original + year when all three groups are non-blank.
 fn nameorig(title: &str, pattern: &str) -> Option<Names> {
     let x = g(title, pattern);
-    (nb(&x[1]) && nb(&x[2]) && nb(&x[3])).then(|| (x[1].trim().to_string(), x[2].trim().to_string(), year(&x[3])))
+    (nb(&x[1]) && nb(&x[2]) && nb(&x[3])).then(|| {
+        (
+            x[1].trim().to_string(),
+            x[2].trim().to_string(),
+            year(&x[3]),
+        )
+    })
 }
 
 /// name + year when both groups are non-blank.
@@ -143,9 +172,12 @@ fn nameyear(title: &str, pattern: &str) -> Option<Names> {
 
 /// Зарубежные фильмы: Name / Alt / Orig (year) … or Name / Orig (year) …
 fn parse_films_foreign(title: &str) -> Names {
-    nameorig(title, r"^([^/\(]+) / [^/]+ / ([^/\(]+) \(((?:19|20)[0-9]{2})\)")
-        .or_else(|| nameorig(title, r"^([^/\(]+) / ([^/\(]+) \(((?:19|20)[0-9]{2})\)"))
-        .unwrap_or_else(none)
+    nameorig(
+        title,
+        r"^([^/\(]+) / [^/]+ / ([^/\(]+) \(((?:19|20)[0-9]{2})\)",
+    )
+    .or_else(|| nameorig(title, r"^([^/\(]+) / ([^/\(]+) \(((?:19|20)[0-9]{2})\)"))
+    .unwrap_or_else(none)
 }
 
 /// Наши фильмы: Name (year) … or Name [year, genres…] …
@@ -158,18 +190,46 @@ fn parse_films_ru(title: &str) -> Names {
 /// Зарубежные сериалы: Name / Alt / Alt2 / Orig [S01] (year) …, Name / Alt / Orig [S01] (year) …,
 /// Name / Orig (year) … - the last slash-separated part before the season block is the original.
 fn parse_serial_foreign(title: &str) -> Names {
-    nameorig(title, r"^([^/\(\[]+) / [^/]+ / [^/]+ / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)")
-        .or_else(|| nameorig(title, r"^([^/\(\[]+) / [^/]+ / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)"))
-        .or_else(|| nameorig(title, r"^([^/\(\[]+) / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)"))
-        .or_else(|| nameorig(title, r"^([^/\(\[]+) / ([^/\[\(]+) \[[^\]]+\] \(((?:19|20)[0-9]{2})(?:\)|-)"))
-        .or_else(|| nameyear(title, r"^([^/\(\[]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)"))
-        .unwrap_or_else(none)
+    nameorig(
+        title,
+        r"^([^/\(\[]+) / [^/]+ / [^/]+ / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)",
+    )
+    .or_else(|| {
+        nameorig(
+            title,
+            r"^([^/\(\[]+) / [^/]+ / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)",
+        )
+    })
+    .or_else(|| {
+        nameorig(
+            title,
+            r"^([^/\(\[]+) / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)",
+        )
+    })
+    .or_else(|| {
+        nameorig(
+            title,
+            r"^([^/\(\[]+) / ([^/\[\(]+) \[[^\]]+\] \(((?:19|20)[0-9]{2})(?:\)|-)",
+        )
+    })
+    .or_else(|| {
+        nameyear(
+            title,
+            r"^([^/\(\[]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)",
+        )
+    })
+    .unwrap_or_else(none)
 }
 
 /// Наши сериалы: Name / Сезон: … / Серии: … [year…]  or Name [01x01…] (year)
 fn parse_serial_ru(title: &str) -> Names {
     nameyear(title, r"^([^/\(\[]+) / Сезон:[^\[]+\[((?:19|20)[0-9]{2})")
-        .or_else(|| nameyear(title, r"^([^/\(\[]+) \[[^\]]+\] \(((?:19|20)[0-9]{2})(?:\)|-)"))
+        .or_else(|| {
+            nameyear(
+                title,
+                r"^([^/\(\[]+) \[[^\]]+\] \(((?:19|20)[0-9]{2})(?:\)|-)",
+            )
+        })
         .or_else(|| nameyear(title, r"^([^/\(\[]+) \(((?:19|20)[0-9]{2})(?:\)|-)"))
         .unwrap_or_else(none)
 }
@@ -177,24 +237,40 @@ fn parse_serial_ru(title: &str) -> Names {
 /// tv / humor / cartoons / anime - slash+orig+(year), [Sxx] (year), or Name (year).
 fn parse_show_like(title: &str) -> Names {
     if title.contains(" / ") {
-        if let Some(r) = nameorig(title, r"^([^/\(\[]+) / [^/]+ / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)")
-            .or_else(|| nameorig(title, r"^([^/\(\[]+) / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)"))
-        {
+        if let Some(r) = nameorig(
+            title,
+            r"^([^/\(\[]+) / [^/]+ / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)",
+        )
+        .or_else(|| {
+            nameorig(
+                title,
+                r"^([^/\(\[]+) / ([^/\[\(]+)(?: \[[^\]]+\])? \(((?:19|20)[0-9]{2})(?:\)|-)",
+            )
+        }) {
             return r;
         }
     }
-    nameyear(title, r"^([^/\(\[]+) \[[^\]]+\] \(((?:19|20)[0-9]{2})(?:\)|-)")
-        .or_else(|| nameyear(title, r"^([^/\(\[]+) \(((?:19|20)[0-9]{2})(?:\)|-)"))
-        .unwrap_or_else(none)
+    nameyear(
+        title,
+        r"^([^/\(\[]+) \[[^\]]+\] \(((?:19|20)[0-9]{2})(?:\)|-)",
+    )
+    .or_else(|| nameyear(title, r"^([^/\(\[]+) \(((?:19|20)[0-9]{2})(?:\)|-)"))
+    .unwrap_or_else(none)
 }
 
 /// Sport titles often contain 1/2 path-like slashes; take the name before the year in parentheses
 /// and drop a trailing `[dd.mm]` date marker.
 fn parse_sport(title: &str) -> Names {
-    let Some(c) = rx::captures(title, r"\(((?:19|20)[0-9]{2})\)") else { return none() };
-    let (Some(whole), Some(y)) = (c.get(0), c.get(1)) else { return none() };
+    let Some(c) = rx::captures(title, r"\(((?:19|20)[0-9]{2})\)") else {
+        return none();
+    };
+    let (Some(whole), Some(y)) = (c.get(0), c.get(1)) else {
+        return none();
+    };
     let relased = year(y.as_str());
     let name = title[..whole.start()].trim().to_string();
-    let name = rx::replace(&name, r"\s*\[[0-9]{1,2}\.[0-9]{1,2}\]\s*$", "").trim().to_string();
+    let name = rx::replace(&name, r"\s*\[[0-9]{1,2}\.[0-9]{1,2}\]\s*$", "")
+        .trim()
+        .to_string();
     (name, String::new(), relased)
 }

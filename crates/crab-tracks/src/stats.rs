@@ -84,7 +84,12 @@ pub fn collect_and_write(force: bool) -> Option<DateTime<Utc>> {
 
     let sw = Instant::now();
     let updated_at = Utc::now();
-    let today = Utc.from_utc_datetime(&updated_at.date_naive().and_hms_opt(0, 0, 0).unwrap_or_default());
+    let today = Utc.from_utc_datetime(
+        &updated_at
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .unwrap_or_default(),
+    );
 
     let scan = scan_fdb(today);
     write_tracker_stats(&scan.trackers, updated_at);
@@ -108,7 +113,10 @@ pub fn collect_and_write(force: bool) -> Option<DateTime<Utc>> {
 
 /// Async wrapper: runs [`collect_and_write`] on the blocking pool.
 pub async fn collect_and_write_async(force: bool) -> Option<DateTime<Utc>> {
-    tokio::task::spawn_blocking(move || collect_and_write(force)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || collect_and_write(force))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Walk every FileDB bucket and accumulate tracker counters and ffprobe hashes.
@@ -137,18 +145,25 @@ pub fn scan_fdb(today_utc: DateTime<Utc>) -> StatsFdbScanResult {
 }
 
 /// Add one row to its tracker's counters.
-pub fn accumulate_tracker(result: &mut StatsFdbScanResult, t: &TorrentDetails, today_utc: DateTime<Utc>) {
-    let row = result.trackers.entry(t.trackerName.to_lowercase()).or_insert_with(|| TrackerStatsRow {
-        name: t.trackerName.clone(),
-        last_new_tor: t.createTime,
-        new_tor: 0,
-        update: 0,
-        check: 0,
-        all_torrents: 0,
-        trk_confirm: 0,
-        trk_wait: 0,
-        trk_error: 0,
-    });
+pub fn accumulate_tracker(
+    result: &mut StatsFdbScanResult,
+    t: &TorrentDetails,
+    today_utc: DateTime<Utc>,
+) {
+    let row = result
+        .trackers
+        .entry(t.trackerName.to_lowercase())
+        .or_insert_with(|| TrackerStatsRow {
+            name: t.trackerName.clone(),
+            last_new_tor: t.createTime,
+            new_tor: 0,
+            update: 0,
+            check: 0,
+            all_torrents: 0,
+            trk_confirm: 0,
+            trk_wait: 0,
+            trk_error: 0,
+        });
     row.all_torrents += 1;
     if t.createTime > row.last_new_tor {
         row.last_new_tor = t.createTime;
@@ -229,10 +244,15 @@ fn write_history(trackers: &IndexMap<String, TrackerStatsRow>, updated_at: DateT
     let today = updated_at.format("%Y-%m-%d").to_string();
     let mut row = serde_json::Map::new();
     for (slug, r) in trackers {
-        row.insert(slug.clone(), json!({ "new": r.new_tor, "all": r.all_torrents }));
+        row.insert(
+            slug.clone(),
+            json!({ "new": r.new_tor, "all": r.all_torrents }),
+        );
     }
     days.insert(today, serde_json::Value::Object(row));
-    let cutoff = (updated_at - chrono::Duration::days(HISTORY_DAYS)).format("%Y-%m-%d").to_string();
+    let cutoff = (updated_at - chrono::Duration::days(HISTORY_DAYS))
+        .format("%Y-%m-%d")
+        .to_string();
     days.retain(|d, _| d.as_str() >= cutoff.as_str());
     if let Ok(text) = serde_json::to_string(&json!({ "days": days })) {
         if let Err(e) = write_text_atomic(STATS_HISTORY_PATH, &text) {
@@ -249,13 +269,31 @@ pub fn history_json(n: usize) -> serde_json::Value {
     dates.sort();
     let n = n.clamp(1, HISTORY_DAYS as usize);
     let dates: Vec<&String> = dates.into_iter().rev().take(n).rev().collect();
-    let mut slugs: Vec<String> = days.values().filter_map(|v| v.as_object()).flat_map(|o| o.keys().cloned()).collect();
+    let mut slugs: Vec<String> = days
+        .values()
+        .filter_map(|v| v.as_object())
+        .flat_map(|o| o.keys().cloned())
+        .collect();
     slugs.sort();
     slugs.dedup();
     let mut trackers = serde_json::Map::new();
     for slug in slugs {
-        let pick = |field: &str| -> Vec<serde_json::Value> { dates.iter().map(|d| days[*d].get(&slug).and_then(|r| r.get(field)).cloned().unwrap_or(serde_json::Value::Null)).collect() };
-        trackers.insert(slug.clone(), json!({ "new": pick("new"), "all": pick("all") }));
+        let pick = |field: &str| -> Vec<serde_json::Value> {
+            dates
+                .iter()
+                .map(|d| {
+                    days[*d]
+                        .get(&slug)
+                        .and_then(|r| r.get(field))
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null)
+                })
+                .collect()
+        };
+        trackers.insert(
+            slug.clone(),
+            json!({ "new": pick("new"), "all": pick("all") }),
+        );
     }
     json!({ "days": dates, "trackers": trackers })
 }

@@ -24,7 +24,9 @@ where
     let (mut processed, mut migrated) = (0i64, 0i64);
     let _pace = fdb::pace::scan();
     for (key, _) in fdb::master_db_snapshot() {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         let mut to_migrate: Vec<(TorrentDetails, String)> = Vec::new();
         let mut bucket_changed = false;
         w.modify(|db| {
@@ -48,7 +50,7 @@ where
             }
             false
         });
-        migrated += migrate_all(to_migrate);
+        migrated += migrate_all(&w, to_migrate);
         if w.is_empty() {
             fdb::remove_key_from_master_db(&key);
         }
@@ -65,7 +67,11 @@ pub fn fix_knaben_names() -> Value {
     let (processed, migrated) = walk(
         "knaben",
         |t| {
-            let source = if !util::is_blank(&t.title) { t.title.clone() } else { t.name.clone() };
+            let source = if !util::is_blank(&t.title) {
+                t.title.clone()
+            } else {
+                t.name.clone()
+            };
             if util::is_blank(&source) {
                 return false;
             }
@@ -73,7 +79,9 @@ pub fn fix_knaben_names() -> Value {
             if util::is_blank(&new_name) {
                 return false;
             }
-            let suffix = rx::captures(&source, r"\s+\|\s+[^|]+$").and_then(|c| c.get(0).map(|m| m.as_str().to_string())).unwrap_or_default();
+            let suffix = rx::captures(&source, r"\s+\|\s+[^|]+$")
+                .and_then(|c| c.get(0).map(|m| m.as_str().to_string()))
+                .unwrap_or_default();
             let new_title = knaben::build_title_for_file_db(source.trim_end()) + &suffix;
             let name_changed = new_name != t.name || new_name != t.originalname;
             let relased_changed = new_relased != t.relased;
@@ -105,7 +113,9 @@ pub fn fix_bitru_names() -> Value {
         "bitru",
         |t| {
             let mut new_name = bitru::clean_title_for_search(&t.name).trim().to_string();
-            let mut new_orig = bitru::clean_title_for_search(&t.originalname).trim().to_string();
+            let mut new_orig = bitru::clean_title_for_search(&t.originalname)
+                .trim()
+                .to_string();
             if util::is_blank(&new_name) {
                 new_name = t.name.trim().to_string();
             }
@@ -193,21 +203,35 @@ mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
 
-    fn row(title: &str, name: &str, orig: &str, relased: i32, created: (i32, u32, u32)) -> TorrentDetails {
+    fn row(
+        title: &str,
+        name: &str,
+        orig: &str,
+        relased: i32,
+        created: (i32, u32, u32),
+    ) -> TorrentDetails {
         TorrentDetails {
             trackerName: "rudub".into(),
             title: title.into(),
             name: name.into(),
             originalname: orig.into(),
             relased,
-            createTime: Utc.with_ymd_and_hms(created.0, created.1, created.2, 0, 0, 0).unwrap(),
+            createTime: Utc
+                .with_ymd_and_hms(created.0, created.1, created.2, 0, 0, 0)
+                .unwrap(),
             ..Default::default()
         }
     }
 
     #[test]
     fn rudub_patch_fills_missing_year_from_create_time() {
-        let mut t = row("Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)", "Фонари", "Lanterns", 0, (2026, 9, 7));
+        let mut t = row(
+            "Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)",
+            "Фонари",
+            "Lanterns",
+            0,
+            (2026, 9, 7),
+        );
         assert_eq!(rudub_try_patch(&mut t), (true, true, false));
         assert_eq!(t.relased, 2026);
         assert_eq!(t.name, "Фонари");
@@ -216,7 +240,13 @@ mod tests {
 
     #[test]
     fn rudub_patch_fixes_year_stolen_as_originalname() {
-        let mut t = row("Гнев (2026) (Furia (Wrath)) Сезон 1 Серии 01-06 (HD1080p WEBRip)", "Гнев", "2026", 0, (2026, 7, 29));
+        let mut t = row(
+            "Гнев (2026) (Furia (Wrath)) Сезон 1 Серии 01-06 (HD1080p WEBRip)",
+            "Гнев",
+            "2026",
+            0,
+            (2026, 7, 29),
+        );
         assert_eq!(rudub_try_patch(&mut t), (true, true, true));
         assert_eq!(t.relased, 2026);
         assert_eq!(t.name, "Гнев");
@@ -226,7 +256,13 @@ mod tests {
 
     #[test]
     fn rudub_patch_unchanged_returns_false() {
-        let mut t = row("Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)", "Фонари", "Lanterns", 2026, (2026, 9, 7));
+        let mut t = row(
+            "Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)",
+            "Фонари",
+            "Lanterns",
+            2026,
+            (2026, 9, 7),
+        );
         t.trackerName.clear();
         assert_eq!(rudub_try_patch(&mut t), (false, false, false));
     }

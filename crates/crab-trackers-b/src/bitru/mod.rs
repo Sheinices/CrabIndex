@@ -18,6 +18,7 @@ use chrono::NaiveDate;
 use crab_core::models::TorrentDetails;
 use crab_core::net::{self, PostBody, Req};
 use crab_core::parsing::{bencode, parser_log};
+use crab_core::trackers::parse_status::ListingAttempt;
 use crab_core::trackers::{self, Cancelled, ParseLock};
 use crab_core::{conf, rx, util};
 use serde::Deserialize;
@@ -61,7 +62,10 @@ fn migrate_legacy_last_new_tor_file() {
             return;
         }
         if let Err(e) = std::fs::rename(LEGACY_LAST_NEW_TOR_PATH, LAST_NEW_TOR_PATH) {
-            parser_log::write(TRACKER_NAME, format!("Legacy lastnewtor migration failed: {e}"));
+            parser_log::write(
+                TRACKER_NAME,
+                format!("Legacy lastnewtor migration failed: {e}"),
+            );
         }
     });
 }
@@ -72,7 +76,10 @@ pub async fn parse(limit: i32, ct: CancellationToken) -> String {
     trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
         let sw = Instant::now();
         let lim = pagination::clamp_limit(limit);
-        parser_log::write(TRACKER_NAME, format!("Parse start, limit={lim}, maxPages=1, api={}", api_url()));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Parse start, limit={lim}, maxPages=1, api={}", api_url()),
+        );
 
         let res: anyhow::Result<String> = async {
             let page = fetch_one_page(lim, None, None, &ct).await?;
@@ -88,7 +95,13 @@ pub async fn parse(limit: i32, ct: CancellationToken) -> String {
 
         let log = match res {
             Ok(log) => {
-                parser_log::write(TRACKER_NAME, format!("Parse completed in {:.1}s, {log}", sw.elapsed().as_secs_f64()));
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!(
+                        "Parse completed in {:.1}s, {log}",
+                        sw.elapsed().as_secs_f64()
+                    ),
+                );
                 log
             }
             Err(e) => {
@@ -143,13 +156,22 @@ pub async fn backfill(pages: i32, limit: i32, ct: CancellationToken) -> String {
 }
 
 /// Torrents older than the given calendar day (`dd.MM.yyyy`); continues via the backfill cursor.
-pub async fn parse_from_date(lastnewtor: Option<String>, limit: i32, pages: i32, ct: CancellationToken) -> String {
+pub async fn parse_from_date(
+    lastnewtor: Option<String>,
+    limit: i32,
+    pages: i32,
+    ct: CancellationToken,
+) -> String {
     migrate_legacy_last_new_tor_file();
     let Some(lastnewtor) = lastnewtor.filter(|s| !util::is_blank(s)) else {
         return "bad lastnewtor (use dd.MM.yyyy)".into();
     };
     let trimmed = lastnewtor.trim();
-    let from_date = if rx::is_match(trimmed, r"^\d{2}\.\d{2}\.\d{4}$") { NaiveDate::parse_from_str(trimmed, "%d.%m.%Y").ok() } else { None };
+    let from_date = if rx::is_match(trimmed, r"^\d{2}\.\d{2}\.\d{4}$") {
+        NaiveDate::parse_from_str(trimmed, "%d.%m.%Y").ok()
+    } else {
+        None
+    };
     let Some(from_date) = from_date else {
         return "bad date format (use dd.MM.yyyy)".into();
     };
@@ -184,7 +206,11 @@ struct LiveSource {
 
 #[async_trait]
 impl BackfillSource for LiveSource {
-    async fn fetch_page(&mut self, cursor: Option<i64>, ct: &CancellationToken) -> anyhow::Result<BitruBackfillPage> {
+    async fn fetch_page(
+        &mut self,
+        cursor: Option<i64>,
+        ct: &CancellationToken,
+    ) -> anyhow::Result<BitruBackfillPage> {
         let page = fetch_one_page(self.limit, cursor, self.previous_ids.as_ref(), ct).await?;
         if !page.stop {
             self.previous_ids = page.ids.clone();
@@ -192,7 +218,11 @@ impl BackfillSource for LiveSource {
         Ok(page)
     }
 
-    async fn save_page(&mut self, torrents: &[TorrentDetails], ct: &CancellationToken) -> anyhow::Result<()> {
+    async fn save_page(
+        &mut self,
+        torrents: &[TorrentDetails],
+        ct: &CancellationToken,
+    ) -> anyhow::Result<()> {
         save_torrents_and_magnets(torrents, ct).await
     }
 
@@ -209,9 +239,21 @@ impl BackfillSource for LiveSource {
     }
 }
 
-async fn crawl_older_pages(job_label: &str, max_pages: i32, limit: i32, start_cursor: Option<i64>, ct: &CancellationToken) -> (String, bool) {
-    let mut progress = BitruBackfillProgress { last_committed_cursor: start_cursor, ..Default::default() };
-    let mut source = LiveSource { limit, previous_ids: None };
+async fn crawl_older_pages(
+    job_label: &str,
+    max_pages: i32,
+    limit: i32,
+    start_cursor: Option<i64>,
+    ct: &CancellationToken,
+) -> (String, bool) {
+    let mut progress = BitruBackfillProgress {
+        last_committed_cursor: start_cursor,
+        ..Default::default()
+    };
+    let mut source = LiveSource {
+        limit,
+        previous_ids: None,
+    };
 
     match backfill::run(max_pages, start_cursor, &mut source, &mut progress, ct).await {
         Ok(()) => (progress.format_log(), true),
@@ -227,23 +269,40 @@ async fn crawl_older_pages(job_label: &str, max_pages: i32, limit: i32, start_cu
     }
 }
 
-async fn api_request(params: &serde_json::Map<String, serde_json::Value>, ct: &CancellationToken) -> anyhow::Result<Option<BitruApiResponse>> {
+async fn api_request(
+    params: &serde_json::Map<String, serde_json::Value>,
+    ct: &CancellationToken,
+) -> anyhow::Result<Option<BitruApiResponse>> {
     let json = serde_json::to_string(params)?;
     let post_data = format!("get={API_GET_TORRENTS}&json={}", util::url_encode(&json));
     trackers::check(ct)?;
     let req = Req::new().timeout(15).useproxy(conf().Bitru.useproxy);
     let response = net::post(&api_url(), &PostBody::Form(post_data), &req).await;
-    let Some(response) = response.filter(|r| !util::is_blank(r)) else { return Ok(None) };
+    let Some(response) = response.filter(|r| !util::is_blank(r)) else {
+        return Ok(None);
+    };
     Ok(Some(serde_json::from_str::<BitruApiResponse>(&response)?))
 }
 
-async fn fetch_one_page(limit: i32, older_than_unix: Option<i64>, previous_ids: Option<&HashSet<i64>>, ct: &CancellationToken) -> anyhow::Result<BitruBackfillPage> {
+async fn fetch_one_page(
+    limit: i32,
+    older_than_unix: Option<i64>,
+    previous_ids: Option<&HashSet<i64>>,
+    ct: &CancellationToken,
+) -> anyhow::Result<BitruBackfillPage> {
     trackers::sleep(API_DELAY_MS, ct).await?;
 
     let params = pagination::build_request_params(limit, older_than_unix);
+    let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
     let resp = api_request(&params, ct).await?;
-    let Some(resp) = resp else { return Ok(BitruBackfillPage::halt()) };
-    let items_len = resp.result.as_ref().and_then(|r| r.items.as_ref()).map(|i| i.len());
+    let Some(resp) = resp else {
+        return Ok(BitruBackfillPage::halt());
+    };
+    let items_len = resp
+        .result
+        .as_ref()
+        .and_then(|r| r.items.as_ref())
+        .map(|i| i.len());
     if resp.has_error() || items_len.is_none() {
         if resp.has_error() {
             if let Some(msg) = resp.error_message().filter(|m| !m.is_empty()) {
@@ -252,6 +311,7 @@ async fn fetch_one_page(limit: i32, older_than_unix: Option<i64>, previous_ids: 
         }
         return Ok(BitruBackfillPage::halt());
     }
+    attempt.finish(true);
     if items_len == Some(0) {
         return Ok(BitruBackfillPage::halt());
     }
@@ -264,36 +324,59 @@ async fn fetch_one_page(limit: i32, older_than_unix: Option<i64>, previous_ids: 
         return Ok(BitruBackfillPage::halt());
     }
 
-    let next_cursor = pagination::try_get_next_older_page_cursor(resp.result.as_ref(), older_than_unix);
-    Ok(BitruBackfillPage::ok(page_torrents, next_cursor, Some(page_ids)))
+    let next_cursor =
+        pagination::try_get_next_older_page_cursor(resp.result.as_ref(), older_than_unix);
+    Ok(BitruBackfillPage::ok(
+        page_torrents,
+        next_cursor,
+        Some(page_ids),
+    ))
 }
 
-async fn save_torrents_and_magnets(torrents: &[TorrentDetails], ct: &CancellationToken) -> anyhow::Result<()> {
+async fn save_torrents_and_magnets(
+    torrents: &[TorrentDetails],
+    ct: &CancellationToken,
+) -> anyhow::Result<()> {
     let host = host_url();
     let host = &host;
-    common::add_or_update_async(torrents.to_vec(), common::by_url, |mut t, cached| async move {
-        if cached.map(|c| c.title == t.title).unwrap_or(false) {
-            return Some(t);
-        }
+    common::add_or_update_async(
+        torrents.to_vec(),
+        common::by_url,
+        |mut t, cached| async move {
+            if cached.map(|c| c.title == t.title).unwrap_or(false) {
+                return Some(t);
+            }
 
-        let mut download_url = t._sn.clone();
-        if util::is_blank(&download_url) || !download_url.to_lowercase().starts_with("http") {
-            let id = rx::group(&t.url, r"\?id=(\d+)", 1);
-            download_url = if id.is_empty() { String::new() } else { format!("{host}/api.php?download={id}") };
-        }
-        if util::is_blank(&download_url) {
-            return None;
-        }
+            let mut download_url = t._sn.clone();
+            if util::is_blank(&download_url) || !download_url.to_lowercase().starts_with("http") {
+                let id = rx::group(&t.url, r"\?id=(\d+)", 1);
+                download_url = if id.is_empty() {
+                    String::new()
+                } else {
+                    format!("{host}/api.php?download={id}")
+                };
+            }
+            if util::is_blank(&download_url) {
+                return None;
+            }
 
-        trackers::sleep(API_DELAY_MS, ct).await.ok()?;
+            trackers::sleep(API_DELAY_MS, ct).await.ok()?;
 
-        let req = Req::new().referer(format!("{host}/")).timeout(15).useproxy(conf().Bitru.useproxy).cancel(ct);
-        let data = net::download(&download_url, &req).await;
-        let magnet = data.as_deref().and_then(bencode::magnet).filter(|m| !util::is_blank(m))?;
-        t.magnet = magnet;
-        t._sn = String::new();
-        Some(t)
-    })
+            let req = Req::new()
+                .referer(format!("{host}/"))
+                .timeout(15)
+                .useproxy(conf().Bitru.useproxy)
+                .cancel(ct);
+            let data = net::download(&download_url, &req).await;
+            let magnet = data
+                .as_deref()
+                .and_then(bencode::magnet)
+                .filter(|m| !util::is_blank(m))?;
+            t.magnet = magnet;
+            t._sn = String::new();
+            Some(t)
+        },
+    )
     .await;
 
     if ct.is_cancelled() {
@@ -311,7 +394,10 @@ fn write_last_new_tor(torrents: &[TorrentDetails]) {
         }
     }
     if let Some(t) = best {
-        let _ = std::fs::write(LAST_NEW_TOR_PATH, t.createTime.format("%d.%m.%Y").to_string());
+        let _ = std::fs::write(
+            LAST_NEW_TOR_PATH,
+            t.createTime.format("%d.%m.%Y").to_string(),
+        );
     }
 }
 
@@ -345,16 +431,30 @@ async fn h_parse(Query(q): Query<ParseQ>) -> String {
 }
 
 async fn h_backfill(Query(q): Query<BackfillQ>) -> String {
-    backfill(common::q_int(&q.pages, 20), common::q_int(&q.limit, 100), CancellationToken::new()).await
+    backfill(
+        common::q_int(&q.pages, 20),
+        common::q_int(&q.limit, 100),
+        CancellationToken::new(),
+    )
+    .await
 }
 
 async fn h_parse_from_date(Query(q): Query<FromDateQ>) -> String {
-    parse_from_date(q.lastnewtor.clone(), common::q_int(&q.limit, 100), common::q_int(&q.pages, 20), CancellationToken::new()).await
+    parse_from_date(
+        q.lastnewtor.clone(),
+        common::q_int(&q.limit, 100),
+        common::q_int(&q.pages, 20),
+        CancellationToken::new(),
+    )
+    .await
 }
 
 pub fn router() -> Router {
     Router::new()
         .route("/cron/bitru/parse", get(h_parse).post(h_parse))
         .route("/cron/bitru/backfill", get(h_backfill).post(h_backfill))
-        .route("/cron/bitru/parsefromdate", get(h_parse_from_date).post(h_parse_from_date))
+        .route(
+            "/cron/bitru/parsefromdate",
+            get(h_parse_from_date).post(h_parse_from_date),
+        )
 }

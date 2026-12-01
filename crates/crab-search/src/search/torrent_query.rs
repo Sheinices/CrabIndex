@@ -95,7 +95,11 @@ fn add_row(torrents: &mut TorrentMap, t: TorrentDetails) {
 }
 
 fn master_keys(pred: impl Fn(&str) -> bool) -> Vec<String> {
-    fdb::MASTER_DB.iter().filter(|e| pred(e.key())).map(|e| e.key().clone()).collect()
+    fdb::MASTER_DB
+        .iter()
+        .filter(|e| pred(e.key()))
+        .map(|e| e.key().clone())
+        .collect()
 }
 
 pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
@@ -106,19 +110,32 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
     let mut alloha_year = 0;
     let mut alloha_alt_title: Option<String> = None;
 
-    if search.as_deref().map(alloha::is_resolvable_id).unwrap_or(false) {
+    if search
+        .as_deref()
+        .map(alloha::is_resolvable_id)
+        .unwrap_or(false)
+    {
         let resolved = alloha::resolve(search.as_deref(), altname.as_deref()).await;
         search = resolved.Search.clone();
         altname = resolved.AltName.clone();
         alloha_year = resolved.Year;
         alloha_alt_title = resolved.AlternativeName.clone();
-        if kind.as_deref().map(is_blank).unwrap_or(true) && resolved.Type.as_deref().map(|t| !is_blank(t)).unwrap_or(false) {
+        if kind.as_deref().map(is_blank).unwrap_or(true)
+            && resolved
+                .Type
+                .as_deref()
+                .map(|t| !is_blank(t))
+                .unwrap_or(false)
+        {
             kind = resolved.Type.clone();
         }
         exact = true;
     }
 
-    let Some(search_text) = search.as_deref().filter(|s| !is_blank(s) && s.chars().count() != 1) else {
+    let Some(search_text) = search
+        .as_deref()
+        .filter(|s| !is_blank(s) && s.chars().count() != 1)
+    else {
         return Vec::new();
     };
 
@@ -129,12 +146,18 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
         return Vec::new();
     }
 
-    let kind_ok = |t: &TorrentDetails| kind.as_deref().map(|k| is_blank(k) || t.has_type(k)).unwrap_or(true);
+    let kind_ok = |t: &TorrentDetails| {
+        kind.as_deref()
+            .map(|k| is_blank(k) || t.has_type(k))
+            .unwrap_or(true)
+    };
     let mut torrents = TorrentMap::new();
 
     if exact {
         let keys = master_keys(|k| {
-            s.as_deref().map(|s| k.starts_with(&format!("{s}:")) || k.ends_with(&format!(":{s}"))).unwrap_or(false)
+            s.as_deref()
+                .map(|s| k.starts_with(&format!("{s}:")) || k.ends_with(&format!(":{s}")))
+                .unwrap_or(false)
                 || alt.as_deref().map(|a| k.contains(a)).unwrap_or(false)
                 || alt2.as_deref().map(|a| k.contains(a)).unwrap_or(false)
         });
@@ -157,7 +180,8 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
     } else {
         let c = conf();
         let mut keys = master_keys(|k| {
-            s.as_deref().map(|s| k.contains(s)).unwrap_or(false) || alt.as_deref().map(|a| k.contains(a)).unwrap_or(false)
+            s.as_deref().map(|s| k.contains(s)).unwrap_or(false)
+                || alt.as_deref().map(|a| k.contains(a)).unwrap_or(false)
         });
         if !c.evercache.enable || c.evercache.validHour > 0 {
             keys.truncate(c.maxreadfile.max(0) as usize);
@@ -179,7 +203,11 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
     match p.sort.as_deref().unwrap_or("") {
         "sid" => rows.sort_by(|a, b| b.sid.cmp(&a.sid)),
         "pir" => rows.sort_by(|a, b| b.pir.cmp(&a.pir)),
-        "size" => rows.sort_by(|a, b| b.size.partial_cmp(&a.size).unwrap_or(std::cmp::Ordering::Equal)),
+        "size" => rows.sort_by(|a, b| {
+            b.size
+                .partial_cmp(&a.size)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
         "create" => rows.sort_by(|a, b| b.createTime.cmp(&a.createTime)),
         "update" => rows.sort_by(|a, b| b.updateTime.cmp(&a.updateTime)),
         _ => {}
@@ -197,7 +225,9 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
         rows.retain(|i| i.relased as i64 == p.relased);
     } else if alloha_year > 0 && c.alloha.filterByYear {
         let y = alloha_year;
-        rows.retain(|i| i.relased <= 0 || i.relased == y || i.relased == y - 1 || i.relased == y + 1);
+        rows.retain(|i| {
+            i.relased <= 0 || i.relased == y || i.relased == y - 1 || i.relased == y + 1
+        });
     }
     if p.quality > 0 {
         rows.retain(|i| i.quality as i64 == p.quality);
@@ -217,7 +247,11 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
         .take(2000)
         .map(|i| TorrentRow {
             tracker: opt(&i.trackerName),
-            url: if i.url.starts_with("http") { Some(i.url.clone()) } else { None },
+            url: if i.url.starts_with("http") {
+                Some(i.url.clone())
+            } else {
+                None
+            },
             title: opt(&i.title),
             size: i.size,
             sizeName: opt(&i.sizeName),
@@ -252,11 +286,24 @@ pub struct TorrentQuality {
 
 pub type QualityMap = IndexMap<String, IndexMap<i32, TorrentQuality>>;
 
-pub fn query_qualitys(name: Option<&str>, originalname: Option<&str>, kind: Option<&str>, page: i32, take: i32) -> Value {
-    serde_json::to_value(query_qualitys_map(name, originalname, kind, page, take)).unwrap_or(Value::Null)
+pub fn query_qualitys(
+    name: Option<&str>,
+    originalname: Option<&str>,
+    kind: Option<&str>,
+    page: i32,
+    take: i32,
+) -> Value {
+    serde_json::to_value(query_qualitys_map(name, originalname, kind, page, take))
+        .unwrap_or(Value::Null)
 }
 
-pub fn query_qualitys_map(name: Option<&str>, originalname: Option<&str>, kind: Option<&str>, page: i32, take: i32) -> QualityMap {
+pub fn query_qualitys_map(
+    name: Option<&str>,
+    originalname: Option<&str>,
+    kind: Option<&str>,
+    page: i32,
+    take: i32,
+) -> QualityMap {
     let s = name.and_then(search_name).unwrap_or_default();
     let so = originalname.and_then(search_name).unwrap_or_default();
     let mut torrents: QualityMap = IndexMap::new();
@@ -275,7 +322,11 @@ pub fn query_qualitys_map(name: Option<&str>, originalname: Option<&str>, kind: 
             }
         }
 
-        let key = format!("{}:{}", search_name_or_empty(&t.name), search_name_or_empty(&t.originalname));
+        let key = format!(
+            "{}:{}",
+            search_name_or_empty(&t.name),
+            search_name_or_empty(&t.originalname)
+        );
         let langs = if t.ffprobe.is_some() || !tracks {
             hooks::tracks_languages(t, t.ffprobe.as_deref())
         } else {
@@ -342,7 +393,12 @@ pub fn query_qualitys_map(name: Option<&str>, originalname: Option<&str>, kind: 
     }
 
     let mut ordered: Vec<(String, IndexMap<i32, TorrentQuality>)> = torrents.into_iter().collect();
-    let max_update = |v: &IndexMap<i32, TorrentQuality>| v.values().map(|x| x.updateTime).max().unwrap_or_else(time::min);
+    let max_update = |v: &IndexMap<i32, TorrentQuality>| {
+        v.values()
+            .map(|x| x.updateTime)
+            .max()
+            .unwrap_or_else(time::min)
+    };
     ordered.sort_by(|a, b| max_update(&b.1).cmp(&max_update(&a.1)));
 
     let skip = ((page as i64 - 1) * take as i64).max(0) as usize;

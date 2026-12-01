@@ -28,7 +28,9 @@ pub static MAP: Lazy<IndexMap<&'static str, KinozalCategory>> = Lazy::new(|| {
     m.insert("45", c(&["serial"], SerialRu));
     m.insert("46", c(&["serial"], SerialEn));
     // Фильмы
-    for id in ["8", "6", "15", "17", "35", "39", "13", "14", "24", "11", "9", "47", "12", "10", "7", "16"] {
+    for id in [
+        "8", "6", "15", "17", "35", "39", "13", "14", "24", "11", "9", "47", "12", "10", "7", "16",
+    ] {
         m.insert(id, c(&["movie"], Movie));
     }
     // Документальный (films + multi-season docs)

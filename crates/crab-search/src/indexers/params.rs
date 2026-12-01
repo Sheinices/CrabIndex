@@ -107,7 +107,9 @@ pub fn tvdb_id_only(query: &QueryCollection, resolved_query: Option<&str>) -> bo
     if resolved_query.map(|s| !is_blank(s)).unwrap_or(false) {
         return false;
     }
-    ["tvdbid", "rid"].iter().any(|k| query.contains_key(k) && !is_blank(&query.get(k)))
+    ["tvdbid", "rid"]
+        .iter()
+        .any(|k| query.contains_key(k) && !is_blank(&query.get(k)))
 }
 
 fn is_category_key(k: &str) -> bool {
@@ -168,7 +170,11 @@ pub fn trackers_from_query(query: &QueryCollection) -> Vec<String> {
         for val in vals {
             for part in val.split(',') {
                 let t = part.trim();
-                if !t.is_empty() && !trackers.iter().any(|x| x.to_lowercase() == t.to_lowercase()) {
+                if !t.is_empty()
+                    && !trackers
+                        .iter()
+                        .any(|x| x.to_lowercase() == t.to_lowercase())
+                {
                     trackers.push(t.to_string());
                 }
             }
@@ -290,10 +296,15 @@ pub fn strip_trailing_year(query: Option<&str>) -> Option<String> {
         return None;
     }
     let c = rx::captures(q.trim(), r"^(.+?)\s+(19|20)\d{2}$")?;
-    Some(c.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default())
+    Some(
+        c.get(1)
+            .map(|m| m.as_str().trim().to_string())
+            .unwrap_or_default(),
+    )
 }
 
-const SEASON_EPISODE_TOKEN: &str = r"\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b";
+const SEASON_EPISODE_TOKEN: &str =
+    r"\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b";
 const RUSSIAN_SEASON_SUFFIX: &str = r"\s*\d{1,2}(-\d{1,2})?\s*сезон\s*.*$";
 const SEASON_WORD_SUFFIX: &str = r"\b(Сезон|Season)\s*\d{1,2}(?!\d).*$";
 
@@ -328,7 +339,10 @@ mod tests {
             ("KP464963", "kp464963"),
             ("tmdb1315772", "tmdb1315772"),
             ("tmdb:550", "tmdb550"),
-            ("https://www.themoviedb.org/movie/1315772-minions-monsters", "tmdb1315772"),
+            (
+                "https://www.themoviedb.org/movie/1315772-minions-monsters",
+                "tmdb1315772",
+            ),
             ("0137523", "tt0137523"),
         ] {
             let n = normalize_query(Some(raw));
@@ -339,7 +353,10 @@ mod tests {
 
     #[test]
     fn normalize_query_plain_title_unchanged() {
-        assert_eq!(normalize_query(Some("Fight Club")).as_deref(), Some("Fight Club"));
+        assert_eq!(
+            normalize_query(Some("Fight Club")).as_deref(),
+            Some("Fight Club")
+        );
         assert!(!is_imdb_or_kp_query(Some("Fight Club")));
     }
 
@@ -347,7 +364,10 @@ mod tests {
     fn normalize_tmdb_id_cases() {
         assert_eq!(normalize_tmdb_id("1315772").as_deref(), Some("tmdb1315772"));
         assert_eq!(normalize_tmdb_id("tmdb550").as_deref(), Some("tmdb550"));
-        assert_eq!(normalize_tmdb_id("https://www.themoviedb.org/tv/1399-got").as_deref(), Some("tmdb1399"));
+        assert_eq!(
+            normalize_tmdb_id("https://www.themoviedb.org/tv/1399-got").as_deref(),
+            Some("tmdb1399")
+        );
         assert_eq!(normalize_tmdb_id("tt0137523"), None);
     }
 
@@ -371,7 +391,11 @@ mod tests {
             ("silo 2023 S01E01", "silo 2023"),
             ("silo us S01E01", "silo us"),
         ] {
-            assert_eq!(strip_season_episode(Some(raw)).as_deref(), Some(expected), "{raw}");
+            assert_eq!(
+                strip_season_episode(Some(raw)).as_deref(),
+                Some(expected),
+                "{raw}"
+            );
         }
     }
 
@@ -386,23 +410,38 @@ mod tests {
     fn strip_season_episode_chained_with_trailing_year() {
         let s = strip_season_episode(Some("укрытие 2023 S01"));
         assert_eq!(s.as_deref(), Some("укрытие 2023"));
-        assert_eq!(strip_trailing_year(s.as_deref()).as_deref(), Some("укрытие"));
+        assert_eq!(
+            strip_trailing_year(s.as_deref()).as_deref(),
+            Some("укрытие")
+        );
     }
 
     #[test]
     fn categories_and_trackers_from_query() {
-        let q = QueryCollection::parse("category[]=2000&Category[1]=5000,5070&cat=2000&tracker[]=Rutor&tracker=rutor,kinozal");
+        let q = QueryCollection::parse(
+            "category[]=2000&Category[1]=5000,5070&cat=2000&tracker[]=Rutor&tracker=rutor,kinozal",
+        );
         assert_eq!(categories_from_query(&q), vec![2000, 5000, 5070]);
         assert_eq!(trackers_from_query(&q), vec!["Rutor", "kinozal"]);
     }
 
     #[test]
     fn prowlarr_indexer_ids() {
-        assert!(prowlarr_indexer_ids_include_self(&QueryCollection::parse("")));
-        assert!(prowlarr_indexer_ids_include_self(&QueryCollection::parse("indexerIds=-2")));
-        assert!(!prowlarr_indexer_ids_include_self(&QueryCollection::parse("indexerIds=-1")));
-        assert!(!prowlarr_indexer_ids_include_self(&QueryCollection::parse("indexerIds=5")));
-        assert!(prowlarr_indexer_ids_include_self(&QueryCollection::parse("indexerIds=5,1")));
+        assert!(prowlarr_indexer_ids_include_self(&QueryCollection::parse(
+            ""
+        )));
+        assert!(prowlarr_indexer_ids_include_self(&QueryCollection::parse(
+            "indexerIds=-2"
+        )));
+        assert!(!prowlarr_indexer_ids_include_self(&QueryCollection::parse(
+            "indexerIds=-1"
+        )));
+        assert!(!prowlarr_indexer_ids_include_self(&QueryCollection::parse(
+            "indexerIds=5"
+        )));
+        assert!(prowlarr_indexer_ids_include_self(&QueryCollection::parse(
+            "indexerIds=5,1"
+        )));
     }
 
     #[test]

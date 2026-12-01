@@ -30,9 +30,13 @@ pub fn is_blocked_path(url_path: &str, admin_path: &str) -> bool {
         Ok(d) => d.into_owned(),
         Err(_) => return true,
     };
-    let first = decoded.split(['/', '\\']).find(|s| !s.is_empty()).unwrap_or("");
+    let first = decoded
+        .split(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
     let admin_seg = admin_path.trim_start_matches('/');
-    first.eq_ignore_ascii_case(ADMIN_DIR) || (!admin_seg.is_empty() && first.eq_ignore_ascii_case(admin_seg))
+    first.eq_ignore_ascii_case(ADMIN_DIR)
+        || (!admin_seg.is_empty() && first.eq_ignore_ascii_case(admin_seg))
 }
 
 /// [`resolve_file`] for public requests: `None` for blocked admin paths.
@@ -51,7 +55,10 @@ pub fn resolve_file(root: &Path, url_path: &str) -> Option<PathBuf> {
         return None;
     }
     let rel_path = Path::new(rel);
-    if rel_path.components().any(|c| !matches!(c, Component::Normal(_))) {
+    if rel_path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
         return None;
     }
     let full = root.join(rel_path);
@@ -71,7 +78,12 @@ fn directory_redirect(root: &Path, url_path: &str) -> Option<String> {
 }
 
 fn content_type_override(path: &Path) -> Option<&'static str> {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("yaml") | Some("yml") => Some("application/yaml"),
         Some("webmanifest") => Some("application/manifest+json"),
         _ => None,
@@ -82,7 +94,10 @@ pub async fn static_files_mw(req: Request, next: Next) -> Response {
     let conf = crate::conf();
     if !conf.web
         || !(req.method() == Method::GET || req.method() == Method::HEAD)
-        || req.extensions().get::<crate::security::AdminAuthorized>().is_some()
+        || req
+            .extensions()
+            .get::<crate::security::AdminAuthorized>()
+            .is_some()
     {
         return next.run(req).await;
     }
@@ -105,6 +120,16 @@ pub async fn static_files_mw(req: Request, next: Next) -> Response {
         }
         return next.run(req).await;
     };
+    if file
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("trackers.txt"))
+        && !crab_ops::trackers_cron::export_ready()
+    {
+        return Response::builder()
+            .status(axum::http::StatusCode::SERVICE_UNAVAILABLE)
+            .body(Body::empty())
+            .unwrap_or_default();
+    }
     let is_sw = req.uri().path().eq_ignore_ascii_case("/sw.js");
     let ct = content_type_override(&file);
     let resp = match ServeFile::new(&file).oneshot(req).await {
@@ -114,12 +139,16 @@ pub async fn static_files_mw(req: Request, next: Next) -> Response {
     let mut resp = resp;
     if resp.status().is_success() {
         if let Some(ct) = ct {
-            resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+            resp.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
         }
     }
     if is_sw {
         let h = resp.headers_mut();
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-store, must-revalidate"));
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+        );
         h.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
         h.insert(header::EXPIRES, HeaderValue::from_static("0"));
     }
@@ -148,14 +177,27 @@ mod tests {
         std::fs::write(dir.join("admin/assets/app.js"), "js").unwrap();
         std::fs::write(dir.join("index.html"), "public").unwrap();
         assert!(resolve_file(&dir, "/admin/index.html").is_some());
-        for p in ["/admin/index.html", "/admin/", "/ADMIN/index.html", "//admin/assets/app.js", "/%61dmin/index.html", "/admin"] {
-            assert!(resolve_public_file(&dir, p, "/panel").is_none(), "{p} served");
+        for p in [
+            "/admin/index.html",
+            "/admin/",
+            "/ADMIN/index.html",
+            "//admin/assets/app.js",
+            "/%61dmin/index.html",
+            "/admin",
+        ] {
+            assert!(
+                resolve_public_file(&dir, p, "/panel").is_none(),
+                "{p} served"
+            );
             assert!(is_blocked_path(p, "/panel"), "{p}");
         }
         assert!(is_blocked_path("/panel/x.js", "/panel"));
         assert!(!is_blocked_path("/administrator", "/panel"));
         assert!(!is_blocked_path("/assets/x.js", "/panel"));
-        assert_eq!(resolve_public_file(&dir, "/index.html", "/panel"), Some(dir.join("index.html")));
+        assert_eq!(
+            resolve_public_file(&dir, "/index.html", "/panel"),
+            Some(dir.join("index.html"))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -164,7 +206,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crab-static-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::write(dir.join("docs/index.html"), "x").unwrap();
-        assert_eq!(resolve_file(&dir, "/docs/"), Some(dir.join("docs/index.html")));
+        assert_eq!(
+            resolve_file(&dir, "/docs/"),
+            Some(dir.join("docs/index.html"))
+        );
         assert!(resolve_file(&dir, "/docs").is_none());
         assert_eq!(directory_redirect(&dir, "/docs").as_deref(), Some("/docs/"));
         assert!(directory_redirect(&dir, "/nope").is_none());

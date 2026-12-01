@@ -30,7 +30,12 @@ pub struct NNMClubCategory {
 
 pub static MAP: Lazy<IndexMap<&'static str, NNMClubCategory>> = Lazy::new(|| {
     use NNMClubTitleKind::*;
-    let c = |types: &'static [&'static str], title_kind| NNMClubCategory { types, title_kind, require_mult_in_row: false, skip_pdf_in_title: false };
+    let c = |types: &'static [&'static str], title_kind| NNMClubCategory {
+        types,
+        title_kind,
+        require_mult_in_row: false,
+        skip_pdf_in_title: false,
+    };
     let mut m = IndexMap::new();
     // 10 - Новинки кино
     m.insert("10", c(&["movie"], ForeignCinema));
@@ -53,7 +58,12 @@ pub static MAP: Lazy<IndexMap<&'static str, NNMClubCategory>> = Lazy::new(|| {
     // 7  - Детям и родителям
     m.insert(
         "7",
-        NNMClubCategory { types: &["multfilm", "multserial"], title_kind: KidsMult, require_mult_in_row: true, skip_pdf_in_title: true },
+        NNMClubCategory {
+            types: &["multfilm", "multserial"],
+            title_kind: KidsMult,
+            require_mult_in_row: true,
+            skip_pdf_in_title: true,
+        },
     );
     // 24 - Спорт и активный отдых
     m.insert("24", c(&["sport"], Sport));
@@ -66,7 +76,9 @@ pub static MAP: Lazy<IndexMap<&'static str, NNMClubCategory>> = Lazy::new(|| {
 
 /// Portal sections that are not video (music, books, software, games, …) plus the
 /// temporary WC 2026 event section 28.
-pub const NON_VIDEO_IDS: [&str; 14] = ["2", "5", "8", "9", "12", "14", "15", "16", "18", "19", "20", "25", "26", "28"];
+pub const NON_VIDEO_IDS: [&str; 14] = [
+    "2", "5", "8", "9", "12", "14", "15", "16", "18", "19", "20", "25", "26", "28",
+];
 
 pub fn ids() -> impl Iterator<Item = &'static str> {
     MAP.keys().copied()

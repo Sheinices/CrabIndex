@@ -12,13 +12,20 @@ use crab_core::parsing::parser_log;
 
 /// Write a parser log line with `key=value` pairs (values already formatted).
 pub fn log_kv(tracker: &str, message: &str, data: &[(&str, String)]) {
-    let pairs: Vec<(String, String)> = data.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let pairs: Vec<(String, String)> = data
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
     parser_log::write_kv(tracker, message, &pairs);
 }
 
 /// Boolean rendered as `True` / `False` (log format used across the parser logs).
 pub fn bool_str(b: bool) -> String {
-    if b { "True".into() } else { "False".into() }
+    if b {
+        "True".into()
+    } else {
+        "False".into()
+    }
 }
 
 /// Seconds with one decimal, e.g. `12.3`.
@@ -61,7 +68,8 @@ pub fn same_trimmed(a: &str, b: &str) -> bool {
 
 /// True when the string contains a Cyrillic letter (А..я, Ё, ё).
 pub fn has_cyrillic(s: &str) -> bool {
-    s.chars().any(|r| ('А'..='я').contains(&r) || r == 'Ё' || r == 'ё')
+    s.chars()
+        .any(|r| ('А'..='я').contains(&r) || r == 'Ё' || r == 'ё')
 }
 
 /// True when the string contains an ASCII Latin letter.
@@ -114,7 +122,11 @@ pub fn merge_forum_pages(map: &mut TaskMap, section: &str, max_page: i32) -> i32
 // ---------------------------------------------------------------------------
 
 fn last_sunday(year: i32, month: u32) -> Option<NaiveDate> {
-    let first_next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1)? } else { NaiveDate::from_ymd_opt(year, month + 1, 1)? };
+    let first_next = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)?
+    };
     let mut d = first_next.pred_opt()?;
     while d.weekday() != Weekday::Sun {
         d = d.pred_opt()?;
@@ -161,7 +173,12 @@ mod tests {
 
     #[test]
     fn moscow_offsets() {
-        let d = |y, m, dd, h| NaiveDate::from_ymd_opt(y, m, dd).unwrap().and_hms_opt(h, 0, 0).unwrap();
+        let d = |y, m, dd, h| {
+            NaiveDate::from_ymd_opt(y, m, dd)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+        };
         assert_eq!(moscow_offset_hours(d(2026, 7, 23, 8)), Some(3));
         assert_eq!(moscow_offset_hours(d(2013, 1, 1, 0)), Some(4));
         assert_eq!(moscow_offset_hours(d(2010, 7, 1, 0)), Some(4));
@@ -174,7 +191,10 @@ mod tests {
         assert_eq!(merge_forum_pages(&mut m, "1", 3), 0);
         assert_eq!(m["1"].len(), 4);
         assert_eq!(merge_forum_pages(&mut m, "1", 1), 2);
-        assert_eq!(m["1"].iter().map(|t| t.page).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(
+            m["1"].iter().map(|t| t.page).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
     }
 }
 
@@ -200,7 +220,9 @@ impl Counts {
 
 /// Lenient integer query value (unparsable → `default`).
 pub fn q_int(v: &Option<String>, default: i32) -> i32 {
-    v.as_deref().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(default)
+    v.as_deref()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(default)
 }
 
 /// Lenient boolean query value (`true`/`false`, case-insensitive; anything else → `default`).

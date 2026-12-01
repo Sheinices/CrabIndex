@@ -26,7 +26,9 @@ pub fn fix_duplicates() -> Value {
     }
 
     for (key, _) in fdb::master_db_snapshot() {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         w.modify(|db| {
             let mut to_remove: Vec<String> = Vec::new();
             let mut to_update: Vec<(String, String)> = Vec::new();

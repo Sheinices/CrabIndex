@@ -13,7 +13,11 @@ const HOST: &str = "https://mazepa.to";
 fn parse_torrents_from_category_page_fixture_yields_download_ids_without_magnets() {
     let html = support::read("Mazepa/forum_41.html");
     let torrents = parser::parse_torrents_from_category_page(&html, &["multfilm"], HOST);
-    assert!(torrents.len() >= 45, "expected >=45 torrents, got {}", torrents.len());
+    assert!(
+        torrents.len() >= 45,
+        "expected >=45 torrents, got {}",
+        torrents.len()
+    );
 
     for d in &torrents {
         let t = &d.t;
@@ -29,7 +33,10 @@ fn parse_torrents_from_category_page_fixture_yields_download_ids_without_magnets
         assert!(t.sid >= 0 && t.pir >= 0);
     }
 
-    let first: Vec<_> = torrents.iter().filter(|d| d.t.url.ends_with("t=101801")).collect();
+    let first: Vec<_> = torrents
+        .iter()
+        .filter(|d| d.t.url.ends_with("t=101801"))
+        .collect();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].download_id, "101966");
     assert_eq!(first[0].t.sizeName, "3.99 GB");
@@ -40,7 +47,9 @@ fn parse_torrents_from_category_page_fixture_yields_download_ids_without_magnets
 #[test]
 fn parse_torrents_from_category_page_empty_html_returns_empty() {
     assert!(parser::parse_torrents_from_category_page("", &["multfilm"], HOST).is_empty());
-    assert!(parser::parse_torrents_from_category_page("<html></html>", &["multfilm"], HOST).is_empty());
+    assert!(
+        parser::parse_torrents_from_category_page("<html></html>", &["multfilm"], HOST).is_empty()
+    );
 }
 
 #[test]
@@ -72,7 +81,11 @@ fn parse_mazepa_date_absolute_ukrainian_succeeds() {
         ("30 Вер 2025, 14:23", 2025, 9, 30, 14, 23),
     ];
     for (text, y, mo, d, h, mi) in cases {
-        assert_eq!(parser::parse_mazepa_date(text), Some(Utc.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()), "{text}");
+        assert_eq!(
+            parser::parse_mazepa_date(text),
+            Some(Utc.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()),
+            "{text}"
+        );
     }
 }
 

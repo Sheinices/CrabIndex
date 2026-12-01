@@ -60,7 +60,9 @@ mod tests {
 
     #[test]
     fn lowercases_path_and_query_names() {
-        let u: Uri = "/Cron/Rutor/ParseAllTask/?Page=2&Search=Matrix%20X&flag".parse().unwrap();
+        let u: Uri = "/Cron/Rutor/ParseAllTask/?Page=2&Search=Matrix%20X&flag"
+            .parse()
+            .unwrap();
         let n = normalize_uri(&u).unwrap();
         assert_eq!(n.path(), "/cron/rutor/parsealltask");
         assert_eq!(n.query(), Some("page=2&search=Matrix%20X&flag"));

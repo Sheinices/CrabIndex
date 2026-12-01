@@ -8,7 +8,10 @@ use crab_trackers_d::leproduction::{categories, parser};
 const HOST: &str = "https://www.le-production.online";
 
 fn browse_fixture_cases() -> Vec<(&'static str, String, &'static [&'static str])> {
-    let mut v: Vec<_> = categories::MAP.iter().map(|c| (c.slug, format!("browse_{}.html", c.slug), c.types)).collect();
+    let mut v: Vec<_> = categories::MAP
+        .iter()
+        .map(|c| (c.slug, format!("browse_{}.html", c.slug), c.types))
+        .collect();
     v.sort_by(|a, b| a.0.cmp(b.0));
     v
 }
@@ -60,7 +63,10 @@ fn parse_detail_html_fixture_yields_typed_torrents() {
     assert!(first.name.contains("Ван Пис"));
     assert_eq!(first.originalname, "One Piece");
     assert_eq!(first.relased, 2026);
-    assert_eq!(parser::extract_torrent_id(&first.url).as_deref(), Some("8371"));
+    assert_eq!(
+        parser::extract_torrent_id(&first.url).as_deref(),
+        Some("8371")
+    );
     assert!(first.sizeName.to_lowercase().contains("71.04"));
 }
 
@@ -99,7 +105,10 @@ fn extract_post_urls_empty_returns_empty() {
 #[test]
 fn parse_detail_html_empty_returns_empty() {
     assert!(parser::parse_detail_html("", &format!("{HOST}/x.html"), &["movie"]).is_empty());
-    assert!(parser::parse_detail_html("<html></html>", &format!("{HOST}/x.html"), &["movie"]).is_empty());
+    assert!(
+        parser::parse_detail_html("<html></html>", &format!("{HOST}/x.html"), &["movie"])
+            .is_empty()
+    );
 }
 
 #[test]

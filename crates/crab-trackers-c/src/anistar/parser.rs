@@ -61,7 +61,10 @@ fn max_page_in(haystack: &str, page_re: &str) -> i32 {
     if haystack.is_empty() {
         return 0;
     }
-    rx::all_groups(haystack, page_re).iter().filter_map(|m| m[1].parse::<i32>().ok()).fold(0, i32::max)
+    rx::all_groups(haystack, page_re)
+        .iter()
+        .filter_map(|m| m[1].parse::<i32>().ok())
+        .fold(0, i32::max)
 }
 
 /// Last listing page from the DLE `div.pages` pager (prefers `/{section}/page/N/`), else 1.
@@ -120,7 +123,9 @@ pub fn extract_post_urls(list_html: &str, canon_host: &str) -> Vec<String> {
 }
 
 fn clean(s: &str) -> String {
-    rx::replace(html_decode(s).trim(), CLEAN_SPACE_RE, " ").trim().to_string()
+    rx::replace(html_decode(s).trim(), CLEAN_SPACE_RE, " ")
+        .trim()
+        .to_string()
 }
 
 /// `"Имя / Original"` → (name, original); original is "" when absent.
@@ -160,19 +165,35 @@ pub fn parse_episode_label(info: &str) -> (String, String) {
 }
 
 /// One row per `torrent_{id}_info` block of a post page.
-pub fn parse_detail_torrents(post_html: &str, post_url: &str, types: &[&str]) -> Vec<AnistarDetails> {
+pub fn parse_detail_torrents(
+    post_html: &str,
+    post_url: &str,
+    types: &[&str],
+) -> Vec<AnistarDetails> {
     let mut torrents = Vec::new();
     if is_blank(post_html) || is_blank(post_url) {
         return torrents;
     }
     let h1 = rx::groups(post_html, H1_RE);
-    let h1 = if h1[0].is_empty() { String::new() } else { clean(&h1[1]) };
-    let Some((name, original)) = parse_title_names(&h1) else { return torrents };
-    let title_base = if is_blank(&original) { name.clone() } else { format!("{name} / {original}") };
+    let h1 = if h1[0].is_empty() {
+        String::new()
+    } else {
+        clean(&h1[1])
+    };
+    let Some((name, original)) = parse_title_names(&h1) else {
+        return torrents;
+    };
+    let title_base = if is_blank(&original) {
+        name.clone()
+    } else {
+        format!("{name} / {original}")
+    };
 
     let re = rx::re(TORRENT_BLOCK_RE);
     for caps in re.captures_iter(post_html).filter_map(|c| c.ok()) {
-        let (Some(whole), Some(tid)) = (caps.get(0), caps.get(1)) else { continue };
+        let (Some(whole), Some(tid)) = (caps.get(0), caps.get(1)) else {
+            continue;
+        };
         let tid = tid.as_str().to_string();
         let around: String = post_html[whole.start()..].chars().take(4000).collect();
 
@@ -186,9 +207,15 @@ pub fn parse_detail_torrents(post_html: &str, post_url: &str, types: &[&str]) ->
         let mut relased = create_time.year();
         let d = rx::groups(&around, DATE_RE);
         if !d[0].is_empty() {
-            if let (Ok(day), Ok(month), Ok(year)) = (d[1].parse::<u32>(), d[2].parse::<u32>(), d[3].parse::<i32>()) {
+            if let (Ok(day), Ok(month), Ok(year)) = (
+                d[1].parse::<u32>(),
+                d[2].parse::<u32>(),
+                d[3].parse::<i32>(),
+            ) {
                 if day > 0 && month > 0 && year > 0 {
-                    if let Some(nd) = NaiveDate::from_ymd_opt(year, month, day).and_then(|x| x.and_hms_opt(0, 0, 0)) {
+                    if let Some(nd) = NaiveDate::from_ymd_opt(year, month, day)
+                        .and_then(|x| x.and_hms_opt(0, 0, 0))
+                    {
                         create_time = Utc.from_utc_datetime(&nd);
                         relased = year;
                     }
@@ -209,7 +236,11 @@ pub fn parse_detail_torrents(post_html: &str, post_url: &str, types: &[&str]) ->
                 pir,
                 createTime: create_time,
                 name: name.clone(),
-                originalname: if is_blank(&original) { name.clone() } else { original.clone() },
+                originalname: if is_blank(&original) {
+                    name.clone()
+                } else {
+                    original.clone()
+                },
                 relased,
                 ..Default::default()
             },

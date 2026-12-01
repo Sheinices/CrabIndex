@@ -41,7 +41,11 @@ pub mod de {
     fn value_i64(v: &Value) -> Option<i64> {
         match v {
             Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-            Value::String(s) => s.trim().parse::<i64>().ok().or_else(|| s.trim().parse::<f64>().ok().map(|f| f as i64)),
+            Value::String(s) => s
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .or_else(|| s.trim().parse::<f64>().ok().map(|f| f as i64)),
             Value::Bool(b) => Some(*b as i64),
             _ => None,
         }
@@ -97,7 +101,10 @@ pub mod de {
         T: serde::de::DeserializeOwned + Eq + Hash,
     {
         Ok(match Value::deserialize(d)? {
-            Value::Array(a) => a.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect(),
+            Value::Array(a) => a
+                .into_iter()
+                .filter_map(|x| serde_json::from_value(x).ok())
+                .collect(),
             _ => IndexSet::new(),
         })
     }
@@ -108,7 +115,11 @@ pub mod de {
         T: serde::de::DeserializeOwned,
     {
         Ok(match Value::deserialize(d)? {
-            Value::Array(a) => Some(a.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect()),
+            Value::Array(a) => Some(
+                a.into_iter()
+                    .filter_map(|x| serde_json::from_value(x).ok())
+                    .collect(),
+            ),
             _ => None,
         })
     }
@@ -125,13 +136,25 @@ fn is_zero_i32(v: &i32) -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FfTags {
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub language: Option<String>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub BPS: Option<String>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub DURATION: Option<String>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub title: Option<String>,
 }
 
@@ -140,29 +163,65 @@ pub struct FfTags {
 pub struct FfStream {
     #[serde(deserialize_with = "de::i32")]
     pub index: i32,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub codec_name: Option<String>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub codec_long_name: Option<String>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub codec_type: Option<String>,
-    #[serde(deserialize_with = "de::opt_i32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_i32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub width: Option<i32>,
-    #[serde(deserialize_with = "de::opt_i32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_i32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub height: Option<i32>,
-    #[serde(deserialize_with = "de::opt_i32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_i32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub coded_width: Option<i32>,
-    #[serde(deserialize_with = "de::opt_i32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_i32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub coded_height: Option<i32>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sample_fmt: Option<String>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sample_rate: Option<String>,
-    #[serde(deserialize_with = "de::opt_i32", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_i32",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub channels: Option<i32>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub channel_layout: Option<String>,
-    #[serde(deserialize_with = "de::opt_string", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub bit_rate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<FfTags>,
@@ -171,7 +230,10 @@ pub struct FfStream {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FfprobeModel {
-    #[serde(deserialize_with = "de::opt_vec", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_vec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub streams: Option<Vec<FfStream>>,
 }
 
@@ -185,19 +247,34 @@ pub struct FfprobeModel {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TorrentDetails {
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub trackerName: String,
-    #[serde(deserialize_with = "de::vec_string", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        deserialize_with = "de::vec_string",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub types: Vec<String>,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub url: String,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub title: String,
     #[serde(deserialize_with = "de::i32")]
     pub sid: i32,
     #[serde(deserialize_with = "de::i32")]
     pub pir: i32,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub sizeName: String,
     #[serde(with = "time::net")]
     pub createTime: DateTime<Utc>,
@@ -205,23 +282,44 @@ pub struct TorrentDetails {
     pub updateTime: DateTime<Utc>,
     #[serde(with = "time::net")]
     pub checkTime: DateTime<Utc>,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub magnet: String,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub name: String,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub originalname: String,
     #[serde(deserialize_with = "de::i32")]
     pub relased: i32,
-    #[serde(deserialize_with = "de::set", skip_serializing_if = "IndexSet::is_empty")]
+    #[serde(
+        deserialize_with = "de::set",
+        skip_serializing_if = "IndexSet::is_empty"
+    )]
     pub languages: IndexSet<String>,
-    #[serde(deserialize_with = "de::opt_vec", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "de::opt_vec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ffprobe: Option<Vec<FfStream>>,
     #[serde(deserialize_with = "de::i32", skip_serializing_if = "is_zero_i32")]
     pub ffprobe_tryingdata: i32,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub _sn: String,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub _so: String,
 
     // --- TorrentDetails (derived) ---
@@ -229,7 +327,10 @@ pub struct TorrentDetails {
     pub size: f64,
     #[serde(deserialize_with = "de::i32")]
     pub quality: i32,
-    #[serde(deserialize_with = "de::string", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        deserialize_with = "de::string",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub videotype: String,
     #[serde(deserialize_with = "de::set")]
     pub voices: IndexSet<String>,
@@ -271,7 +372,12 @@ impl Default for TorrentDetails {
 
 impl TorrentDetails {
     /// Convenience constructor for parsers.
-    pub fn new(tracker: &str, types: &[&str], url: impl Into<String>, title: impl Into<String>) -> Self {
+    pub fn new(
+        tracker: &str,
+        types: &[&str],
+        url: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Self {
         TorrentDetails {
             trackerName: tracker.to_string(),
             types: types.iter().map(|s| s.to_string()).collect(),
@@ -314,7 +420,10 @@ pub struct MasterDbShard {
 
 impl Default for MasterDbShard {
     fn default() -> Self {
-        MasterDbShard { updateTime: time::min(), fileTime: 0 }
+        MasterDbShard {
+            updateTime: time::min(),
+            fileTime: 0,
+        }
     }
 }
 
@@ -336,13 +445,21 @@ pub struct TaskParse {
 
 impl Default for TaskParse {
     fn default() -> Self {
-        TaskParse { updateTime: time::min(), parseAllCycleId: None, parseAllFailCount: 0, page: 0 }
+        TaskParse {
+            updateTime: time::min(),
+            parseAllCycleId: None,
+            parseAllFailCount: 0,
+            page: 0,
+        }
     }
 }
 
 impl TaskParse {
     pub fn new(page: i32) -> Self {
-        TaskParse { page, ..Default::default() }
+        TaskParse {
+            page,
+            ..Default::default()
+        }
     }
 }
 
@@ -437,7 +554,11 @@ pub mod sync {
 
     impl Default for Value {
         fn default() -> Self {
-            Value { time: time::min(), fileTime: 0, torrents: IndexMap::new() }
+            Value {
+                time: time::min(),
+                fileTime: 0,
+                torrents: IndexMap::new(),
+            }
         }
     }
 

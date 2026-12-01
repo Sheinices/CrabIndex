@@ -20,8 +20,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::cf;
-use crate::config::ProxySettings;
 use crate::conf;
+use crate::config::ProxySettings;
 use crate::log::{self, cat};
 
 pub const USER_AGENT: &str =
@@ -143,17 +143,29 @@ pub struct BaseResponse {
 
 impl BaseResponse {
     fn failed(url: &str) -> Self {
-        BaseResponse { status: 500, headers: HeaderMap::new(), url: url.to_string() }
+        BaseResponse {
+            status: 500,
+            headers: HeaderMap::new(),
+            url: url.to_string(),
+        }
     }
     fn ok_synthetic(url: &str) -> Self {
-        BaseResponse { status: 200, headers: HeaderMap::new(), url: url.to_string() }
+        BaseResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            url: url.to_string(),
+        }
     }
     pub fn is_ok(&self) -> bool {
         self.status == 200
     }
     /// All `Set-Cookie` header values.
     pub fn set_cookies(&self) -> Vec<String> {
-        self.headers.get_all("set-cookie").iter().filter_map(|v| v.to_str().ok().map(|s| s.to_string())).collect()
+        self.headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+            .collect()
     }
     /// `name=value` pairs from Set-Cookie joined with "; ".
     pub fn cookie_header(&self) -> String {
@@ -165,7 +177,10 @@ impl BaseResponse {
             .join("; ")
     }
     pub fn header(&self, name: &str) -> Option<String> {
-        self.headers.get(name).and_then(|v| v.to_str().ok()).map(|s| s.to_string())
+        self.headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
     }
 }
 
@@ -210,8 +225,16 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 fn spec_from(url: &str, settings: Option<&ProxySettings>) -> ProxySpec {
-    let auth = settings.filter(|s| s.useAuth).map(|s| (s.username.clone().unwrap_or_default(), s.password.clone().unwrap_or_default()));
-    ProxySpec { url: normalize_proxy_address(url), auth }
+    let auth = settings.filter(|s| s.useAuth).map(|s| {
+        (
+            s.username.clone().unwrap_or_default(),
+            s.password.clone().unwrap_or_default(),
+        )
+    });
+    ProxySpec {
+        url: normalize_proxy_address(url),
+        auth,
+    }
 }
 
 fn resolve_proxies(url: &str, useproxy: bool, explicit: Option<&str>) -> Vec<Option<ProxySpec>> {
@@ -221,7 +244,9 @@ fn resolve_proxies(url: &str, useproxy: bool, explicit: Option<&str>) -> Vec<Opt
     let c = conf();
     if let Some(gp) = &c.globalproxy {
         for p in gp {
-            let Some(list) = p.list.as_ref().filter(|l| !l.is_empty()) else { continue };
+            let Some(list) = p.list.as_ref().filter(|l| !l.is_empty()) else {
+                continue;
+            };
             let pattern = p.pattern.as_deref().unwrap_or("");
             if !crate::rx::is_match_i(url, pattern) {
                 continue;
@@ -233,12 +258,18 @@ fn resolve_proxies(url: &str, useproxy: bool, explicit: Option<&str>) -> Vec<Opt
                 }
             }
             uniq.shuffle(&mut rand::thread_rng());
-            return uniq.into_iter().map(|u| Some(spec_from(&u, Some(p)))).collect();
+            return uniq
+                .into_iter()
+                .map(|u| Some(spec_from(&u, Some(p))))
+                .collect();
         }
     }
     if useproxy {
         if let Some(list) = c.proxy.list.as_ref().filter(|l| !l.is_empty()) {
-            let pick = list.choose(&mut rand::thread_rng()).cloned().unwrap_or_default();
+            let pick = list
+                .choose(&mut rand::thread_rng())
+                .cloned()
+                .unwrap_or_default();
             return vec![Some(spec_from(&pick, Some(&c.proxy)))];
         }
     }
@@ -246,18 +277,25 @@ fn resolve_proxies(url: &str, useproxy: bool, explicit: Option<&str>) -> Vec<Opt
 }
 
 fn client_for(proxy: Option<ProxySpec>, redirect: bool, http2: bool) -> Option<Client> {
-    let key = ClientKey { proxy: proxy.clone(), redirect, http2 };
+    let key = ClientKey {
+        proxy: proxy.clone(),
+        redirect,
+        http2,
+    };
     if let Some(c) = CLIENTS.get(&key) {
         return Some(c.clone());
     }
     let mut b = Client::builder()
-        .danger_accept_invalid_certs(true)
         .gzip(true)
         .brotli(true)
         .deflate(true)
         .connect_timeout(Duration::from_secs(20))
         .pool_idle_timeout(Duration::from_secs(90))
-        .redirect(if redirect { reqwest::redirect::Policy::limited(10) } else { reqwest::redirect::Policy::none() });
+        .redirect(if redirect {
+            reqwest::redirect::Policy::limited(10)
+        } else {
+            reqwest::redirect::Policy::none()
+        });
     if !http2 {
         b = b.http1_only();
     }
@@ -278,13 +316,19 @@ fn client_for(proxy: Option<ProxySpec>, redirect: bool, http2: bool) -> Option<C
 /// A shared reqwest client honouring proxy settings - for custom flows (login forms,
 /// multipart, cookie jars). Build your own `Client` if you need a cookie store.
 pub fn raw_client(url: &str, useproxy: bool, redirect: bool) -> Option<Client> {
-    let px = resolve_proxies(url, useproxy, None).into_iter().next().flatten();
+    let px = resolve_proxies(url, useproxy, None)
+        .into_iter()
+        .next()
+        .flatten();
     client_for(px, redirect, false)
 }
 
 fn build_headers(o: &Req) -> HeaderMap {
     let mut h = HeaderMap::new();
-    h.insert(reqwest::header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
+    h.insert(
+        reqwest::header::USER_AGENT,
+        HeaderValue::from_static(USER_AGENT),
+    );
     if let Some(c) = &o.cookie {
         if let Ok(v) = HeaderValue::from_str(c) {
             h.insert(reqwest::header::COOKIE, v);
@@ -296,7 +340,10 @@ fn build_headers(o: &Req) -> HeaderMap {
         }
     }
     for (k, v) in &o.headers {
-        if let (Ok(n), Ok(v)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
             h.append(n, v);
         }
     }
@@ -322,18 +369,31 @@ async fn read_body(resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
 }
 
 fn charset_of(headers: &HeaderMap) -> Option<&'static Encoding> {
-    let ct = headers.get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?.to_ascii_lowercase();
-    let cs = ct.split(';').find_map(|p| p.trim().strip_prefix("charset=").map(|s| s.trim_matches('"').to_string()))?;
+    let ct = headers
+        .get(reqwest::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?
+        .to_ascii_lowercase();
+    let cs = ct.split(';').find_map(|p| {
+        p.trim()
+            .strip_prefix("charset=")
+            .map(|s| s.trim_matches('"').to_string())
+    })?;
     Encoding::for_label(cs.as_bytes())
 }
 
 fn decode(bytes: &[u8], explicit: Option<&'static Encoding>, headers: &HeaderMap) -> String {
-    let enc = explicit.or_else(|| charset_of(headers)).unwrap_or(encoding_rs::UTF_8);
+    let enc = explicit
+        .or_else(|| charset_of(headers))
+        .unwrap_or(encoding_rs::UTF_8);
     let (s, _, _) = enc.decode(bytes);
     s.into_owned()
 }
 
-async fn with_cancel<T>(ct: &Option<CancellationToken>, fut: impl std::future::Future<Output = T>) -> Option<T> {
+async fn with_cancel<T>(
+    ct: &Option<CancellationToken>,
+    fut: impl std::future::Future<Output = T>,
+) -> Option<T> {
     match ct {
         Some(ct) => tokio::select! {
             _ = ct.cancelled() => None,
@@ -344,7 +404,10 @@ async fn with_cancel<T>(ct: &Option<CancellationToken>, fut: impl std::future::F
 }
 
 fn host_of(url: &str) -> String {
-    url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.to_string())).unwrap_or_default()
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_default()
 }
 
 static NON_CF_BLOCK_LOGGED: Lazy<DashMap<String, bool>> = Lazy::new(DashMap::new);
@@ -365,22 +428,38 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             return (None, last);
         }
-        let Some(client) = client_for(px, o.redirect, o.http2) else { continue };
-        let req = client.request(Method::GET, url).headers(build_headers(o)).timeout(Duration::from_secs(o.timeout.max(1)));
-        let Some(Ok(resp)) = with_cancel(&o.cancel, req.send()).await else { continue };
+        let Some(client) = client_for(px, o.redirect, o.http2) else {
+            continue;
+        };
+        let req = client
+            .request(Method::GET, url)
+            .headers(build_headers(o))
+            .timeout(Duration::from_secs(o.timeout.max(1)));
+        let Some(Ok(resp)) = with_cancel(&o.cancel, req.send()).await else {
+            continue;
+        };
 
         let status = resp.status();
-        let meta = BaseResponse { status: status.as_u16(), headers: resp.headers().clone(), url: resp.url().to_string() };
+        let meta = BaseResponse {
+            status: status.as_u16(),
+            headers: resp.headers().clone(),
+            url: resp.url().to_string(),
+        };
 
         if status == StatusCode::OK {
-            let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await else { continue };
+            let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await
+            else {
+                continue;
+            };
             let body = decode(&bytes, o.encoding, &meta.headers);
             if body.trim().is_empty() {
                 continue;
             }
             if cf::is_challenge_body(&body) {
                 cf::mark_guarded(&host);
-                if let Some(b) = cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers).await {
+                if let Some(b) =
+                    cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers).await
+                {
                     return (Some(b), BaseResponse::ok_synthetic(url));
                 }
                 continue;
@@ -403,7 +482,9 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
         }
         if challenge {
             cf::mark_guarded(&host);
-            if let Some(b) = cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers).await {
+            if let Some(b) =
+                cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers).await
+            {
                 return (Some(b), BaseResponse::ok_synthetic(url));
             }
         }
@@ -431,16 +512,28 @@ pub enum PostBody {
     /// Form from pairs (encoded here).
     FormPairs(Vec<(String, String)>),
     Json(String),
-    Raw { content_type: String, data: Vec<u8> },
+    Raw {
+        content_type: String,
+        data: Vec<u8>,
+    },
 }
 
 impl PostBody {
     fn apply(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match self {
-            PostBody::Form(s) => rb.header("content-type", "application/x-www-form-urlencoded; charset=utf-8").body(s.clone()),
+            PostBody::Form(s) => rb
+                .header(
+                    "content-type",
+                    "application/x-www-form-urlencoded; charset=utf-8",
+                )
+                .body(s.clone()),
             PostBody::FormPairs(p) => rb.form(p),
-            PostBody::Json(s) => rb.header("content-type", "application/json; charset=utf-8").body(s.clone()),
-            PostBody::Raw { content_type, data } => rb.header("content-type", content_type.as_str()).body(data.clone()),
+            PostBody::Json(s) => rb
+                .header("content-type", "application/json; charset=utf-8")
+                .body(s.clone()),
+            PostBody::Raw { content_type, data } => rb
+                .header("content-type", content_type.as_str())
+                .body(data.clone()),
         }
     }
 }
@@ -452,15 +545,30 @@ pub async fn base_post(url: &str, body: &PostBody, o: &Req) -> (Option<String>, 
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             break;
         }
-        let Some(client) = client_for(px, o.redirect, o.http2) else { continue };
-        let rb = body.apply(client.post(url).headers(build_headers(o)).timeout(Duration::from_secs(o.timeout.max(1))));
-        let Some(Ok(resp)) = with_cancel(&o.cancel, rb.send()).await else { continue };
-        let meta = BaseResponse { status: resp.status().as_u16(), headers: resp.headers().clone(), url: resp.url().to_string() };
+        let Some(client) = client_for(px, o.redirect, o.http2) else {
+            continue;
+        };
+        let rb = body.apply(
+            client
+                .post(url)
+                .headers(build_headers(o))
+                .timeout(Duration::from_secs(o.timeout.max(1))),
+        );
+        let Some(Ok(resp)) = with_cancel(&o.cancel, rb.send()).await else {
+            continue;
+        };
+        let meta = BaseResponse {
+            status: resp.status().as_u16(),
+            headers: resp.headers().clone(),
+            url: resp.url().to_string(),
+        };
         if meta.status != 200 {
             last = meta;
             continue;
         }
-        let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await else { continue };
+        let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await else {
+            continue;
+        };
         let text = decode(&bytes, o.encoding, &meta.headers);
         if text.trim().is_empty() {
             last = meta;
@@ -487,13 +595,22 @@ pub async fn download(url: &str, o: &Req) -> Option<Vec<u8>> {
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             return None;
         }
-        let Some(client) = client_for(px, o.redirect, o.http2) else { continue };
-        let req = client.get(url).headers(build_headers(o)).timeout(Duration::from_secs(o.timeout.max(1)));
-        let Some(Ok(resp)) = with_cancel(&o.cancel, req.send()).await else { continue };
+        let Some(client) = client_for(px, o.redirect, o.http2) else {
+            continue;
+        };
+        let req = client
+            .get(url)
+            .headers(build_headers(o))
+            .timeout(Duration::from_secs(o.timeout.max(1)));
+        let Some(Ok(resp)) = with_cancel(&o.cancel, req.send()).await else {
+            continue;
+        };
         if resp.status() != StatusCode::OK {
             continue;
         }
-        let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await else { continue };
+        let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await else {
+            continue;
+        };
         if bytes.is_empty() {
             continue;
         }
@@ -508,8 +625,14 @@ mod tests {
 
     #[test]
     fn proxy_normalization() {
-        assert_eq!(normalize_proxy_address("1.2.3.4:8080"), "http://1.2.3.4:8080");
-        assert_eq!(normalize_proxy_address("socks5://127.0.0.1:9050"), "socks5h://127.0.0.1:9050");
+        assert_eq!(
+            normalize_proxy_address("1.2.3.4:8080"),
+            "http://1.2.3.4:8080"
+        );
+        assert_eq!(
+            normalize_proxy_address("socks5://127.0.0.1:9050"),
+            "socks5h://127.0.0.1:9050"
+        );
         assert_eq!(normalize_proxy_address("socks://h:1"), "socks5h://h:1");
     }
 }

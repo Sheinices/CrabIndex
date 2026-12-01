@@ -65,7 +65,11 @@ pub struct TorrentFileStat {
 
 impl TorrentFileStat {
     pub fn new(id: i32, path: &str, length: i64) -> Self {
-        TorrentFileStat { id, path: Some(path.to_string()), length }
+        TorrentFileStat {
+            id,
+            path: Some(path.to_string()),
+            length,
+        }
     }
 }
 
@@ -156,7 +160,10 @@ pub struct TracksStatsCacheFile {
 
 impl Default for TracksStatsCacheFile {
     fn default() -> Self {
-        TracksStatsCacheFile { updatedAt: crab_core::time::min(), entries: None }
+        TracksStatsCacheFile {
+            updatedAt: crab_core::time::min(),
+            entries: None,
+        }
     }
 }
 
@@ -180,7 +187,10 @@ pub struct TracksIndexFile {
 
 impl Default for TracksIndexFile {
     fn default() -> Self {
-        TracksIndexFile { builtAt: crab_core::time::min(), hashes: None }
+        TracksIndexFile {
+            builtAt: crab_core::time::min(),
+            hashes: None,
+        }
     }
 }
 
@@ -204,7 +214,9 @@ pub fn format_utc(dt: &DateTime<Utc>) -> String {
 
 /// Local wall-clock `yyyy-MM-dd HH:mm:ss`.
 pub fn format_local(dt: &DateTime<Utc>) -> String {
-    dt.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()
+    dt.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }
 
 pub mod date {
@@ -247,7 +259,9 @@ pub fn parse_ffprobe(text: &str) -> Result<Option<FfprobeModel>, serde_json::Err
 }
 
 fn opt_str(v: &Option<String>) -> Value {
-    v.as_ref().map(|s| Value::String(s.clone())).unwrap_or(Value::Null)
+    v.as_ref()
+        .map(|s| Value::String(s.clone()))
+        .unwrap_or(Value::Null)
 }
 
 fn opt_i32(v: &Option<i32>) -> Value {

@@ -112,14 +112,24 @@ pub async fn resolve(search: Option<&str>, altname: Option<&str>) -> AllohaResol
     let memkey = cache_key(&id);
     if let Some(cached) = CACHE.get(&memkey) {
         let from_cache = with_fallback(cached, search, altname);
-        if from_cache.Type.as_deref().map(is_blank).unwrap_or(true) && url_hint.as_deref().map(|h| !is_blank(h)).unwrap_or(false) {
+        if from_cache.Type.as_deref().map(is_blank).unwrap_or(true)
+            && url_hint.as_deref().map(|h| !is_blank(h)).unwrap_or(false)
+        {
             let tmdb = from_cache.TmdbId.clone().or_else(|| Some(id.clone()));
-            return AllohaResolveResult { Type: url_hint, TmdbId: tmdb, ..from_cache };
+            return AllohaResolveResult {
+                Type: url_hint,
+                TmdbId: tmdb,
+                ..from_cache
+            };
         }
         return from_cache;
     }
 
-    let base_url = if a.baseUrl.is_empty() { "https://apbugall.org".to_string() } else { a.baseUrl.trim_end_matches('/').to_string() };
+    let base_url = if a.baseUrl.is_empty() {
+        "https://apbugall.org".to_string()
+    } else {
+        a.baseUrl.trim_end_matches('/').to_string()
+    };
     let query = if id.len() >= 2 && id[..2].eq_ignore_ascii_case("kp") {
         format!("kp={}", &id[2..])
     } else if id.len() >= 4 && id[..4].eq_ignore_ascii_case("tmdb") {
@@ -128,26 +138,59 @@ pub async fn resolve(search: Option<&str>, altname: Option<&str>) -> AllohaResol
         format!("imdb={id}")
     };
 
-    let timeout = if a.timeoutSeconds > 0 { a.timeoutSeconds as u64 } else { 8 };
-    let req = net::Req::new().timeout(timeout).header("Authorization", format!("Bearer {}", a.token));
-    let root: Option<Value> = net::get_json::<Value>(&format!("{base_url}/v2/movies/search?{query}"), &req).await;
+    let timeout = if a.timeoutSeconds > 0 {
+        a.timeoutSeconds as u64
+    } else {
+        8
+    };
+    let req = net::Req::new()
+        .timeout(timeout)
+        .header("Authorization", format!("Bearer {}", a.token));
+    let root: Option<Value> =
+        net::get_json::<Value>(&format!("{base_url}/v2/movies/search?{query}"), &req).await;
 
-    let data = root.as_ref().and_then(|r| r.get("data")).filter(|d| d.is_object());
+    let data = root
+        .as_ref()
+        .and_then(|r| r.get("data"))
+        .filter(|d| d.is_object());
     let field = |name: &str| data.and_then(|d| d.get(name)).and_then(value_to_string);
     let original_name = field("original_name");
     let name = field("name");
     let alternative_name = field("alternative_name");
-    let year = data.and_then(|d| d.get("year")).and_then(value_to_i32).unwrap_or(0);
+    let year = data
+        .and_then(|d| d.get("year"))
+        .and_then(value_to_i32)
+        .unwrap_or(0);
     let category_slug = data
         .and_then(|d| d.get("category"))
         .filter(|v| v.is_object())
         .and_then(|v| v.get("slug"))
         .and_then(value_to_string);
     let ids = data.and_then(|d| d.get("ids")).filter(|v| v.is_object());
-    let imdb_id = normalize_imdb_id(ids.and_then(|i| i.get("imdb")).and_then(value_to_string).as_deref());
-    let kp_id = normalize_numeric_id(ids.and_then(|i| i.get("kp")).and_then(value_to_string).as_deref(), "kp");
-    let tmdb_id = normalize_numeric_id(ids.and_then(|i| i.get("tmdb")).and_then(value_to_string).as_deref(), "tmdb")
-        .or_else(|| if id.len() >= 4 && id[..4].eq_ignore_ascii_case("tmdb") { Some(id.clone()) } else { None });
+    let imdb_id = normalize_imdb_id(
+        ids.and_then(|i| i.get("imdb"))
+            .and_then(value_to_string)
+            .as_deref(),
+    );
+    let kp_id = normalize_numeric_id(
+        ids.and_then(|i| i.get("kp"))
+            .and_then(value_to_string)
+            .as_deref(),
+        "kp",
+    );
+    let tmdb_id = normalize_numeric_id(
+        ids.and_then(|i| i.get("tmdb"))
+            .and_then(value_to_string)
+            .as_deref(),
+        "tmdb",
+    )
+    .or_else(|| {
+        if id.len() >= 4 && id[..4].eq_ignore_ascii_case("tmdb") {
+            Some(id.clone())
+        } else {
+            None
+        }
+    });
 
     let mapped = map_titles(
         original_name,
@@ -163,14 +206,21 @@ pub async fn resolve(search: Option<&str>, altname: Option<&str>) -> AllohaResol
         altname,
     );
 
-    let hours = if a.cacheHours > 0 { a.cacheHours as u64 } else { 24 };
+    let hours = if a.cacheHours > 0 {
+        a.cacheHours as u64
+    } else {
+        24
+    };
     cache_result(&mapped, &memkey, Duration::from_secs(hours * 3600));
     mapped
 }
 
 fn cache_result(result: &AllohaResolveResult, query_key: &str, ttl: Duration) {
     CACHE.set(query_key.to_string(), result.clone(), ttl);
-    for id in [&result.ImdbId, &result.KpId, &result.TmdbId].into_iter().flatten() {
+    for id in [&result.ImdbId, &result.KpId, &result.TmdbId]
+        .into_iter()
+        .flatten()
+    {
         if !is_blank(id) {
             CACHE.set(cache_key(id), result.clone(), ttl);
         }
@@ -188,7 +238,10 @@ fn value_to_string(v: &Value) -> Option<String> {
 
 fn value_to_i32(v: &Value) -> Option<i32> {
     match v {
-        Value::Number(n) => n.as_i64().map(|x| x as i32).or_else(|| n.as_f64().map(|f| f as i32)),
+        Value::Number(n) => n
+            .as_i64()
+            .map(|x| x as i32)
+            .or_else(|| n.as_f64().map(|f| f as i32)),
         Value::String(s) => s.trim().parse::<i32>().ok(),
         _ => None,
     }
@@ -251,14 +304,21 @@ fn map_titles(
         if non_blank(&resolved) {
             (resolved, fallback_alt.map(str::to_string))
         } else {
-            (fallback_search.map(str::to_string), fallback_alt.map(str::to_string))
+            (
+                fallback_search.map(str::to_string),
+                fallback_alt.map(str::to_string),
+            )
         }
     };
 
     let mut alt_distinct = None;
     if let Some(a) = alternative_name.as_deref().filter(|a| !is_blank(a)) {
         let a = a.trim();
-        let eq = |o: &Option<String>| o.as_deref().map(|x| x.to_lowercase() == a.to_lowercase()).unwrap_or(false);
+        let eq = |o: &Option<String>| {
+            o.as_deref()
+                .map(|x| x.to_lowercase() == a.to_lowercase())
+                .unwrap_or(false)
+        };
         if !eq(&search) && !eq(&alt) {
             alt_distinct = Some(a.to_string());
         }
@@ -276,8 +336,17 @@ fn map_titles(
     }
 }
 
-fn with_fallback(cached: AllohaResolveResult, search: Option<&str>, altname: Option<&str>) -> AllohaResolveResult {
-    if cached.Search.as_deref().map(|s| !is_blank(s)).unwrap_or(false) {
+fn with_fallback(
+    cached: AllohaResolveResult,
+    search: Option<&str>,
+    altname: Option<&str>,
+) -> AllohaResolveResult {
+    if cached
+        .Search
+        .as_deref()
+        .map(|s| !is_blank(s))
+        .unwrap_or(false)
+    {
         return cached;
     }
     AllohaResolveResult::unresolved(search, altname)
@@ -311,18 +380,41 @@ mod tests {
     #[test]
     fn try_normalize_id_tmdb_urls() {
         for (raw, id, hint) in [
-            ("https://www.themoviedb.org/movie/1315772-minions-monsters", "tmdb1315772", "movie"),
-            ("https://www.themoviedb.org/tv/1399-game-of-thrones", "tmdb1399", "serial"),
+            (
+                "https://www.themoviedb.org/movie/1315772-minions-monsters",
+                "tmdb1315772",
+                "movie",
+            ),
+            (
+                "https://www.themoviedb.org/tv/1399-game-of-thrones",
+                "tmdb1399",
+                "serial",
+            ),
             ("http://themoviedb.org/movie/550", "tmdb550", "movie"),
-            ("https://www.themoviedb.org/movie/1315772-minions-monsters?language=en-US", "tmdb1315772", "movie"),
+            (
+                "https://www.themoviedb.org/movie/1315772-minions-monsters?language=en-US",
+                "tmdb1315772",
+                "movie",
+            ),
         ] {
-            assert_eq!(norm(raw), Some((id.to_string(), Some(hint.to_string()))), "{raw}");
+            assert_eq!(
+                norm(raw),
+                Some((id.to_string(), Some(hint.to_string()))),
+                "{raw}"
+            );
         }
     }
 
     #[test]
     fn try_normalize_id_rejects_non_ids() {
-        for raw in ["", "   ", "Fight Club", "1315772", "imdb0137523", "https://www.imdb.com/title/tt0137523/"] {
+        for raw in [
+            "",
+            "   ",
+            "Fight Club",
+            "1315772",
+            "imdb0137523",
+            "https://www.imdb.com/title/tt0137523/",
+        ] {
             assert!(norm(raw).is_none(), "{raw}");
             assert!(!is_resolvable_id(raw), "{raw}");
         }

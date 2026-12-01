@@ -29,7 +29,11 @@ fn parse_listing_html_listing_fixture_yields_typed_items() {
         assert_eq!(t.t.types, vec!["anime".to_string()]);
         assert!(!t.t.name.trim().is_empty());
         assert!(!t.t.title.trim().is_empty());
-        assert!(t.t.url.to_lowercase().starts_with(&format!("{HOST}/releases/")));
+        assert!(t
+            .t
+            .url
+            .to_lowercase()
+            .starts_with(&format!("{HOST}/releases/")));
         assert_eq!(t.t.sid, 1);
     }
     if items[0].t.url.contains("/releases/test-show-1") {
@@ -67,14 +71,23 @@ fn parse_listing_html_empty_or_invalid_returns_empty() {
     assert!(parser::parse_listing_html("", HOST, &["anime"], Utc::now()).is_empty());
     assert!(parser::parse_listing_html("<html></html>", HOST, &["anime"], Utc::now()).is_empty());
     assert!(parser::extract_torrent_download_path("").0.is_none());
-    assert!(parser::extract_torrent_download_path("<html></html>").0.is_none());
+    assert!(parser::extract_torrent_download_path("<html></html>")
+        .0
+        .is_none());
 }
 
 #[test]
 fn login_form_detection_and_cookie_merge() {
-    assert!(anifilm::looks_like_login_form(r#"<form action="/account/login" method="post">"#));
-    assert!(anifilm::looks_like_login_form("<form ACTION='/account/login'>"));
+    assert!(anifilm::looks_like_login_form(
+        r#"<form action="/account/login" method="post">"#
+    ));
+    assert!(anifilm::looks_like_login_form(
+        "<form ACTION='/account/login'>"
+    ));
     assert!(!anifilm::looks_like_login_form(""));
-    assert_eq!(anifilm::merge_cookie_strings("a=1; b=2", "B=3; c=4"), "a=1; b=3; c=4");
+    assert_eq!(
+        anifilm::merge_cookie_strings("a=1; b=2", "B=3; c=4"),
+        "a=1; b=3; c=4"
+    );
     assert_eq!(anifilm::merge_cookie_strings("", "_csrf=x"), "_csrf=x");
 }

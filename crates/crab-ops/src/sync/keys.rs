@@ -53,7 +53,10 @@ pub enum Access {
 
 fn valid_name(name: &str) -> bool {
     let n = name.trim();
-    !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+    !n.is_empty()
+        && n.len() <= 40
+        && n.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
 }
 
 fn mask(key: &str) -> String {
@@ -88,8 +91,19 @@ pub fn create(name: &str) -> Result<Value, String> {
     if g.iter().any(|k| k.name.eq_ignore_ascii_case(name)) {
         return Err("a key with this name exists".into());
     }
-    let key: String = rand::thread_rng().sample_iter(&Alphanumeric).take(KEY_LEN).map(char::from).collect();
-    let k = SyncKey { name: name.to_string(), key: key.clone(), createdAt: Utc::now(), lastUsedAt: None, lastIp: String::new(), disabled: false };
+    let key: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(KEY_LEN)
+        .map(char::from)
+        .collect();
+    let k = SyncKey {
+        name: name.to_string(),
+        key: key.clone(),
+        createdAt: Utc::now(),
+        lastUsedAt: None,
+        lastIp: String::new(),
+        disabled: false,
+    };
     g.push(k);
     DIRTY.store(true, Ordering::SeqCst);
     Ok(json!({ "ok": true, "name": name, "key": key }))
@@ -98,7 +112,12 @@ pub fn create(name: &str) -> Result<Value, String> {
 fn set_disabled(name: &str, disabled: bool) -> bool {
     ensure_loaded();
     let mut g = KEYS.write();
-    let Some(k) = g.iter_mut().find(|k| k.name.eq_ignore_ascii_case(name.trim())) else { return false };
+    let Some(k) = g
+        .iter_mut()
+        .find(|k| k.name.eq_ignore_ascii_case(name.trim()))
+    else {
+        return false;
+    };
     k.disabled = disabled;
     DIRTY.store(true, Ordering::SeqCst);
     true
@@ -127,16 +146,26 @@ pub fn delete(name: &str) -> bool {
 
 /// The raw key of a request: header first, then `?synckey=`.
 pub fn key_from_request(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
-    if let Some(v) = headers.get(KEY_HEADER).and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(v) = headers
+        .get(KEY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return Some(v.to_string());
     }
     let q = query?;
-    url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == KEY_QUERY).map(|(_, v)| v.into_owned()).filter(|v| !v.trim().is_empty())
+    url::form_urlencoded::parse(q.as_bytes())
+        .find(|(k, _)| k == KEY_QUERY)
+        .map(|(_, v)| v.into_owned())
+        .filter(|v| !v.trim().is_empty())
 }
 
 /// Check a request's key and, when valid, note the use (time and ip).
 pub fn check(headers: &HeaderMap, query: Option<&str>, ip: &str) -> Access {
-    let Some(raw) = key_from_request(headers, query) else { return Access::Anonymous };
+    let Some(raw) = key_from_request(headers, query) else {
+        return Access::Anonymous;
+    };
     ensure_loaded();
     let mut g = KEYS.write();
     match g.iter_mut().find(|k| k.key == raw) {
@@ -192,7 +221,10 @@ mod tests {
         let v = create("home-box").expect("created");
         let key = v["key"].as_str().unwrap().to_string();
         assert_eq!(key.len(), KEY_LEN);
-        assert!(create("HOME-box").is_err(), "names are unique, case-insensitive");
+        assert!(
+            create("HOME-box").is_err(),
+            "names are unique, case-insensitive"
+        );
         let listed = list();
         assert_eq!(listed[0]["name"], "home-box");
         assert_ne!(listed[0]["key"], key, "the list never shows the secret");
@@ -202,7 +234,14 @@ mod tests {
         h.insert(KEY_HEADER, HeaderValue::from_str(&key).unwrap());
         assert_eq!(check(&h, None, "1.2.3.4"), Access::Named("home-box".into()));
         assert_eq!(list()[0]["lastIp"], "1.2.3.4");
-        assert_eq!(check(&HeaderMap::new(), Some(&format!("time=1&synckey={key}")), ""), Access::Named("home-box".into()));
+        assert_eq!(
+            check(
+                &HeaderMap::new(),
+                Some(&format!("time=1&synckey={key}")),
+                ""
+            ),
+            Access::Named("home-box".into())
+        );
         h.insert(KEY_HEADER, HeaderValue::from_static("nope"));
         assert_eq!(check(&h, None, ""), Access::Rejected);
 

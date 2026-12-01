@@ -9,9 +9,18 @@ pub struct AnistarCategory {
 }
 
 pub const MAP: &[AnistarCategory] = &[
-    AnistarCategory { id: "anime", types: &["anime"] },
-    AnistarCategory { id: "hentai", types: &["anime"] },
-    AnistarCategory { id: "dorams", types: &["serial"] },
+    AnistarCategory {
+        id: "anime",
+        types: &["anime"],
+    },
+    AnistarCategory {
+        id: "hentai",
+        types: &["anime"],
+    },
+    AnistarCategory {
+        id: "dorams",
+        types: &["serial"],
+    },
 ];
 
 pub fn ids() -> impl Iterator<Item = &'static str> {

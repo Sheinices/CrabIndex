@@ -42,8 +42,16 @@ pub fn clean_title(title: &str) -> Option<String> {
     t = rx::replace_i(&t, r"\b(Сезон|Season)\s*\d+.*$", "");
     t = rx::replace_i(&t, r"\b(S\d{1,2}|E\d{1,2}|S\d{1,2}E\d{1,2})\b", "");
     t = rx::replace_i(&t, r"\b(2160p|1080p|720p|480p)\b", "");
-    t = rx::replace_i(&t, r"\b(WEB[-\s]?DL|WEB[-\s]?Rip|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b", "");
-    t = rx::replace_i(&t, r"\b(x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|dts|ddp?\d\.\d|vc\-?1)\b", "");
+    t = rx::replace_i(
+        &t,
+        r"\b(WEB[-\s]?DL|WEB[-\s]?Rip|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b",
+        "",
+    );
+    t = rx::replace_i(
+        &t,
+        r"\b(x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|dts|ddp?\d\.\d|vc\-?1)\b",
+        "",
+    );
     t = rx::replace(&t, r"[\[\]\|]", " ");
     t = rx::replace(&t, r"\s{2,}", " ").trim().to_string();
     Some(t)
@@ -61,12 +69,20 @@ pub fn parse_names_advanced(title: &str) -> (Option<String>, Option<String>, i32
     };
     let yr = rx::group(title, r"\((\d{4})\)", 1);
 
-    let parts: Vec<String> = rx::split(&before_year, r"\s*/\s*").into_iter().filter(|p| !util::is_blank(p)).map(|p| p.trim().to_string()).collect();
+    let parts: Vec<String> = rx::split(&before_year, r"\s*/\s*")
+        .into_iter()
+        .filter(|p| !util::is_blank(p))
+        .map(|p| p.trim().to_string())
+        .collect();
     if parts.is_empty() {
         return (None, None, 0);
     }
 
-    let original = parts.iter().rev().find(|p| rx::is_match(p, "[A-Za-z]")).cloned();
+    let original = parts
+        .iter()
+        .rev()
+        .find(|p| rx::is_match(p, "[A-Za-z]"))
+        .cloned();
     let name = parts.iter().find(|p| !rx::is_match(p, "[A-Za-z]")).cloned();
     let year = yr.parse::<i32>().unwrap_or(0);
 
@@ -86,7 +102,8 @@ pub fn parse_mazepa_date(text: &str) -> Option<DateTime<Utc>> {
     let text = util::html_decode(text).trim().to_string();
     let text = rx::replace(&text, r"\s+", " ");
 
-    if let Some(rel) = common::match_groups(&text, r"^(Сьогодні|Вчора)\s+(\d{1,2}):(\d{2})$", true) {
+    if let Some(rel) = common::match_groups(&text, r"^(Сьогодні|Вчора)\s+(\d{1,2}):(\d{2})$", true)
+    {
         let h: u32 = rel[2].parse().ok()?;
         let mi: u32 = rel[3].parse().ok()?;
         let mut base = Utc::now().date_naive();
@@ -97,7 +114,11 @@ pub fn parse_mazepa_date(text: &str) -> Option<DateTime<Utc>> {
         return Some(Utc.from_utc_datetime(&dt));
     }
 
-    let m = common::match_groups(&text, r"(\d{1,2})\s+([^\s]+)\s+(\d{4}),\s*(\d{1,2}):(\d{2})", true)?;
+    let m = common::match_groups(
+        &text,
+        r"(\d{1,2})\s+([^\s]+)\s+(\d{4}),\s*(\d{1,2}):(\d{2})",
+        true,
+    )?;
     let day: u32 = m[1].parse().ok()?;
     let month_raw = m[2].trim().to_lowercase();
     let year: i32 = m[3].parse().ok()?;
@@ -136,10 +157,14 @@ pub fn normalize_magnet(magnet: &str) -> Option<String> {
 }
 
 pub fn parse_size_name(block: &str) -> Option<String> {
-    if let Some(m) = common::match_groups(block, r">([\d\.,]+)\s*&nbsp;(GB|MB|TB)<", true).filter(|m| !util::is_blank(&m[1])) {
+    if let Some(m) = common::match_groups(block, r">([\d\.,]+)\s*&nbsp;(GB|MB|TB)<", true)
+        .filter(|m| !util::is_blank(&m[1]))
+    {
         return Some(format!("{} {}", m[1].trim(), m[2].trim()));
     }
-    if let Some(m) = common::match_groups(block, r"([\d\.,]+)\s*(GB|MB|TB|ГБ|МБ|ТБ)\b", true).filter(|m| !util::is_blank(&m[1])) {
+    if let Some(m) = common::match_groups(block, r"([\d\.,]+)\s*(GB|MB|TB|ГБ|МБ|ТБ)\b", true)
+        .filter(|m| !util::is_blank(&m[1]))
+    {
         return Some(format!("{} {}", m[1].trim(), m[2].trim()));
     }
     None
@@ -153,7 +178,9 @@ pub fn parse_size_bytes(size_name: &str) -> f64 {
     if g.len() < 3 || util::is_blank(&g[2]) {
         return 0.0;
     }
-    let Ok(mut size) = g[1].replace(',', ".").parse::<f64>() else { return 0.0 };
+    let Ok(mut size) = g[1].replace(',', ".").parse::<f64>() else {
+        return 0.0;
+    };
     let u = g[2].to_lowercase();
     if u == "gb" || u == "гб" {
         size *= 1024.0;
@@ -189,7 +216,11 @@ pub fn parse_videotype(title: &str) -> String {
     "sdr".into()
 }
 
-pub fn parse_torrents_from_category_page(html: &str, types: &[&str], host: &str) -> Vec<MazepaDetails> {
+pub fn parse_torrents_from_category_page(
+    html: &str,
+    types: &[&str],
+    host: &str,
+) -> Vec<MazepaDetails> {
     let mut list: Vec<MazepaDetails> = Vec::new();
     let rows = rx::all_groups(html, r#"(?s)<tr id="tr-(\d+)".*?>.*?</tr>"#);
     if rows.is_empty() {
@@ -210,15 +241,28 @@ pub fn parse_torrents_from_category_page(html: &str, types: &[&str], host: &str)
         }
 
         let size_name = parse_size_name(block).unwrap_or_default();
-        let sid = rx::group(block, r"seedmed[^>]*><b>(\d+)</b>", 1).parse().unwrap_or(0);
-        let pir = rx::group(block, r"leechmed[^>]*><b>(\d+)</b>", 1).parse().unwrap_or(0);
-        let last_post_text = rx::group(block, r#"(?s)<ul class="last_post[^"]*">.*?<a[^>]*>([^<]+)</a>"#, 1);
+        let sid = rx::group(block, r"seedmed[^>]*><b>(\d+)</b>", 1)
+            .parse()
+            .unwrap_or(0);
+        let pir = rx::group(block, r"leechmed[^>]*><b>(\d+)</b>", 1)
+            .parse()
+            .unwrap_or(0);
+        let last_post_text = rx::group(
+            block,
+            r#"(?s)<ul class="last_post[^"]*">.*?<a[^>]*>([^<]+)</a>"#,
+            1,
+        );
         let last_post_time = parse_mazepa_date(&last_post_text).unwrap_or_else(Utc::now);
 
         let title_trim = title.trim().to_string();
         let (name, originalname, year) = parse_names_advanced(&title_trim);
 
-        let mut t = TorrentDetails::new(TRACKER_NAME, types, format!("{host}/viewtopic.php?t={tid}"), title_trim.clone());
+        let mut t = TorrentDetails::new(
+            TRACKER_NAME,
+            types,
+            format!("{host}/viewtopic.php?t={tid}"),
+            title_trim.clone(),
+        );
         t.name = name.unwrap_or_default();
         t.originalname = originalname.unwrap_or_default();
         t.magnet = normalize_magnet(&magnet).unwrap_or_default();

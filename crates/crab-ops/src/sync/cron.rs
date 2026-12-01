@@ -88,13 +88,22 @@ pub fn format_file_time(file_time: i64) -> String {
     if time::is_min(&dt) && file_time != 0 {
         return file_time.to_string();
     }
-    Local.from_utc_datetime(&dt.naive_utc()).format(TIME_FORMAT).to_string()
+    Local
+        .from_utc_datetime(&dt.naive_utc())
+        .format(TIME_FORMAT)
+        .to_string()
 }
 
 /// `hh:mm:ss.t` elapsed format used in sync logs.
 pub fn format_elapsed(d: Duration) -> String {
     let total = d.as_secs();
-    format!("{:02}:{:02}:{:02}.{}", total / 3600, (total / 60) % 60, total % 60, d.subsec_millis() / 100)
+    format!(
+        "{:02}:{:02}:{:02}.{}",
+        total / 3600,
+        (total / 60) % 60,
+        total % 60,
+        d.subsec_millis() / 100
+    )
 }
 
 fn checkpoint_every(c: &AppOptions) -> i32 {
@@ -121,7 +130,9 @@ pub fn filter_incoming(root: &RootIn, c: &AppOptions) -> (Vec<TorrentDetails>, i
     let mut out = Vec::with_capacity(root.countread.max(0) as usize);
     let (mut by_tracker, mut by_sport) = (0, 0);
     for col in root.collections.iter().flatten() {
-        let Some(torrents) = col.Value.as_ref().and_then(|v| v.torrents.as_ref()) else { continue };
+        let Some(torrents) = col.Value.as_ref().and_then(|v| v.torrents.as_ref()) else {
+            continue;
+        };
         for t in torrents.values() {
             if let Some(st) = &c.synctrackers {
                 if !t.trackerName.is_empty() && !st.iter().any(|x| x == &t.trackerName) {
@@ -142,7 +153,8 @@ pub fn filter_incoming(root: &RootIn, c: &AppOptions) -> (Vec<TorrentDetails>, i
 fn read_checkpoint(path: &str) -> anyhow::Result<i64> {
     let s = std::fs::read_to_string(path)?;
     let t = s.trim_start_matches('\u{feff}').trim();
-    t.parse::<i64>().map_err(|_| anyhow!("The input string '{t}' was not in a correct format."))
+    t.parse::<i64>()
+        .map_err(|_| anyhow!("The input string '{t}' was not in a correct format."))
 }
 
 fn write_checkpoint(path: &str, v: i64) {
@@ -158,19 +170,36 @@ async fn save_master() {
 /// predate the field - then nothing is ever dropped.
 pub(super) fn served_from_conf(v: Option<&serde_json::Value>) -> Option<HashSet<String>> {
     let list = v?.get("trackers")?.as_array()?;
-    Some(list.iter().filter_map(|x| x.as_str()).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect())
+    Some(
+        list.iter()
+            .filter_map(|x| x.as_str())
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
 }
 
 /// Local rows of bucket `key` to drop: tracker served by the host and allowed here, url absent
 /// from the incoming bucket. Rows of trackers this client parses itself (not served) stay.
-pub fn prune_plan(local: &fdb::ShardMap, incoming_urls: &HashSet<String>, served: &HashSet<String>, c: &AppOptions) -> Vec<String> {
+pub fn prune_plan(
+    local: &fdb::ShardMap,
+    incoming_urls: &HashSet<String>,
+    served: &HashSet<String>,
+    c: &AppOptions,
+) -> Vec<String> {
     local
         .iter()
         .filter(|(url, t)| {
             let tracker = t.trackerName.to_lowercase();
             served.contains(&tracker)
-                && c.synctrackers.as_ref().map(|st| st.iter().any(|x| x.eq_ignore_ascii_case(&tracker))).unwrap_or(true)
-                && !c.disable_trackers.iter().any(|d| d.eq_ignore_ascii_case(&tracker))
+                && c.synctrackers
+                    .as_ref()
+                    .map(|st| st.iter().any(|x| x.eq_ignore_ascii_case(&tracker)))
+                    .unwrap_or(true)
+                && !c
+                    .disable_trackers
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&tracker))
                 && !incoming_urls.contains(url.as_str())
         })
         .map(|(url, _)| url.clone())
@@ -183,8 +212,15 @@ fn is_slim(t: &TorrentDetails) -> bool {
 }
 
 /// Urls of slim rows in `incoming` that the local bucket does not have.
-pub fn unknown_slim_urls(local: &fdb::ShardMap, incoming: &IndexMap<String, TorrentDetails>) -> Vec<String> {
-    incoming.iter().filter(|(u, t)| is_slim(t) && !local.contains_key(u.as_str())).map(|(u, _)| u.clone()).collect()
+pub fn unknown_slim_urls(
+    local: &fdb::ShardMap,
+    incoming: &IndexMap<String, TorrentDetails>,
+) -> Vec<String> {
+    incoming
+        .iter()
+        .filter(|(u, t)| is_slim(t) && !local.contains_key(u.as_str()))
+        .map(|(u, _)| u.clone())
+        .collect()
 }
 
 /// `synctrackers` / `syncsport` as applied by [`filter_incoming`], for one row.
@@ -211,7 +247,12 @@ async fn buckets_with_unknown_slim(cols: &[CollectionIn]) -> Vec<String> {
     let pairs: Vec<(String, IndexMap<String, TorrentDetails>)> = cols
         .iter()
         .filter(|c| !c.Key.is_empty())
-        .filter_map(|c| c.Value.as_ref().and_then(|v| v.torrents.as_ref()).map(|t| (c.Key.clone(), t.clone())))
+        .filter_map(|c| {
+            c.Value
+                .as_ref()
+                .and_then(|v| v.torrents.as_ref())
+                .map(|t| (c.Key.clone(), t.clone()))
+        })
         .filter(|(_, t)| t.values().any(is_slim))
         .collect();
     if pairs.is_empty() {
@@ -221,7 +262,11 @@ async fn buckets_with_unknown_slim(cols: &[CollectionIn]) -> Vec<String> {
         pairs
             .into_iter()
             .filter(|(key, incoming)| {
-                let local = if fdb::MASTER_DB.contains_key(key) { fdb::open_read(key, false, false) } else { fdb::ShardMap::new() };
+                let local = if fdb::MASTER_DB.contains_key(key) {
+                    fdb::open_read(key, false, false)
+                } else {
+                    fdb::ShardMap::new()
+                };
                 !unknown_slim_urls(&local, incoming).is_empty()
             })
             .map(|(key, _)| key)
@@ -232,7 +277,8 @@ async fn buckets_with_unknown_slim(cols: &[CollectionIn]) -> Vec<String> {
 }
 
 /// Buckets already processed by the running [`refetch_buckets`] (progress for the check).
-pub(super) static REFETCH_DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) static REFETCH_DONE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Fetch the named buckets in full and import their rows. With `prune`, local rows of those
 /// served trackers that the fetched bucket no longer has are dropped (the bucket is
@@ -252,12 +298,19 @@ pub(super) async fn refetch_buckets(
         REFETCH_DONE.store(idx, Ordering::Relaxed);
         let url = format!("{syncapi}/sync/fdb?key={}", urlencoding::encode(&key));
         let req = sync_req(120, 100_000_000).cancel(ct);
-        let Some(items) = net::get_json::<Vec<BucketIn>>(&url, &req).await else { continue };
-        let Some(item) = items.into_iter().find(|i| i.Key == key) else { continue };
+        let Some(items) = net::get_json::<Vec<BucketIn>>(&url, &req).await else {
+            continue;
+        };
+        let Some(item) = items.into_iter().find(|i| i.Key == key) else {
+            continue;
+        };
         fetched += 1;
         let incoming = item.value.unwrap_or_default();
         let urls: HashSet<String> = incoming.keys().cloned().collect();
-        let torrents: Vec<TorrentDetails> = incoming.into_values().filter(|t| !is_slim(t) && row_allowed(t, c)).collect();
+        let torrents: Vec<TorrentDetails> = incoming
+            .into_values()
+            .filter(|t| !is_slim(t) && row_allowed(t, c))
+            .collect();
         rows += torrents.len();
         import(torrents).await;
         if let Some(served) = prune {
@@ -281,7 +334,12 @@ pub(super) async fn refetch_buckets(
 }
 
 /// Heal buckets whose slim rows are unknown here; returns `(buckets, rows)` imported.
-async fn heal_unknown_slim(syncapi: &str, cols: &[CollectionIn], c: &AppOptions, ct: &CancellationToken) -> (usize, usize) {
+async fn heal_unknown_slim(
+    syncapi: &str,
+    cols: &[CollectionIn],
+    c: &AppOptions,
+    ct: &CancellationToken,
+) -> (usize, usize) {
     let keys = buckets_with_unknown_slim(cols).await;
     if keys.is_empty() {
         return (0, 0);
@@ -297,21 +355,36 @@ async fn heal_unknown_slim(syncapi: &str, cols: &[CollectionIn], c: &AppOptions,
 pub(super) fn mirror_bucket_stamps(stamps: Vec<(String, i64)>) {
     for (key, ft) in stamps {
         if ft > 0 && fdb::MASTER_DB.contains_key(&key) {
-            fdb::set_shard_raw(&key, crab_core::models::MasterDbShard { updateTime: time::from_file_time_utc(ft), fileTime: ft });
+            fdb::set_shard_raw(
+                &key,
+                crab_core::models::MasterDbShard {
+                    updateTime: time::from_file_time_utc(ft),
+                    fileTime: ft,
+                },
+            );
         }
     }
 }
 
 fn page_stamps(cols: &[CollectionIn]) -> Vec<(String, i64)> {
-    cols.iter().filter(|c| !c.Key.is_empty()).filter_map(|c| c.Value.as_ref().map(|v| (c.Key.clone(), v.fileTime))).collect()
+    cols.iter()
+        .filter(|c| !c.Key.is_empty())
+        .filter_map(|c| c.Value.as_ref().map(|v| (c.Key.clone(), v.fileTime)))
+        .collect()
 }
 
 /// Apply [`prune_plan`] to every bucket of a page; returns the number of dropped rows.
-async fn prune_missing(cols: &[CollectionIn], served: Option<&HashSet<String>>, c: &AppOptions) -> usize {
+async fn prune_missing(
+    cols: &[CollectionIn],
+    served: Option<&HashSet<String>>,
+    c: &AppOptions,
+) -> usize {
     let Some(served) = served else { return 0 };
     let mut buckets: Vec<(String, HashSet<String>)> = Vec::new();
     for col in cols {
-        let Some(torrents) = col.Value.as_ref().and_then(|v| v.torrents.as_ref()) else { continue };
+        let Some(torrents) = col.Value.as_ref().and_then(|v| v.torrents.as_ref()) else {
+            continue;
+        };
         if col.Key.is_empty() || torrents.is_empty() {
             continue;
         }
@@ -350,8 +423,16 @@ pub(super) async fn import(torrents: Vec<TorrentDetails>) {
 
 /// Request to the sync host, tagged with this client's version (the host lists its clients).
 pub(super) fn sync_req(timeout: u64, max_size: usize) -> Req {
-    let req = Req::new().timeout(timeout).max_size(max_size).header(super::peers::VERSION_HEADER, crab_core::hooks::app_version());
-    match conf().syncKey.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+    let req = Req::new().timeout(timeout).max_size(max_size).header(
+        super::peers::VERSION_HEADER,
+        crab_core::hooks::app_version(),
+    );
+    match conf()
+        .syncKey
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    {
         Some(key) => req.header(super::keys::KEY_HEADER, key),
         None => req,
     }
@@ -365,7 +446,9 @@ async fn fetch_page(url: &str, ct: &CancellationToken) -> Option<RootIn> {
 /// Compact self-report for the host's client list (`X-CrabIndex-Status`): bucket count, health
 /// signal counts, last integrity check, id index state.
 pub(super) fn status_summary() -> String {
-    let (errors, issues) = crab_core::hooks::health_counts().map(|(e, w)| (e, e + w)).unwrap_or((0, 0));
+    let (errors, issues) = crab_core::hooks::health_counts()
+        .map(|(e, w)| (e, e + w))
+        .unwrap_or((0, 0));
     let check = super::check::last_report().map(|r| {
         serde_json::json!({ "at": r["at"], "ok": r["ok"], "remaining": r["remaining"], "missing": r["missing"], "mismatched": r["mismatched"], "extra": r["extra"] })
     });
@@ -414,7 +497,10 @@ pub struct SyncState {
 
 impl Default for SyncState {
     fn default() -> Self {
-        SyncState { lastsync: -1, starsync: -1 }
+        SyncState {
+            lastsync: -1,
+            starsync: -1,
+        }
     }
 }
 
@@ -426,7 +512,12 @@ fn save_torrents_checkpoint(st: &SyncState) {
     log::info(cat::SYNC, "saved state (lastsync.txt)");
 }
 
-async fn torrents_cycle(c: &AppOptions, syncapi: &str, st: &mut SyncState, ct: &CancellationToken) -> anyhow::Result<CycleEnd> {
+async fn torrents_cycle(
+    c: &AppOptions,
+    syncapi: &str,
+    st: &mut SyncState,
+    ct: &CancellationToken,
+) -> anyhow::Result<CycleEnd> {
     let cycle_start = Instant::now();
     let mut cycle_total = 0usize;
     let mut cycle_dropped = 0usize;
@@ -446,12 +537,20 @@ async fn torrents_cycle(c: &AppOptions, syncapi: &str, st: &mut SyncState, ct: &
         }
     }
     let served = served_from_conf(conf_json.as_ref());
-    let fbd = conf_json.as_ref().map(|v| v.get("fbd").and_then(|x| x.as_bool()).unwrap_or(false));
+    let fbd = conf_json
+        .as_ref()
+        .map(|v| v.get("fbd").and_then(|x| x.as_bool()).unwrap_or(false));
     if fbd.is_none() {
-        log::warn(cat::SYNC, format!("{syncapi} is not answering (/sync/conf) - will retry in a few minutes"));
+        log::warn(
+            cat::SYNC,
+            format!("{syncapi} is not answering (/sync/conf) - will retry in a few minutes"),
+        );
         end = CycleEnd::Unavailable;
     } else if fbd == Some(false) {
-        log::warn(cat::SYNC, "remote /sync/conf missing fbd - upgrade syncapi host");
+        log::warn(
+            cat::SYNC,
+            "remote /sync/conf missing fbd - upgrade syncapi host",
+        );
     } else {
         if st.starsync == -1 && std::path::Path::new(STAR_SYNC_PATH).exists() {
             st.starsync = read_checkpoint(STAR_SYNC_PATH)?;
@@ -473,7 +572,10 @@ async fn torrents_cycle(c: &AppOptions, syncapi: &str, st: &mut SyncState, ct: &
         loop {
             batch_index += 1;
             let batch_start = Instant::now();
-            let url = format!("{syncapi}/sync/fdb/torrents?time={}&start={}", st.lastsync, st.starsync);
+            let url = format!(
+                "{syncapi}/sync/fdb/torrents?time={}&start={}",
+                st.lastsync, st.starsync
+            );
             let root = fetch_page(&url, ct).await;
             if ct.is_cancelled() {
                 return Err(Cancelled.into());
@@ -487,7 +589,10 @@ async fn torrents_cycle(c: &AppOptions, syncapi: &str, st: &mut SyncState, ct: &
                     }
                     continue;
                 }
-                log::warn(cat::SYNC, format!("{syncapi}: feed request failed twice - will retry in a few minutes"));
+                log::warn(
+                    cat::SYNC,
+                    format!("{syncapi}: feed request failed twice - will retry in a few minutes"),
+                );
                 end = CycleEnd::Unavailable;
                 break;
             };
@@ -523,14 +628,26 @@ async fn torrents_cycle(c: &AppOptions, syncapi: &str, st: &mut SyncState, ct: &
                     ),
                 );
 
-                if let Some(ft) = root.collections.as_ref().and_then(|v| v.last()).and_then(|c| c.Value.as_ref()).map(|v| v.fileTime) {
+                if let Some(ft) = root
+                    .collections
+                    .as_ref()
+                    .and_then(|v| v.last())
+                    .and_then(|c| c.Value.as_ref())
+                    .map(|v| v.fileTime)
+                {
                     st.lastsync = ft;
                 }
 
                 if root.nextread {
                     if should_save_checkpoint(checkpoint_every(c), batch_index, &mut last_save) {
-                        let snapshot = SyncState { lastsync: st.lastsync, starsync: st.starsync };
-                        let _ = tokio::task::spawn_blocking(move || save_torrents_checkpoint(&snapshot)).await;
+                        let snapshot = SyncState {
+                            lastsync: st.lastsync,
+                            starsync: st.starsync,
+                        };
+                        let _ = tokio::task::spawn_blocking(move || {
+                            save_torrents_checkpoint(&snapshot)
+                        })
+                        .await;
                     }
                     continue;
                 }
@@ -586,7 +703,13 @@ pub async fn torrents(ct: CancellationToken) {
         if end == CycleEnd::Unavailable {
             failures += 1;
             let delay = retry_delay(failures, conf().timeSync.max(20) as u64);
-            log::info(cat::SYNC, format!("next attempt in {} min (failure {failures})", delay.as_secs() / 60));
+            log::info(
+                cat::SYNC,
+                format!(
+                    "next attempt in {} min (failure {failures})",
+                    delay.as_secs() / 60
+                ),
+            );
             if !sleep_ct(delay, &ct).await {
                 return;
             }
@@ -608,7 +731,12 @@ pub async fn torrents(ct: CancellationToken) {
 async fn spidr_cycle(syncapi: &str, c: &AppOptions, ct: &CancellationToken) -> anyhow::Result<()> {
     let mut lastsync_spidr: i64 = -1;
     let conf_json = remote_conf(syncapi).await;
-    if conf_json.as_ref().and_then(|v| v.get("spidr")).and_then(|x| x.as_bool()) != Some(true) {
+    if conf_json
+        .as_ref()
+        .and_then(|v| v.get("spidr"))
+        .and_then(|x| x.as_bool())
+        != Some(true)
+    {
         return Ok(());
     }
     let served = served_from_conf(conf_json.as_ref());
@@ -628,13 +756,34 @@ async fn spidr_cycle(syncapi: &str, c: &AppOptions, ct: &CancellationToken) -> a
         if ct.is_cancelled() {
             return Err(Cancelled.into());
         }
-        let Some(root) = root.filter(|r| r.collections.as_ref().map(|v| !v.is_empty()).unwrap_or(false)) else {
+        let Some(root) = root.filter(|r| {
+            r.collections
+                .as_ref()
+                .map(|v| !v.is_empty())
+                .unwrap_or(false)
+        }) else {
             break;
         };
-        let cols = root.collections.as_ref().map(|v| v.as_slice()).unwrap_or(&[]);
-        let batch_count: usize = cols.iter().map(|c| c.Value.as_ref().and_then(|v| v.torrents.as_ref()).map(|t| t.len()).unwrap_or(0)).sum();
-        let rows: Vec<TorrentDetails> =
-            cols.iter().filter_map(|c| c.Value.as_ref().and_then(|v| v.torrents.as_ref())).flat_map(|t| t.values().cloned()).collect();
+        let cols = root
+            .collections
+            .as_ref()
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let batch_count: usize = cols
+            .iter()
+            .map(|c| {
+                c.Value
+                    .as_ref()
+                    .and_then(|v| v.torrents.as_ref())
+                    .map(|t| t.len())
+                    .unwrap_or(0)
+            })
+            .sum();
+        let rows: Vec<TorrentDetails> = cols
+            .iter()
+            .filter_map(|c| c.Value.as_ref().and_then(|v| v.torrents.as_ref()))
+            .flat_map(|t| t.values().cloned())
+            .collect();
         import(rows).await;
         let (healed_b, healed_r) = heal_unknown_slim(syncapi, cols, c, ct).await;
         cycle_healed += healed_r;
@@ -711,7 +860,11 @@ mod tests {
     use super::*;
 
     fn row(tracker: &str, url: &str) -> TorrentDetails {
-        TorrentDetails { trackerName: tracker.into(), url: url.into(), ..Default::default() }
+        TorrentDetails {
+            trackerName: tracker.into(),
+            url: url.into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -719,12 +872,29 @@ mod tests {
         let mut local = fdb::ShardMap::new();
         local.insert("known".into(), row("rutor", "known"));
         let mut incoming: IndexMap<String, TorrentDetails> = IndexMap::new();
-        incoming.insert("known".into(), TorrentDetails { url: "known".into(), sid: 1, ..Default::default() });
-        incoming.insert("moved".into(), TorrentDetails { url: "moved".into(), sid: 2, ..Default::default() });
+        incoming.insert(
+            "known".into(),
+            TorrentDetails {
+                url: "known".into(),
+                sid: 1,
+                ..Default::default()
+            },
+        );
+        incoming.insert(
+            "moved".into(),
+            TorrentDetails {
+                url: "moved".into(),
+                sid: 2,
+                ..Default::default()
+            },
+        );
         let mut full = row("rutor", "full-new");
         full.title = "t".into();
         incoming.insert("full-new".into(), full);
-        assert_eq!(unknown_slim_urls(&local, &incoming), vec!["moved".to_string()]);
+        assert_eq!(
+            unknown_slim_urls(&local, &incoming),
+            vec!["moved".to_string()]
+        );
 
         let mut c = AppOptions::default();
         let mut sport = row("rutor", "s");
@@ -744,7 +914,9 @@ mod tests {
         local.insert("k1".into(), row("kinozal", "k1"));
         local.insert("own".into(), row("lostfilm", "own"));
         let incoming: HashSet<String> = ["r1".to_string()].into_iter().collect();
-        let served: HashSet<String> = ["rutor".to_string(), "kinozal".to_string()].into_iter().collect();
+        let served: HashSet<String> = ["rutor".to_string(), "kinozal".to_string()]
+            .into_iter()
+            .collect();
 
         let mut c = AppOptions::default();
         let mut plan = prune_plan(&local, &incoming, &served, &c);
@@ -752,28 +924,43 @@ mod tests {
         assert_eq!(plan, vec!["k1".to_string(), "r2".to_string()]);
 
         c.synctrackers = Some(vec!["rutor".into()]);
-        assert_eq!(prune_plan(&local, &incoming, &served, &c), vec!["r2".to_string()]);
+        assert_eq!(
+            prune_plan(&local, &incoming, &served, &c),
+            vec!["r2".to_string()]
+        );
 
         c.synctrackers = None;
         c.disable_trackers = vec!["KINOZAL".into()];
-        assert_eq!(prune_plan(&local, &incoming, &served, &c), vec!["r2".to_string()]);
+        assert_eq!(
+            prune_plan(&local, &incoming, &served, &c),
+            vec!["r2".to_string()]
+        );
 
         assert!(served_from_conf(Some(&serde_json::json!({"fbd": true}))).is_none());
-        let s = served_from_conf(Some(&serde_json::json!({"trackers": ["Rutor", " kinozal "]}))).expect("list");
+        let s = served_from_conf(Some(
+            &serde_json::json!({"trackers": ["Rutor", " kinozal "]}),
+        ))
+        .expect("list");
         assert!(s.contains("rutor") && s.contains("kinozal") && s.len() == 2);
     }
 
     #[test]
     fn retry_delay_backs_off_and_caps() {
         let m = |f, t| retry_delay(f, t).as_secs() / 60;
-        assert_eq!((m(1, 120), m(2, 120), m(3, 120), m(4, 120), m(9, 120)), (1, 2, 5, 10, 10));
+        assert_eq!(
+            (m(1, 120), m(2, 120), m(3, 120), m(4, 120), m(9, 120)),
+            (1, 2, 5, 10, 10)
+        );
         assert_eq!(m(4, 5), 5, "never longer than timeSync");
         assert_eq!(m(1, 0), 1);
     }
 
     #[test]
     fn elapsed_format() {
-        assert_eq!(format_elapsed(Duration::from_millis(3_723_450)), "01:02:03.4");
+        assert_eq!(
+            format_elapsed(Duration::from_millis(3_723_450)),
+            "01:02:03.4"
+        );
         assert_eq!(format_elapsed(Duration::from_millis(59)), "00:00:00.0");
     }
 

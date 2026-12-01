@@ -63,16 +63,25 @@ pub fn classify<'a>(req_path: &'a str, base: &str) -> Option<Target<'a>> {
     if req_path == base {
         return Some(Target::Entry);
     }
-    req_path.strip_prefix(base).and_then(|r| r.strip_prefix('/')).map(Target::Inner)
+    req_path
+        .strip_prefix(base)
+        .and_then(|r| r.strip_prefix('/'))
+        .map(Target::Inner)
 }
 
 /// Token from `?{token}` or `?token={token}`.
 pub fn query_token(raw_query: Option<&str>) -> Option<String> {
     let q = raw_query?;
     if q.contains('=') {
-        return url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "token").map(|(_, v)| v.into_owned());
+        return url::form_urlencoded::parse(q.as_bytes())
+            .find(|(k, _)| k == "token")
+            .map(|(_, v)| v.into_owned());
     }
-    Some(urlencoding::decode(q).map(|s| s.into_owned()).unwrap_or_else(|_| q.to_string()))
+    Some(
+        urlencoding::decode(q)
+            .map(|s| s.into_owned())
+            .unwrap_or_else(|_| q.to_string()),
+    )
 }
 
 /// Values of cookie `name` from every `Cookie` header.
@@ -90,12 +99,16 @@ pub fn cookie_values(headers: &HeaderMap, name: &str) -> Vec<String> {
 
 fn gate_ok(headers: &HeaderMap, base: &str, token: &str) -> bool {
     let expected = crypto::gate_value(base, token);
-    cookie_values(headers, GATE_COOKIE).iter().any(|v| crypto::ct_eq(v.as_bytes(), expected.as_bytes()))
+    cookie_values(headers, GATE_COOKIE)
+        .iter()
+        .any(|v| crypto::ct_eq(v.as_bytes(), expected.as_bytes()))
 }
 
 fn has_session(headers: &HeaderMap, c: &AppOptions) -> bool {
     let devkey = c.devkey.as_deref().unwrap_or("");
-    cookie_values(headers, SESSION_COOKIE).iter().any(|v| session::is_valid(v, devkey))
+    cookie_values(headers, SESSION_COOKIE)
+        .iter()
+        .any(|v| session::is_valid(v, devkey))
 }
 
 fn cookie(name: &str, value: &str, base: &str, max_age: u64, secure: bool) -> HeaderValue {
@@ -108,13 +121,26 @@ fn cookie(name: &str, value: &str, base: &str, max_age: u64, secure: bool) -> He
 
 fn no_store(h: &mut HeaderMap) {
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    h.insert(header::HeaderName::from_static("x-robots-tag"), HeaderValue::from_static("noindex, nofollow"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex, nofollow"),
+    );
 }
 
 pub fn json_response(status: StatusCode, v: Value) -> Response {
-    let mut r = (status, serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())).into_response();
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    let mut r = (
+        status,
+        serde_json::to_string(&v).unwrap_or_else(|_| "{}".into()),
+    )
+        .into_response();
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
     no_store(r.headers_mut());
     r
 }
@@ -146,12 +172,20 @@ pub async fn admin_mw(req: Request, next: Next) -> Response {
     let is_get = req.method() == Method::GET || req.method() == Method::HEAD;
     let entry_token_ok = is_get
         && matches!(target, Target::Entry | Target::Inner(""))
-        && query_token(req.uri().query()).map(|t| secure_equals(Some(&t), Some(&c.admin.token))).unwrap_or(false);
+        && query_token(req.uri().query())
+            .map(|t| secure_equals(Some(&t), Some(&c.admin.token)))
+            .unwrap_or(false);
 
     // Entry URL: `{path}?{token}` (also tolerated as `{path}/?{token}`).
     if entry_token_ok {
         let mut r = redirect(&format!("{base}/"));
-        let v = cookie(GATE_COOKIE, &crypto::gate_value(&base, &c.admin.token), &base, GATE_MAX_AGE_SECS, is_https(&req));
+        let v = cookie(
+            GATE_COOKIE,
+            &crypto::gate_value(&base, &c.admin.token),
+            &base,
+            GATE_MAX_AGE_SECS,
+            is_https(&req),
+        );
         r.headers_mut().append(header::SET_COOKIE, v);
         return r;
     }
@@ -164,7 +198,11 @@ pub async fn admin_mw(req: Request, next: Next) -> Response {
         Target::Entry => next.run(req).await,
         Target::Inner(rest) => {
             if rest == "api" || rest.starts_with("api/") {
-                let sub = rest.strip_prefix("api").unwrap_or("").trim_start_matches('/').to_string();
+                let sub = rest
+                    .strip_prefix("api")
+                    .unwrap_or("")
+                    .trim_start_matches('/')
+                    .to_string();
                 api_request(req, next, &c, &base, &sub).await
             } else if is_get {
                 serve_ui(req, &base, rest).await
@@ -188,7 +226,12 @@ pub fn inject_base_meta(html: &str, base: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let head_end = lower
         .match_indices("<head")
-        .find(|(i, _)| matches!(lower.as_bytes().get(i + 5), Some(b'>') | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')))
+        .find(|(i, _)| {
+            matches!(
+                lower.as_bytes().get(i + 5),
+                Some(b'>') | Some(b' ') | Some(b'\t') | Some(b'\n') | Some(b'\r')
+            )
+        })
         .and_then(|(i, _)| lower[i..].find('>').map(|j| i + j + 1));
     match head_end {
         Some(at) => format!("{}\n    {tag}{}", &html[..at], &html[at..]),
@@ -205,13 +248,23 @@ async fn index_response(root: &Path, base: &str) -> Response {
     let mut r = match tokio::fs::read_to_string(&file).await {
         Ok(html) => {
             let mut r = inject_base_meta(&html, base).into_response();
-            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
             r
         }
         Err(e) => {
             crab_core::log::warn("admin", format!("{}: {e}", file.display()));
-            let mut r = (StatusCode::SERVICE_UNAVAILABLE, "admin UI is not built (wwwroot/admin/index.html is missing)").into_response();
-            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+            let mut r = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "admin UI is not built (wwwroot/admin/index.html is missing)",
+            )
+                .into_response();
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
             r
         }
     };
@@ -232,7 +285,10 @@ async fn serve_ui(req: Request, base: &str, rest: &str) -> Response {
             Ok(r) => r.map(Body::new),
             Err(never) => match never {},
         };
-        resp.headers_mut().insert(header::HeaderName::from_static("x-robots-tag"), HeaderValue::from_static("noindex, nofollow"));
+        resp.headers_mut().insert(
+            header::HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex, nofollow"),
+        );
         return resp;
     }
     let last = rest.rsplit('/').next().unwrap_or("");
@@ -264,7 +320,9 @@ pub fn internal_path(sub: &str) -> Option<String> {
         ("jsondb", None) => Some("/jsondb".into()),
         ("jsondb", Some(t)) => Some(format!("/jsondb/{t}")),
         ("stats", Some(t)) => Some(format!("/stats/{t}")),
-        ("health", Some(t)) if t.eq_ignore_ascii_case("background-jobs") => Some("/health/background-jobs".into()),
+        ("health", Some(t)) if t.eq_ignore_ascii_case("background-jobs") => {
+            Some("/health/background-jobs".into())
+        }
         _ => None,
     }
 }
@@ -275,18 +333,40 @@ fn is_mutating(m: &Method) -> bool {
 
 fn client_key(req: &Request) -> String {
     let net = request_network(req);
-    ClientNetworkContext::from_request(&net, req.headers()).client_ip.map(|ip| ip.to_string()).unwrap_or_else(|| "unknown".into())
+    ClientNetworkContext::from_request(&net, req.headers())
+        .client_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "unknown".into())
 }
 
-async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, sub: &str) -> Response {
+async fn api_request(
+    mut req: Request,
+    next: Next,
+    c: &AppOptions,
+    base: &str,
+    sub: &str,
+) -> Response {
     // Browsers mark cross-site / sibling-subdomain requests; the admin API is same-origin only.
-    if let Some(site) = req.headers().get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+    if let Some(site) = req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+    {
         if site.eq_ignore_ascii_case("cross-site") || site.eq_ignore_ascii_case("same-site") {
             return json_response(StatusCode::FORBIDDEN, json!({ "error": "forbidden" }));
         }
     }
-    if is_mutating(req.method()) && req.headers().get(CSRF_HEADER).map(|v| v.as_bytes() != b"1").unwrap_or(true) {
-        return json_response(StatusCode::FORBIDDEN, json!({ "error": "missing X-Crab-Admin header" }));
+    if is_mutating(req.method())
+        && req
+            .headers()
+            .get(CSRF_HEADER)
+            .map(|v| v.as_bytes() != b"1")
+            .unwrap_or(true)
+    {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "missing X-Crab-Admin header" }),
+        );
     }
     let method = req.method().clone();
     let devkey = c.devkey.as_deref().unwrap_or("");
@@ -299,7 +379,9 @@ async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, s
         }
         ("GET", "lang") => {
             // Public: the login screen is localized too. Runtime packs from Data/lang/*.json.
-            let v = tokio::task::spawn_blocking(api::lang_packs).await.unwrap_or_else(|_| json!({ "languages": [] }));
+            let v = tokio::task::spawn_blocking(api::lang_packs)
+                .await
+                .unwrap_or_else(|_| json!({ "languages": [] }));
             return json_response(StatusCode::OK, v);
         }
         ("POST", "login") => return login(req, c, base).await,
@@ -308,7 +390,10 @@ async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, s
                 session::destroy(&v);
             }
             let mut r = json_response(StatusCode::OK, json!({ "ok": true }));
-            r.headers_mut().append(header::SET_COOKIE, cookie(SESSION_COOKIE, "", base, 0, is_https(&req)));
+            r.headers_mut().append(
+                header::SET_COOKIE,
+                cookie(SESSION_COOKIE, "", base, 0, is_https(&req)),
+            );
             return r;
         }
         _ => {}
@@ -317,7 +402,13 @@ async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, s
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "unauthorized" }));
     }
     if sub == "waf" || sub.starts_with("waf/") {
-        return crate::waf::api::handle(req, sub.strip_prefix("waf").unwrap_or("").trim_start_matches('/')).await;
+        return crate::waf::api::handle(
+            req,
+            sub.strip_prefix("waf")
+                .unwrap_or("")
+                .trim_start_matches('/'),
+        )
+        .await;
     }
     match (method.as_str(), sub) {
         ("GET", "overview") => {
@@ -328,7 +419,11 @@ async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, s
             };
         }
         ("GET", "update") => {
-            let force = req.uri().query().map(|q| q.split('&').any(|kv| kv == "force=1" || kv == "force=true")).unwrap_or(false);
+            let force = req
+                .uri()
+                .query()
+                .map(|q| q.split('&').any(|kv| kv == "force=1" || kv == "force=true"))
+                .unwrap_or(false);
             return json_response(StatusCode::OK, crate::update::check(force).await);
         }
         ("POST", "update/apply") => {
@@ -341,78 +436,134 @@ async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, s
             let tracker = req
                 .uri()
                 .query()
-                .and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "tracker").map(|(_, v)| v.into_owned()))
+                .and_then(|q| {
+                    url::form_urlencoded::parse(q.as_bytes())
+                        .find(|(k, _)| k == "tracker")
+                        .map(|(_, v)| v.into_owned())
+                })
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
             if tracker.is_empty() {
-                return json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "tracker required" }));
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "ok": false, "error": "tracker required" }),
+                );
             }
             return match crab_core::trackers::login_status::check(&tracker).await {
-                None => json_response(StatusCode::NOT_FOUND, json!({ "ok": false, "error": "no login check for this tracker" })),
-                Some(Ok(())) => json_response(StatusCode::OK, json!({ "ok": true, "tracker": tracker, "status": crab_core::trackers::login_status::get(&tracker) })),
-                Some(Err(e)) => json_response(StatusCode::OK, json!({ "ok": false, "tracker": tracker, "error": e, "status": crab_core::trackers::login_status::get(&tracker) })),
+                None => json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "ok": false, "error": "no login check for this tracker" }),
+                ),
+                Some(Ok(())) => json_response(
+                    StatusCode::OK,
+                    json!({ "ok": true, "tracker": tracker, "status": crab_core::trackers::login_status::get(&tracker) }),
+                ),
+                Some(Err(e)) => json_response(
+                    StatusCode::OK,
+                    json!({ "ok": false, "tracker": tracker, "error": e, "status": crab_core::trackers::login_status::get(&tracker) }),
+                ),
             };
         }
         ("POST", "health/mute") | ("POST", "health/unmute") => {
             let uid = req
                 .uri()
                 .query()
-                .and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "uid").map(|(_, v)| v.into_owned()))
+                .and_then(|q| {
+                    url::form_urlencoded::parse(q.as_bytes())
+                        .find(|(k, _)| k == "uid")
+                        .map(|(_, v)| v.into_owned())
+                })
                 .unwrap_or_default();
             if uid.trim().is_empty() || uid.len() > 200 {
-                return json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "uid required" }));
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "ok": false, "error": "uid required" }),
+                );
             }
             if sub.ends_with("unmute") {
                 crate::health::unmute(&uid);
             } else {
                 crate::health::mute(&uid);
             }
-            return json_response(StatusCode::OK, json!({ "ok": true, "uid": uid.trim(), "muted": !sub.ends_with("unmute") }));
+            return json_response(
+                StatusCode::OK,
+                json!({ "ok": true, "uid": uid.trim(), "muted": !sub.ends_with("unmute") }),
+            );
         }
         ("GET", "health/history") => {
             let limit = req
                 .uri()
                 .query()
-                .and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "limit").and_then(|(_, v)| v.parse::<usize>().ok()))
+                .and_then(|q| {
+                    url::form_urlencoded::parse(q.as_bytes())
+                        .find(|(k, _)| k == "limit")
+                        .and_then(|(_, v)| v.parse::<usize>().ok())
+                })
                 .unwrap_or(100)
                 .clamp(1, 1000);
-            let events = tokio::task::spawn_blocking(move || crate::health::history(limit)).await.unwrap_or_default();
+            let events = tokio::task::spawn_blocking(move || crate::health::history(limit))
+                .await
+                .unwrap_or_default();
             return json_response(StatusCode::OK, json!({ "ok": true, "events": events }));
         }
         ("POST", "notify/test") => {
             let errors = crate::health::send_test(c).await;
-            return json_response(StatusCode::OK, json!({ "ok": errors.is_empty(), "errors": errors }));
+            return json_response(
+                StatusCode::OK,
+                json!({ "ok": errors.is_empty(), "errors": errors }),
+            );
         }
         ("GET", "resources") => {
             return json_response(StatusCode::OK, crate::resources::snapshot().await);
         }
         ("GET", "logs/fdb") => {
             let c = crate::conf();
-            let v = tokio::task::spawn_blocking(move || api::fdb_log_info(&c)).await.unwrap_or(Value::Null);
+            let v = tokio::task::spawn_blocking(move || api::fdb_log_info(&c))
+                .await
+                .unwrap_or(Value::Null);
             return json_response(StatusCode::OK, v);
         }
         ("POST", "logs/fdb") => {
             let bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
                 Ok(b) => b,
-                Err(_) => return json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "bad body" })),
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "ok": false, "error": "bad body" }),
+                    )
+                }
             };
             let body: Value = match serde_json::from_slice(&bytes) {
                 Ok(v @ Value::Object(_)) => v,
-                _ => return json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "ожидается JSON-объект" })),
+                _ => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "ok": false, "error": "ожидается JSON-объект" }),
+                    )
+                }
             };
             return match tokio::task::spawn_blocking(move || api::fdb_log_update(&body)).await {
                 Ok(Ok(v)) => json_response(StatusCode::OK, json!({ "ok": true, "state": v })),
-                Ok(Err(e)) => json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": e })),
+                Ok(Err(e)) => {
+                    json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": e }))
+                }
                 Err(_) => crate::app::internal_error_response(),
             };
         }
         ("POST", "logs/fdb/clear") => {
-            let (files, bytes) = tokio::task::spawn_blocking(crab_core::fdb::clear_fdb_logs).await.unwrap_or((0, 0));
-            return json_response(StatusCode::OK, json!({ "ok": true, "files": files, "bytes": bytes }));
+            let (files, bytes) = tokio::task::spawn_blocking(crab_core::fdb::clear_fdb_logs)
+                .await
+                .unwrap_or((0, 0));
+            return json_response(
+                StatusCode::OK,
+                json!({ "ok": true, "files": files, "bytes": bytes }),
+            );
         }
         ("GET", "logs") => {
-            let v = tokio::task::spawn_blocking(|| api::list_logs(Path::new(api::LOG_DIR))).await.unwrap_or_default();
+            let v = tokio::task::spawn_blocking(|| api::list_logs(Path::new(api::LOG_DIR)))
+                .await
+                .unwrap_or_default();
             return json_response(StatusCode::OK, Value::Array(v));
         }
         ("GET", s) if s.starts_with("logs/") => {
@@ -422,7 +573,9 @@ async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, s
                 return json_response(StatusCode::NOT_FOUND, json!({ "error": "not found" }));
             };
             return match tokio::task::spawn_blocking(move || api::tail_lines(&file, n)).await {
-                Ok(Ok(lines)) => json_response(StatusCode::OK, json!({ "name": name, "lines": lines })),
+                Ok(Ok(lines)) => {
+                    json_response(StatusCode::OK, json!({ "name": name, "lines": lines }))
+                }
                 _ => json_response(StatusCode::NOT_FOUND, json!({ "error": "not found" })),
             };
         }
@@ -446,7 +599,8 @@ async fn api_request(mut req: Request, next: Next, c: &AppOptions, base: &str, s
     }
     req.extensions_mut().insert(AdminAuthorized);
     let mut resp = next.run(req).await;
-    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -455,25 +609,45 @@ async fn login(req: Request, c: &AppOptions, base: &str) -> Response {
     let secure = is_https(&req);
     if session::is_rate_limited(&client) {
         crab_core::log::warn("admin", format!("login rate limited for {client}"));
-        let mut r = json_response(StatusCode::TOO_MANY_REQUESTS, json!({ "ok": false, "error": "too many attempts" }));
-        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(session::FAILURE_WINDOW.as_secs()));
+        let mut r = json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "ok": false, "error": "too many attempts" }),
+        );
+        r.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from(session::FAILURE_WINDOW.as_secs()),
+        );
         return r;
     }
-    let body = axum::body::to_bytes(req.into_body(), MAX_LOGIN_BODY).await.unwrap_or_default();
-    let supplied = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["devkey"].as_str().map(str::to_string));
+    let body = axum::body::to_bytes(req.into_body(), MAX_LOGIN_BODY)
+        .await
+        .unwrap_or_default();
+    let supplied = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["devkey"].as_str().map(str::to_string));
     let devkey = c.devkey.as_deref().unwrap_or("");
-    let ok = !devkey.is_empty() && supplied.as_deref().map(|s| secure_equals(Some(s), Some(devkey))).unwrap_or(false);
+    let ok = !devkey.is_empty()
+        && supplied
+            .as_deref()
+            .map(|s| secure_equals(Some(s), Some(devkey)))
+            .unwrap_or(false);
     if !ok {
         session::record_failure(&client);
         crab_core::log::warn("admin", format!("login failed from {client}"));
-        return json_response(StatusCode::UNAUTHORIZED, json!({ "ok": false, "error": "invalid key" }));
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "ok": false, "error": "invalid key" }),
+        );
     }
     session::clear_failures(&client);
     let hours = c.admin.sessionHours.clamp(1, 8760);
     let token = session::create(devkey, hours);
     crab_core::log::info("admin", format!("login from {client}"));
     let mut r = json_response(StatusCode::OK, json!({ "ok": true }));
-    r.headers_mut().append(header::SET_COOKIE, cookie(SESSION_COOKIE, &token, base, hours as u64 * 3600, secure));
+    r.headers_mut().append(
+        header::SET_COOKIE,
+        cookie(SESSION_COOKIE, &token, base, hours as u64 * 3600, secure),
+    );
     r
 }
 

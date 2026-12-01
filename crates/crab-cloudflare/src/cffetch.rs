@@ -15,8 +15,8 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-use crab_core::config::CfFetchSettings;
 use crab_core::conf;
+use crab_core::config::CfFetchSettings;
 use crab_core::log::{self, cat};
 
 use crate::json_util::{error_type_name, val_bool, val_i32, val_str};
@@ -35,8 +35,12 @@ static MITIGATED: Lazy<DashMap<String, Arc<Mutex<MitigationRun>>>> = Lazy::new(D
 static GATE: Lazy<Mutex<Option<(usize, Arc<Semaphore>)>>> = Lazy::new(|| Mutex::new(None));
 static LAST_DOWN_LOG: Lazy<Mutex<Option<DateTime<Utc>>>> = Lazy::new(|| Mutex::new(None));
 
-static CLIENT: Lazy<reqwest::Client> =
-    Lazy::new(|| reqwest::Client::builder().no_proxy().build().unwrap_or_else(|_| reqwest::Client::new()));
+static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
 
 const BLOCKED_MINUTES: i64 = 30;
 const MITIGATIONS_TO_DROP: i32 = 3;
@@ -75,13 +79,30 @@ pub fn remember(host: &str, cookies: Option<&str>, user_agent: Option<&str>) {
     let cookies = cookies.unwrap_or_default();
     let k = key(host);
     let had = CLEARANCE.get(&k).map(|e| e.value().clone());
-    let merged = merge_cookie_jars(had.as_ref().and_then(|h| h.cookies.as_deref()), Some(cookies));
-    let ua = if blank(user_agent) { had.as_ref().and_then(|h| h.user_agent.clone()) } else { user_agent.map(str::to_string) };
+    let merged = merge_cookie_jars(
+        had.as_ref().and_then(|h| h.cookies.as_deref()),
+        Some(cookies),
+    );
+    let ua = if blank(user_agent) {
+        had.as_ref().and_then(|h| h.user_agent.clone())
+    } else {
+        user_agent.map(str::to_string)
+    };
 
-    CLEARANCE.insert(k, Clearance { cookies: Some(merged), user_agent: ua, at: Utc::now() });
+    CLEARANCE.insert(
+        k,
+        Clearance {
+            cookies: Some(merged),
+            user_agent: ua,
+            at: Utc::now(),
+        },
+    );
 
     if had.is_none() {
-        log::warn(cat::HOST, format!("{host}: cookie от браузера получена, дальше идём быстрым путём"));
+        log::warn(
+            cat::HOST,
+            format!("{host}: cookie от браузера получена, дальше идём быстрым путём"),
+        );
     }
 }
 
@@ -93,7 +114,9 @@ pub fn merge_cookie_jars(old: Option<&str>, fresh: Option<&str>) -> String {
     }
     let mut jar: IndexMap<String, (String, String)> = IndexMap::new();
     for source in [old, fresh] {
-        let Some(source) = source.filter(|s| !s.trim().is_empty()) else { continue };
+        let Some(source) = source.filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
         for part in source.split(';') {
             let Some(eq) = part.find('=') else { continue };
             if eq == 0 {
@@ -112,7 +135,10 @@ pub fn merge_cookie_jars(old: Option<&str>, fresh: Option<&str>) -> String {
             }
         }
     }
-    jar.values().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
+    jar.values()
+        .map(|(n, v)| format!("{n}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The browser cookie does not work in cffetch; 30 min browser only.
@@ -131,7 +157,11 @@ pub fn block_fast_path(host: &str) {
 }
 
 pub fn fast_path_blocked(host: &str) -> bool {
-    !host.trim().is_empty() && BLOCKED.get(&key(host)).map(|u| Utc::now() < *u).unwrap_or(false)
+    !host.trim().is_empty()
+        && BLOCKED
+            .get(&key(host))
+            .map(|u| Utc::now() < *u)
+            .unwrap_or(false)
 }
 
 /// Live clearance for the host, `None` when absent/expired/blocked/disabled.
@@ -152,12 +182,19 @@ pub fn for_uncleared(host: &str) -> Option<Clearance> {
     if settings().is_none() || host.trim().is_empty() || fast_path_blocked(host) {
         return None;
     }
-    Some(Clearance { cookies: None, user_agent: None, at: Utc::now() })
+    Some(Clearance {
+        cookies: None,
+        user_agent: None,
+        at: Utc::now(),
+    })
 }
 
 pub fn forget(host: &str) {
     if !host.trim().is_empty() && CLEARANCE.remove(&key(host)).is_some() {
-        log::warn(cat::HOST, format!("{host}: cookie больше не проходит, возвращаемся к браузеру"));
+        log::warn(
+            cat::HOST,
+            format!("{host}: cookie больше не проходит, возвращаемся к браузеру"),
+        );
     }
 }
 
@@ -175,7 +212,12 @@ pub struct FastHost {
 pub fn snapshot() -> Vec<FastHost> {
     let now = Utc::now();
     let mut hosts: Vec<String> = CLEARANCE.iter().map(|e| e.key().clone()).collect();
-    hosts.extend(BLOCKED.iter().filter(|e| *e.value() > now).map(|e| e.key().clone()));
+    hosts.extend(
+        BLOCKED
+            .iter()
+            .filter(|e| *e.value() > now)
+            .map(|e| e.key().clone()),
+    );
     hosts.sort();
     hosts.dedup();
     hosts
@@ -221,7 +263,12 @@ pub fn should_drop_clearance(host: &str) -> bool {
     }
     let run = MITIGATED
         .entry(key(host))
-        .or_insert_with(|| Arc::new(Mutex::new(MitigationRun { since: Utc::now(), count: 0 })))
+        .or_insert_with(|| {
+            Arc::new(Mutex::new(MitigationRun {
+                since: Utc::now(),
+                count: 0,
+            }))
+        })
         .value()
         .clone();
     let mut run = run.lock();
@@ -245,7 +292,11 @@ pub fn clearance_lost(_status: i32, body: Option<&str>, cf_mitigated: bool) -> b
 }
 
 fn gate(s: &CfFetchSettings) -> Arc<Semaphore> {
-    let size = if s.maxConcurrent > 0 { s.maxConcurrent as usize } else { 1 };
+    let size = if s.maxConcurrent > 0 {
+        s.maxConcurrent as usize
+    } else {
+        1
+    };
     let mut g = GATE.lock();
     match g.as_ref() {
         Some((n, sem)) if *n == size => sem.clone(),
@@ -258,19 +309,30 @@ fn gate(s: &CfFetchSettings) -> Arc<Semaphore> {
 }
 
 /// GET through cffetch → `(status, body, cfMitigated)`; status 0 = cffetch unavailable / failed.
-pub async fn get_async(url: &str, clearance: &Clearance, extra_headers: Option<&IndexMap<String, String>>) -> (i32, Option<String>, bool) {
-    let Some(s) = settings() else { return (0, None, false) };
+pub async fn get_async(
+    url: &str,
+    clearance: &Clearance,
+    extra_headers: Option<&IndexMap<String, String>>,
+) -> (i32, Option<String>, bool) {
+    let Some(s) = settings() else {
+        return (0, None, false);
+    };
     if url.trim().is_empty() {
         return (0, None, false);
     }
 
     let sem = gate(&s);
-    let Ok(_permit) = sem.acquire_owned().await else { return (0, None, false) };
+    let Ok(_permit) = sem.acquire_owned().await else {
+        return (0, None, false);
+    };
 
     let mut payload = Map::new();
     payload.insert("url".into(), json!(url));
     payload.insert("cookies".into(), json!(clearance.cookies));
-    payload.insert("userAgent".into(), json!(clearance.user_agent.clone().unwrap_or_default()));
+    payload.insert(
+        "userAgent".into(),
+        json!(clearance.user_agent.clone().unwrap_or_default()),
+    );
     payload.insert("impersonate".into(), json!(s.impersonate));
     payload.insert("timeout".into(), json!(s.timeoutSeconds));
     if !s.proxy.trim().is_empty() {
@@ -290,7 +352,10 @@ pub async fn get_async(url: &str, clearance: &Clearance, extra_headers: Option<&
             .send()
             .await
             .map_err(|e| error_type_name(&e).to_string())?;
-        let text = resp.text().await.map_err(|e| error_type_name(&e).to_string())?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| error_type_name(&e).to_string())?;
         match serde_json::from_str::<Value>(&text) {
             Ok(v @ Value::Object(_)) => Ok(v),
             _ => Err("InvalidJson".to_string()),
@@ -315,7 +380,10 @@ pub async fn get_async(url: &str, clearance: &Clearance, extra_headers: Option<&
             let mut last = LAST_DOWN_LOG.lock();
             if last.map(|l| now - l > Duration::minutes(1)).unwrap_or(true) {
                 *last = Some(now);
-                log::warn(cat::HOST, format!("cffetch недоступен ({type_name}), уходим на браузер"));
+                log::warn(
+                    cat::HOST,
+                    format!("cffetch недоступен ({type_name}), уходим на браузер"),
+                );
             }
             (0, None, false)
         }

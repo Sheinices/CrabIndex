@@ -7,6 +7,7 @@
 
 pub mod parser;
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::time::{Duration, Instant};
 
 use axum::extract::Query;
@@ -92,19 +93,24 @@ pub fn extract_cookie_value(lines: &[String], name: &str) -> Option<String> {
 }
 
 async fn take_login() -> bool {
-    let Ok(_guard) = tokio::time::timeout(Duration::from_secs(15), LOGIN_SEMAPHORE.lock()).await else {
+    let Ok(_guard) = tokio::time::timeout(Duration::from_secs(15), LOGIN_SEMAPHORE.lock()).await
+    else {
         log("TakeLogin skipped: login semaphore timeout (15s)");
         return false;
     };
     if cookie().is_some() {
         return true;
     }
-    let Some((user, pass)) = login_creds() else { return false };
+    let Some((user, pass)) = login_creds() else {
+        return false;
+    };
     let host = host();
     if host.is_empty() {
         return false;
     }
-    let Some(client) = login_client(10) else { return false };
+    let Some(client) = login_client(10) else {
+        return false;
+    };
     let resp = client
         .post(format!("{host}{ENDPOINT_LOGIN}"))
         .header(
@@ -116,8 +122,12 @@ async fn take_login() -> bool {
         .await;
     match resp {
         Ok(resp) => {
-            let lines: Vec<String> =
-                resp.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok().map(|s| s.to_string())).collect();
+            let lines: Vec<String> = resp
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+                .collect();
             if !lines.is_empty() {
                 let sessid = extract_cookie_value(&lines, COOKIE_PHPSESSID).unwrap_or_default();
                 let pass_cookie = extract_cookie_value(&lines, COOKIE_PASS).unwrap_or_default();
@@ -173,14 +183,33 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
 }
 
 /// Download a .torrent and extract (magnet, sizeName); `Err(reason)` on failure.
-async fn download_and_extract(download_uri: &str, cookie: &Option<String>, referer: &str) -> Result<(String, String), String> {
-    let data = net::download(download_uri, &Req::new().cookie_opt(cookie.clone()).referer(referer).timeout(30)).await;
+async fn download_and_extract(
+    download_uri: &str,
+    cookie: &Option<String>,
+    referer: &str,
+) -> Result<(String, String), String> {
+    let data = net::download(
+        download_uri,
+        &Req::new()
+            .cookie_opt(cookie.clone())
+            .referer(referer)
+            .timeout(30),
+    )
+    .await;
     let Some(data) = data.filter(|d| !d.is_empty()) else {
-        let status = if cookie.as_deref().map(is_blank).unwrap_or(true) { "no cookie" } else { "cookie present" };
-        return Err(format!("failed to download torrent (null or empty), downloadUri={download_uri}, {status}"));
+        let status = if cookie.as_deref().map(is_blank).unwrap_or(true) {
+            "no cookie"
+        } else {
+            "cookie present"
+        };
+        return Err(format!(
+            "failed to download torrent (null or empty), downloadUri={download_uri}, {status}"
+        ));
     };
     if !parser::is_valid_bencoded_torrent(Some(&data)) {
-        return Err(format!("downloaded HTML instead of torrent file, downloadUri={download_uri}"));
+        return Err(format!(
+            "downloaded HTML instead of torrent file, downloadUri={download_uri}"
+        ));
     }
     let magnet = bencode::magnet(&data).unwrap_or_default();
     let size_name = bencode::size_name(&data).unwrap_or_default();
@@ -203,25 +232,37 @@ struct Stats {
     failed: i32,
 }
 
-async fn process(t: &mut BaibakoDetails, existing: Option<crab_core::models::TorrentDetails>, st: &mut Stats) -> bool {
+async fn process(
+    t: &mut BaibakoDetails,
+    existing: Option<crab_core::models::TorrentDetails>,
+    st: &mut Stats,
+) -> bool {
     let cookie = cookie();
     let referer = format!("{}{ENDPOINT_BROWSE}", host());
 
-    if let Some(c) = existing.as_ref().filter(|c| c.title.trim().to_lowercase() == t.t.title.trim().to_lowercase()) {
+    if let Some(c) = existing
+        .as_ref()
+        .filter(|c| c.title.trim().to_lowercase() == t.t.title.trim().to_lowercase())
+    {
         if !parser::types_equal(&t.t.types, &c.types) {
             st.updated += 1;
-            let reason = format!("types updated: [{}] -> [{}]", c.types.join(", "), t.t.types.join(", "));
+            let reason = format!(
+                "types updated: [{}] -> [{}]",
+                c.types.join(", "),
+                t.t.types.join(", ")
+            );
             parser_log::write_updated(TRACKER, &t.t, Some(&reason));
             return true;
         }
-        let (magnet, size_name) = match download_and_extract(&t.download_uri, &cookie, &referer).await {
-            Ok(v) => v,
-            Err(e) => {
-                st.skipped += 1;
-                parser_log::write_skipped(TRACKER, c, Some(&e));
-                return false;
-            }
-        };
+        let (magnet, size_name) =
+            match download_and_extract(&t.download_uri, &cookie, &referer).await {
+                Ok(v) => v,
+                Err(e) => {
+                    st.skipped += 1;
+                    parser_log::write_skipped(TRACKER, c, Some(&e));
+                    return false;
+                }
+            };
         let magnet_changed = c.magnet.trim().to_lowercase() != magnet.trim().to_lowercase();
         let size_changed = c.sizeName.trim().to_lowercase() != size_name.trim().to_lowercase();
         if !magnet_changed && !size_changed {
@@ -265,8 +306,13 @@ async fn process(t: &mut BaibakoDetails, existing: Option<crab_core::models::Tor
 }
 
 async fn parse_page(page: i32) -> Counts {
+    let attempt = ListingAttempt::new(TRACKER, None);
     let h = host();
-    let html = net::get(&format!("{h}{ENDPOINT_BROWSE}?page={page}"), &Req::new().cp1251().cookie_opt(cookie())).await;
+    let html = net::get(
+        &format!("{h}{ENDPOINT_BROWSE}?page={page}"),
+        &Req::new().cp1251().cookie_opt(cookie()),
+    )
+    .await;
     let html = match html {
         Some(x) if x.contains(parser::VALIDATION_NAV_TOP) => x,
         other => {
@@ -278,11 +324,14 @@ async fn parse_page(page: i32) -> Counts {
         }
     };
 
+    attempt.finish(true);
     let torrents = parser::parse_torrent_list_from_html(&html, &h, page);
     let parsed = torrents.len() as i32;
     let mut st = Stats::default();
     for (key, group) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in group {
             let existing = cached(&w, &t.t.url);
             if process(&mut t, existing, &mut st).await {
@@ -329,9 +378,15 @@ mod tests {
             "uid=42; expires=Thu, 01 Jan 2030 00:00:00 GMT".to_string(),
             "pass=deadbeef".to_string(),
         ];
-        assert_eq!(extract_cookie_value(&lines, "PHPSESSID").as_deref(), Some("abc123"));
+        assert_eq!(
+            extract_cookie_value(&lines, "PHPSESSID").as_deref(),
+            Some("abc123")
+        );
         assert_eq!(extract_cookie_value(&lines, "uid").as_deref(), Some("42"));
-        assert_eq!(extract_cookie_value(&lines, "pass").as_deref(), Some("deadbeef"));
+        assert_eq!(
+            extract_cookie_value(&lines, "pass").as_deref(),
+            Some("deadbeef")
+        );
         assert_eq!(extract_cookie_value(&lines, "none"), None);
     }
 }

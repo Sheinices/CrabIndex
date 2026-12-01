@@ -56,7 +56,10 @@ pub fn before_read() {
         let wait = {
             let mut g = BUCKET.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
-            let b = g.get_or_insert(Bucket { window: now, reads: 0 });
+            let b = g.get_or_insert(Bucket {
+                window: now,
+                reads: 0,
+            });
             if now.duration_since(b.window) >= Duration::from_millis(100) {
                 b.window = now;
                 b.reads = 0;
@@ -90,7 +93,10 @@ mod tests {
         for _ in 0..50 {
             before_read();
         }
-        assert!(t.elapsed() < Duration::from_millis(20), "no scan: no pacing");
+        assert!(
+            t.elapsed() < Duration::from_millis(20),
+            "no scan: no pacing"
+        );
         let g = scan();
         assert!(in_scan());
         let t = Instant::now();
@@ -98,7 +104,11 @@ mod tests {
             before_read();
         }
         // 25 reads at 10 per 100 ms need at least two extra windows
-        assert!(t.elapsed() >= Duration::from_millis(150), "paced: {:?}", t.elapsed());
+        assert!(
+            t.elapsed() >= Duration::from_millis(150),
+            "paced: {:?}",
+            t.elapsed()
+        );
         drop(g);
         assert!(!in_scan());
     }

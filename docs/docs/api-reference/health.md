@@ -65,7 +65,9 @@ curl http://127.0.0.1:9117/lastupdatedb
 
 ## GET /health/background-jobs
 
-Фоновые задачи, которые выполняются прямо сейчас: `ParseAllTask` и `UpdateTasksParse` трекеров, а также проверка FileDB (`/cron/maintenance/Check`). Этот же список показывают разделы **Обзор** и **Задачи** [админ-панели](../admin.md).
+Объект `parserStatus` содержит состояние каждого трекера, для которого уже была попытка чтения листинга. Поля `lastAttempt` и `lastSuccess` содержат время UTC. `lastSuccess` остаётся `null` до первой успешной страницы. `consecutiveFailures` сбрасывается при успехе. Снимок сохраняется в `Data/temp/parser-status.json` при периодической проверке здоровья и при штатной остановке.
+
+Массив `jobs` перечисляет активные задачи `ParseAllTask` и `UpdateTasksParse` трекеров и проверку FileDB. Этот же список показывают разделы **Обзор** и **Задачи** [админ-панели](../admin.md).
 
 Список хранится в памяти процесса и сразу после перезапуска пуст. Незавершённые циклы на диске показывает [`/cron/maintenance/ParseAllStatus`](cron.md#get-cronmaintenanceparseallstatus).
 
@@ -77,19 +79,28 @@ curl http://127.0.0.1:9117/health/background-jobs
 {
   "jobs": [
     {
-      "id": "anibelka:parsealltask",
-      "tracker": "anibelka",
+      "id": "rutracker:parsealltask",
+      "tracker": "rutracker",
       "job": "ParseAllTask",
       "startedAtUtc": "2026-09-08T13:48:01.5624351Z",
       "elapsedSeconds": 940,
       "pagesCompleted": 6,
       "pagesTotal": 154,
+      "pagesSucceeded": 5,
+      "pagesFailed": 1,
       "percent": 4,
       "currentCategory": "32",
       "currentPage": 5,
-      "summary": "6/154 pages · category 32 · page 5"
+      "summary": "6/154 pages attempted · 5 succeeded · 1 failed · category 32 · page 5"
     }
-  ]
+  ],
+  "parserStatus": {
+    "rutracker": {
+      "lastAttempt": "2026-09-08T14:03:44Z",
+      "lastSuccess": "2026-09-08T14:03:36Z",
+      "consecutiveFailures": 1
+    }
+  }
 }
 ```
 
@@ -102,6 +113,7 @@ curl http://127.0.0.1:9117/health/background-jobs
 | `job` | string | `ParseAllTask`, `UpdateTasksParse` или `Check` |
 | `startedAtUtc` | string | Время старта, UTC, ISO 8601 с 7 знаками дробной части |
 | `elapsedSeconds` | integer | Сколько секунд задача уже идёт |
+| `pagesSucceeded`, `pagesFailed` | integer | Успешно обработанные страницы и ошибки для текущего обхода RuTracker. Поля появляются после первой попытки |
 | `pagesCompleted` | integer | Сколько страниц листинга пройдено в текущем цикле. Это попытки, а не число новых раздач |
 | `pagesTotal` | integer | Сколько страниц было в очереди на старте. У `UpdateTasksParse` обычно `0` |
 | `percent` | integer | `pagesCompleted / pagesTotal`, округлено, не больше 100. Если `pagesTotal` = 0, поля нет |

@@ -109,7 +109,10 @@ pub fn filter_by_trackers(items: Vec<Result>, trackers: &[String]) -> Vec<Result
         return items;
     }
     let allowed = tracker_matching::to_allow_set(trackers);
-    items.into_iter().filter(|t| tracker_matching::matches(t.Tracker.as_deref(), &allowed)).collect()
+    items
+        .into_iter()
+        .filter(|t| tracker_matching::matches(t.Tracker.as_deref(), &allowed))
+        .collect()
 }
 
 pub fn paginate(items: Vec<Result>, limit: Option<i32>, offset: Option<i32>) -> Vec<Result> {
@@ -121,7 +124,11 @@ pub fn paginate(items: Vec<Result>, limit: Option<i32>, offset: Option<i32>) -> 
         Some(l) => l.min(MAX_LIMIT).max(0),
         None => DEFAULT_LIMIT,
     };
-    items.into_iter().skip(off as usize).take(lim as usize).collect()
+    items
+        .into_iter()
+        .skip(off as usize)
+        .take(lim as usize)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -155,11 +162,19 @@ pub fn season_episode_filter(items: Vec<Result>, season: i32, episode: Option<i3
     if season <= 0 {
         return items;
     }
-    items.into_iter().filter(|t| season_episode_matches(t, season, episode)).collect()
+    items
+        .into_iter()
+        .filter(|t| season_episode_matches(t, season, episode))
+        .collect()
 }
 
 fn season_episode_matches(t: &Result, season: i32, episode: Option<i32>) -> bool {
-    if let Some(seasons) = t.info.as_ref().and_then(|i| i.seasons.as_ref()).filter(|s| !s.is_empty()) {
+    if let Some(seasons) = t
+        .info
+        .as_ref()
+        .and_then(|i| i.seasons.as_ref())
+        .filter(|s| !s.is_empty())
+    {
         if !seasons.contains(&season) {
             return false;
         }
@@ -191,7 +206,12 @@ fn season_episode_matches(t: &Result, season: i32, episode: Option<i32>) -> bool
 pub fn attrs_from_result(t: &Result) -> (Option<i32>, Option<i32>) {
     match parse_title(t.Title.as_deref()) {
         None => {
-            if let Some(s) = t.info.as_ref().and_then(|i| i.seasons.as_ref()).filter(|s| s.len() == 1) {
+            if let Some(s) = t
+                .info
+                .as_ref()
+                .and_then(|i| i.seasons.as_ref())
+                .filter(|s| s.len() == 1)
+            {
                 return (s.first().copied(), None);
             }
             (None, None)
@@ -207,16 +227,38 @@ mod tests {
     use indexmap::IndexSet;
 
     fn with_info(title: &str, info: Option<TorrentInfo>) -> Result {
-        Result { Title: Some(title.into()), info, ..empty_result() }
+        Result {
+            Title: Some(title.into()),
+            info,
+            ..empty_result()
+        }
     }
 
     #[test]
     fn filter_by_type_keeps_matching_and_untyped() {
         let items = vec![
-            with_info("a", Some(TorrentInfo { types: Some(vec!["movie".into()]), ..Default::default() })),
-            with_info("b", Some(TorrentInfo { types: Some(vec!["serial".into()]), ..Default::default() })),
+            with_info(
+                "a",
+                Some(TorrentInfo {
+                    types: Some(vec!["movie".into()]),
+                    ..Default::default()
+                }),
+            ),
+            with_info(
+                "b",
+                Some(TorrentInfo {
+                    types: Some(vec!["serial".into()]),
+                    ..Default::default()
+                }),
+            ),
             with_info("c", None),
-            with_info("d", Some(TorrentInfo { types: Some(vec![]), ..Default::default() })),
+            with_info(
+                "d",
+                Some(TorrentInfo {
+                    types: Some(vec![]),
+                    ..Default::default()
+                }),
+            ),
         ];
         let f = filter_by_type(items, Some("movie"));
         let titles: Vec<_> = f.iter().map(|r| r.Title.clone().unwrap()).collect();
@@ -225,8 +267,21 @@ mod tests {
 
     #[test]
     fn filter_by_year_allows_plus_minus_one() {
-        let mk = |t: &str, y: i32| with_info(t, Some(TorrentInfo { relased: y, ..Default::default() }));
-        let items = vec![mk("y1999", 1999), mk("y1998", 1998), mk("y2001", 2001), mk("unknown", 0)];
+        let mk = |t: &str, y: i32| {
+            with_info(
+                t,
+                Some(TorrentInfo {
+                    relased: y,
+                    ..Default::default()
+                }),
+            )
+        };
+        let items = vec![
+            mk("y1999", 1999),
+            mk("y1998", 1998),
+            mk("y2001", 2001),
+            mk("unknown", 0),
+        ];
         let f = filter_by_year(items, 1999);
         assert_eq!(f.len(), 3);
         assert!(!f.iter().any(|r| r.Title.as_deref() == Some("y2001")));
@@ -248,13 +303,20 @@ mod tests {
             (2024, 2026, false, false),
             (2027, 2026, false, true),
         ] {
-            assert_eq!(matches_card_year(relased, year, movie_like), expected, "{relased} {year} {movie_like}");
+            assert_eq!(
+                matches_card_year(relased, year, movie_like),
+                expected,
+                "{relased} {year} {movie_like}"
+            );
         }
     }
 
     #[test]
     fn season_episode_parse_and_filter() {
-        assert_eq!(parse_title(Some("Show S02E05 1080p")), Some((2, Some(5), false)));
+        assert_eq!(
+            parse_title(Some("Show S02E05 1080p")),
+            Some((2, Some(5), false))
+        );
         assert_eq!(parse_title(Some("Show 2x05")), Some((2, Some(5), false)));
         assert_eq!(parse_title(Some("Show S02 [1080p]")), Some((2, None, true)));
         assert_eq!(parse_title(Some("Show")), None);
@@ -271,23 +333,38 @@ mod tests {
 
         let with_seasons = with_info(
             "Шоу (сезон 2)",
-            Some(TorrentInfo { seasons: Some(IndexSet::from([2])), ..Default::default() }),
+            Some(TorrentInfo {
+                seasons: Some(IndexSet::from([2])),
+                ..Default::default()
+            }),
         );
         assert_eq!(attrs_from_result(&with_seasons), (Some(2), None));
-        assert_eq!(season_episode_filter(vec![with_seasons], 2, Some(3)).len(), 1);
+        assert_eq!(
+            season_episode_filter(vec![with_seasons], 2, Some(3)).len(),
+            1
+        );
     }
 
     #[test]
     fn paginate_rules() {
         let items: Vec<Result> = (0..5).map(|i| with_info(&i.to_string(), None)).collect();
         assert_eq!(paginate(items.clone(), None, None).len(), 5);
-        assert_eq!(paginate(items.clone(), Some(2), Some(1))[0].Title.as_deref(), Some("1"));
+        assert_eq!(
+            paginate(items.clone(), Some(2), Some(1))[0]
+                .Title
+                .as_deref(),
+            Some("1")
+        );
         assert_eq!(paginate(items, None, Some(4)).len(), 1);
     }
 
     #[test]
     fn category_filter() {
-        let mk = |t: &str, cats: &[i32]| Result { Title: Some(t.into()), Category: Some(cats.iter().copied().collect()), ..empty_result() };
+        let mk = |t: &str, cats: &[i32]| Result {
+            Title: Some(t.into()),
+            Category: Some(cats.iter().copied().collect()),
+            ..empty_result()
+        };
         let items = vec![mk("m", &[2000]), mk("s", &[5000]), mk("none", &[])];
         let f = filter_by_category(items.clone(), "5000");
         assert_eq!(f.len(), 2);

@@ -8,9 +8,31 @@ use crab_core::util::is_blank;
 
 /// Built-in tracker slugs.
 pub const KNOWN_TRACKER_SLUGS: [&str; 25] = [
-    "rutracker", "rutor", "kinozal", "nnmclub", "megapeer", "bitru", "toloka", "mazepa", "lostfilm", "baibako", "torrentby",
-    "selezen", "animelayer", "anidub", "anistar", "anibelka", "aniliberty", "knaben", "leproduction", "viruseproject",
-    "anifilm", "korsars", "ultradox", "rudub", "subsplease",
+    "rutracker",
+    "rutor",
+    "kinozal",
+    "nnmclub",
+    "megapeer",
+    "bitru",
+    "toloka",
+    "mazepa",
+    "lostfilm",
+    "baibako",
+    "torrentby",
+    "selezen",
+    "animelayer",
+    "anidub",
+    "anistar",
+    "anibelka",
+    "aniliberty",
+    "knaben",
+    "leproduction",
+    "viruseproject",
+    "anifilm",
+    "korsars",
+    "ultradox",
+    "rudub",
+    "subsplease",
 ];
 
 /// `synctrackers` when set (an empty list means none), otherwise the built-in slugs;
@@ -23,7 +45,10 @@ pub fn tracker_names() -> Vec<String> {
     }
 }
 
-pub fn from_configured<'a>(source: impl Iterator<Item = &'a str>, disabled: &[String]) -> Vec<String> {
+pub fn from_configured<'a>(
+    source: impl Iterator<Item = &'a str>,
+    disabled: &[String],
+) -> Vec<String> {
     let disabled: Vec<String> = disabled.iter().map(|d| d.to_uppercase()).collect();
     let mut out: Vec<String> = Vec::new();
     for i in source {
@@ -49,19 +74,27 @@ mod tests {
 
     #[test]
     fn known_minus_disabled() {
-        let names = from_configured(KNOWN_TRACKER_SLUGS.iter().copied(), &["rutor".into(), "KINOZAL".into()]);
+        let names = from_configured(
+            KNOWN_TRACKER_SLUGS.iter().copied(),
+            &["rutor".into(), "KINOZAL".into()],
+        );
         assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("rutor")));
         assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("kinozal")));
         assert!(names.contains(&"rutracker".to_string()));
         let mut sorted = names.clone();
         sorted.sort_by_key(|a| a.to_uppercase());
         assert_eq!(names, sorted);
-        assert!(names.iter().all(|n| KNOWN_TRACKER_SLUGS.contains(&n.as_str())));
+        assert!(names
+            .iter()
+            .all(|n| KNOWN_TRACKER_SLUGS.contains(&n.as_str())));
     }
 
     #[test]
     fn configured_list() {
-        let names = from_configured(["rutracker", "kinozal", "rutracker"].into_iter(), &["kinozal".into()]);
+        let names = from_configured(
+            ["rutracker", "kinozal", "rutracker"].into_iter(),
+            &["kinozal".into()],
+        );
         assert_eq!(names, vec!["rutracker"]);
     }
 

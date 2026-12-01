@@ -44,7 +44,12 @@ impl AsMut<TorrentDetails> for AnifilmDetails {
     }
 }
 
-pub fn parse_listing_html(body: &str, host: &str, types: &[&str], create_time: DateTime<Utc>) -> Vec<AnifilmDetails> {
+pub fn parse_listing_html(
+    body: &str,
+    host: &str,
+    types: &[&str],
+    create_time: DateTime<Utc>,
+) -> Vec<AnifilmDetails> {
     let mut out = Vec::new();
     if util::is_blank(body) || util::is_blank(host) || types.is_empty() {
         return out;
@@ -104,7 +109,10 @@ pub fn parse_listing_html(body: &str, host: &str, types: &[&str], create_time: D
         t.name = name;
         t.originalname = originalname;
         t.relased = relased;
-        out.push(AnifilmDetails { t, download_id: String::new() });
+        out.push(AnifilmDetails {
+            t,
+            download_id: String::new(),
+        });
     }
     out
 }
@@ -141,5 +149,7 @@ fn extract(pattern: &str, row: &str) -> String {
         return String::new();
     }
     let s = util::html_decode(&g[1]);
-    rx::replace(s.trim(), CLEAN_SPACE_RE, " ").trim().to_string()
+    rx::replace(s.trim(), CLEAN_SPACE_RE, " ")
+        .trim()
+        .to_string()
 }

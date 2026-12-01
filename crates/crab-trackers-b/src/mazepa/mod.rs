@@ -10,6 +10,7 @@ use axum::routing::get;
 use axum::Router;
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
+use crab_core::trackers::parse_status::ListingAttempt;
 use crab_core::trackers::{self, ParseLock};
 use crab_core::{conf, time};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -80,19 +81,37 @@ async fn take_login() -> bool {
     if host.is_empty() {
         return false;
     }
-    let Some(client) = common::login_client(10) else { return false };
+    let Some(client) = common::login_client(10) else {
+        return false;
+    };
     let form = [
-        ("login_username", c.Mazepa.login.u.clone().unwrap_or_default()),
-        ("login_password", c.Mazepa.login.p.clone().unwrap_or_default()),
+        (
+            "login_username",
+            c.Mazepa.login.u.clone().unwrap_or_default(),
+        ),
+        (
+            "login_password",
+            c.Mazepa.login.p.clone().unwrap_or_default(),
+        ),
         ("autologin", "on".into()),
         ("redirect", "/index.php".into()),
         ("login", "Увійти".into()),
     ];
-    match client.post(format!("{host}/login.php")).header("User-Agent", "Mozilla/5.0").form(&form).send().await {
+    match client
+        .post(format!("{host}/login.php"))
+        .header("User-Agent", "Mozilla/5.0")
+        .form(&form)
+        .send()
+        .await
+    {
         Ok(resp) => {
             let cookies = common::set_cookies(resp.headers());
             if !cookies.is_empty() {
-                let cookie_str = cookies.iter().map(|c| c.split(';').next().unwrap_or("")).collect::<Vec<_>>().join("; ");
+                let cookie_str = cookies
+                    .iter()
+                    .map(|c| c.split(';').next().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 if cookie_str.contains("bb_") {
                     common::cache_set(COOKIE_KEY, cookie_str, Duration::from_secs(2 * 3600));
                     parser_log::write(TRACKER_NAME, "Login OK");
@@ -144,21 +163,34 @@ pub async fn parse() -> String {
             }
         }
 
-        parser_log::write(TRACKER_NAME, format!("Finished: {total} in {}", common::fmt_elapsed(sw.elapsed())));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Finished: {total} in {}", common::fmt_elapsed(sw.elapsed())),
+        );
         format!("ok {total}")
     })
     .await
 }
 
 async fn parse_category(url: &str, types: &[&str], host: &str) -> (i32, i32, Option<String>) {
-    let Some(html) = net::get(url, &Req::new().cookie_opt(cookie())).await.filter(|h| !h.is_empty()) else {
+    let attempt = ListingAttempt::new(TRACKER_NAME, None);
+    let Some(html) = net::get(url, &Req::new().cookie_opt(cookie()))
+        .await
+        .filter(|h| !h.is_empty())
+    else {
         return (0, 0, None);
     };
     let list = parser::parse_torrents_from_category_page(&html, types, host);
+    attempt.finish(!list.is_empty() || html.contains("forum_table"));
     if list.is_empty() {
         return (0, 0, None);
     }
-    let signature = list.iter().take(5).map(|x| x.t.url.as_str()).collect::<Vec<_>>().join(",");
+    let signature = list
+        .iter()
+        .take(5)
+        .map(|x| x.t.url.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
     let found = list.len() as i32;
 
     let added = AtomicI32::new(0);
@@ -174,7 +206,10 @@ async fn parse_category(url: &str, types: &[&str], host: &str) -> (i32, i32, Opt
             }
         }
 
-        let req = Req::new().timeout(30).cookie_opt(cookie()).referer(host.to_string());
+        let req = Req::new()
+            .timeout(30)
+            .cookie_opt(cookie())
+            .referer(host.to_string());
         let file = net::download(&format!("{host}/dl.php?id={}", t.download_id), &req).await;
         // Announce URLs embed the user's passkey, so trackers are stripped.
         let magnet = file.as_deref().and_then(bencode::magnet_no_trackers)?;

@@ -49,7 +49,13 @@ pub struct NotifyOptions {
 
 impl Default for NotifyOptions {
     fn default() -> Self {
-        NotifyOptions { enable: true, telegramToken: String::new(), telegramChatId: String::new(), webhookUrl: String::new(), cooldownMinutes: 360 }
+        NotifyOptions {
+            enable: true,
+            telegramToken: String::new(),
+            telegramChatId: String::new(),
+            webhookUrl: String::new(),
+            cooldownMinutes: 360,
+        }
     }
 }
 
@@ -148,7 +154,12 @@ pub struct Evercache {
 
 impl Default for Evercache {
     fn default() -> Self {
-        Evercache { enable: true, validHour: 1, maxOpenWriteTask: 2000, dropCacheTake: 200 }
+        Evercache {
+            enable: true,
+            validHour: 1,
+            maxOpenWriteTask: 2000,
+            dropCacheTake: 200,
+        }
     }
 }
 
@@ -291,7 +302,10 @@ pub struct TorznabSettings {
 
 impl Default for TorznabSettings {
     fn default() -> Self {
-        TorznabSettings { enable: true, enrichTitles: true }
+        TorznabSettings {
+            enable: true,
+            enrichTitles: true,
+        }
     }
 }
 
@@ -335,7 +349,10 @@ pub struct TracksIntervalConfig {
 
 impl Default for TracksIntervalConfig {
     fn default() -> Self {
-        TracksIntervalConfig { task0: 180, task1: 60 }
+        TracksIntervalConfig {
+            task0: 180,
+            task1: 60,
+        }
     }
 }
 
@@ -354,7 +371,12 @@ pub struct AdminSettings {
 
 impl Default for AdminSettings {
     fn default() -> Self {
-        AdminSettings { enable: true, path: DEFAULT_ADMIN_PATH.into(), token: String::new(), sessionHours: 12 }
+        AdminSettings {
+            enable: true,
+            path: DEFAULT_ADMIN_PATH.into(),
+            token: String::new(),
+            sessionHours: 12,
+        }
     }
 }
 
@@ -370,7 +392,11 @@ pub struct WafRateLimit {
 
 impl Default for WafRateLimit {
     fn default() -> Self {
-        WafRateLimit { enable: true, perMinute: 300, banMinutes: 15 }
+        WafRateLimit {
+            enable: true,
+            perMinute: 300,
+            banMinutes: 15,
+        }
     }
 }
 
@@ -403,7 +429,16 @@ impl Default for WafSettings {
             logRequests: true,
             historySize: 5000,
             rateLimit: WafRateLimit::default(),
-            trapPaths: ["/.env", "/wp-admin", "/wp-login.php", "/.git/", "/phpmyadmin"].iter().map(|s| s.to_string()).collect(),
+            trapPaths: [
+                "/.env",
+                "/wp-admin",
+                "/wp-login.php",
+                "/.git/",
+                "/phpmyadmin",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
             trapBanMinutes: 1440,
             blockUserAgents: vec![],
             whitelistLan: true,
@@ -416,9 +451,26 @@ pub const DEFAULT_ADMIN_PATH: &str = "/admin";
 
 /// Top-level paths the admin panel must not shadow.
 pub const ADMIN_RESERVED_PATHS: [&str; 20] = [
-    "/", "/api", "/cron", "/dev", "/docs", "/swagger", "/sync", "/stats", "/torznab", "/health", "/version",
-    "/lastupdatedb", "/jsondb", "/img", "/assets", "/openapi.yaml", "/opensearch.xml", "/sw.js",
-    "/manifest.webmanifest", "/search",
+    "/",
+    "/api",
+    "/cron",
+    "/dev",
+    "/docs",
+    "/swagger",
+    "/sync",
+    "/stats",
+    "/torznab",
+    "/health",
+    "/version",
+    "/lastupdatedb",
+    "/jsondb",
+    "/img",
+    "/assets",
+    "/openapi.yaml",
+    "/opensearch.xml",
+    "/sw.js",
+    "/manifest.webmanifest",
+    "/search",
 ];
 
 /// Validate an admin URL prefix and return it in canonical form (`/name`).
@@ -429,11 +481,16 @@ pub fn normalize_admin_path(raw: &str) -> Result<String, String> {
     let seg = t.strip_prefix('/').unwrap_or(t);
     let seg = seg.strip_suffix('/').unwrap_or(seg);
     let canonical = format!("/{seg}");
-    if ADMIN_RESERVED_PATHS.iter().any(|r| r.eq_ignore_ascii_case(&canonical)) {
+    if ADMIN_RESERVED_PATHS
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(&canonical))
+    {
         return Err(format!("admin.path: путь «{canonical}» зарезервирован"));
     }
     let ok_len = (2..=32).contains(&seg.len());
-    let ok_chars = seg.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    let ok_chars = seg
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
     if !ok_len || !ok_chars {
         return Err("admin.path: один сегмент из [a-z0-9_-], длина 2-32 (например /admin)".into());
     }
@@ -640,7 +697,10 @@ impl Default for AppOptions {
             search: SearchSettings::default(),
             alloha: AllohaSettings::default(),
             torznab: TorznabSettings::default(),
-            logging: LoggingOptions { categories: Some(categories), ..LoggingOptions::default() },
+            logging: LoggingOptions {
+                categories: Some(categories),
+                ..LoggingOptions::default()
+            },
             globalproxy: None,
             admin: AdminSettings::default(),
             waf: WafSettings::default(),
@@ -738,15 +798,39 @@ impl AppOptions {
     }
 
     pub fn is_tracker_disabled(&self, tracker: &str) -> bool {
-        self.disable_trackers.iter().any(|t| t.eq_ignore_ascii_case(tracker))
+        self.disable_trackers
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(tracker))
     }
 }
 
 /// Every tracker slug known to the app (lowercase).
 pub const TRACKER_SLUGS: [&str; 25] = [
-    "anibelka", "anidub", "anifilm", "aniliberty", "animelayer", "anistar", "baibako", "bitru", "kinozal", "knaben",
-    "korsars", "leproduction", "lostfilm", "mazepa", "megapeer", "nnmclub", "rudub", "rutor", "rutracker", "selezen",
-    "subsplease", "toloka", "torrentby", "ultradox", "viruseproject",
+    "anibelka",
+    "anidub",
+    "anifilm",
+    "aniliberty",
+    "animelayer",
+    "anistar",
+    "baibako",
+    "bitru",
+    "kinozal",
+    "knaben",
+    "korsars",
+    "leproduction",
+    "lostfilm",
+    "mazepa",
+    "megapeer",
+    "nnmclub",
+    "rudub",
+    "rutor",
+    "rutracker",
+    "selezen",
+    "subsplease",
+    "toloka",
+    "torrentby",
+    "ultradox",
+    "viruseproject",
 ];
 
 // ---------------------------------------------------------------------------
@@ -769,7 +853,10 @@ pub struct ConfigSourceInfo {
 pub fn get_config_source() -> Option<(String, SystemTime)> {
     for p in [CONFIG_FILE_YAML, CONFIG_FILE_JSON] {
         if let Ok(meta) = std::fs::metadata(p) {
-            return Some((p.to_string(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+            return Some((
+                p.to_string(),
+                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            ));
         }
     }
     None
@@ -817,7 +904,11 @@ pub fn parse_to_value(content: &str, format: &str) -> Result<Value, String> {
             return Ok(Value::Object(Map::new()));
         }
         let v: Value = serde_yaml::from_str(content).map_err(|e| e.to_string())?;
-        Ok(if v.is_null() { Value::Object(Map::new()) } else { v })
+        Ok(if v.is_null() {
+            Value::Object(Map::new())
+        } else {
+            v
+        })
     } else {
         serde_json::from_str(&strip_json_comments(content)).map_err(|e| e.to_string())
     }
@@ -874,7 +965,9 @@ pub fn strip_json_comments(src: &str) -> String {
 pub fn options_from_value(user: Value) -> Result<AppOptions, String> {
     let mut base = serde_json::to_value(AppOptions::default()).map_err(|e| e.to_string())?;
     merge_into(&mut base, user);
-    serde_json::from_value::<AppOptions>(base).map(|o| o.finalize()).map_err(|e| e.to_string())
+    serde_json::from_value::<AppOptions>(base)
+        .map(|o| o.finalize())
+        .map_err(|e| e.to_string())
 }
 
 pub fn parse_config_content(content: &str, format: &str) -> Result<AppOptions, String> {
@@ -926,13 +1019,11 @@ pub fn merge_into(base: &mut Value, user: Value) {
                 *b = Value::from(f as i64);
             }
         }
-        (b @ Value::Bool(_), Value::String(s)) => {
-            match s.trim().to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" | "1" => *b = Value::Bool(true),
-                "false" | "no" | "off" | "0" | "" => *b = Value::Bool(false),
-                _ => {}
-            }
-        }
+        (b @ Value::Bool(_), Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "1" => *b = Value::Bool(true),
+            "false" | "no" | "off" | "0" | "" => *b = Value::Bool(false),
+            _ => {}
+        },
         (b @ Value::Bool(_), Value::Number(n)) => *b = Value::Bool(n.as_i64().unwrap_or(0) != 0),
         (b @ Value::String(_), Value::Number(n)) => *b = Value::String(n.to_string()),
         (b @ Value::String(_), Value::Bool(x)) => *b = Value::String(x.to_string()),
@@ -952,7 +1043,12 @@ pub fn render_config_value(data: &Value, format: &str) -> String {
 
 fn strip_nulls(v: Value) -> Value {
     match v {
-        Value::Object(m) => Value::Object(m.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, strip_nulls(v))).collect()),
+        Value::Object(m) => Value::Object(
+            m.into_iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k, strip_nulls(v)))
+                .collect(),
+        ),
         Value::Array(a) => Value::Array(a.into_iter().map(strip_nulls).collect()),
         x => x,
     }
@@ -961,7 +1057,9 @@ fn strip_nulls(v: Value) -> Value {
 /// Atomic write via temp file + rename. A symlinked target (Docker: `/app/init.yaml` →
 /// config volume) is written through, so the link survives and the volume gets the change.
 pub fn write_atomically(path: &str, content: &str) -> std::io::Result<()> {
-    let is_link = std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    let is_link = std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
     let resolved;
     let path = if is_link {
         resolved = std::fs::canonicalize(path)?.to_string_lossy().to_string();
@@ -997,8 +1095,13 @@ static CURRENT: Lazy<ArcSwap<AppOptions>> = Lazy::new(|| {
     let s = ArcSwap::from_pointee(AppOptions::default());
     s
 });
-static STATE: Lazy<Mutex<CacheState>> =
-    Lazy::new(|| Mutex::new(CacheState { path: None, last_write: None, initialized: false }));
+static STATE: Lazy<Mutex<CacheState>> = Lazy::new(|| {
+    Mutex::new(CacheState {
+        path: None,
+        last_write: None,
+        initialized: false,
+    })
+});
 type ChangeCb = Box<dyn Fn(&AppOptions) + Send + Sync>;
 static CALLBACKS: Lazy<Mutex<Vec<ChangeCb>>> = Lazy::new(|| Mutex::new(Vec::new()));
 static INIT: std::sync::Once = std::sync::Once::new();
@@ -1029,11 +1132,17 @@ pub struct PerformanceHint {
 pub fn performance_hints(c: &AppOptions) -> Vec<PerformanceHint> {
     let mut v = Vec::new();
     if !c.evercache.enable {
-        v.push(PerformanceHint { id: "evercache_off", minutes: None });
+        v.push(PerformanceHint {
+            id: "evercache_off",
+            minutes: None,
+        });
     }
     // -1 pauses the stats job; that is a deliberate choice, not a hint.
     if c.timeStatsUpdate > 0 && c.timeStatsUpdate < 60 {
-        v.push(PerformanceHint { id: "stats_too_frequent", minutes: Some(c.timeStatsUpdate) });
+        v.push(PerformanceHint {
+            id: "stats_too_frequent",
+            minutes: Some(c.timeStatsUpdate),
+        });
     }
     v
 }
@@ -1052,8 +1161,14 @@ mod performance_hint_tests {
         let mut c = AppOptions::default();
         c.evercache.enable = false;
         c.timeStatsUpdate = 15;
-        let ids: Vec<_> = performance_hints(&c).iter().map(|h| (h.id, h.minutes)).collect();
-        assert_eq!(ids, [("evercache_off", None), ("stats_too_frequent", Some(15))]);
+        let ids: Vec<_> = performance_hints(&c)
+            .iter()
+            .map(|h| (h.id, h.minutes))
+            .collect();
+        assert_eq!(
+            ids,
+            [("evercache_off", None), ("stats_too_frequent", Some(15))]
+        );
     }
 
     #[test]
@@ -1090,7 +1205,9 @@ pub fn refresh_if_changed(force_log_label: Option<&str>) {
                 Some((path, lw)) => {
                     match load_from_file(&path) {
                         Ok(c) => CURRENT.store(Arc::new(c)),
-                        Err(e) => crate::log::error(crate::log::cat::CONFIG, format!("{path}: {e}")),
+                        Err(e) => {
+                            crate::log::error(crate::log::cat::CONFIG, format!("{path}: {e}"))
+                        }
                     }
                     st.path = Some(path.clone());
                     st.last_write = Some(lw);
@@ -1113,7 +1230,11 @@ pub fn refresh_if_changed(force_log_label: Option<&str>) {
                 st.path = Some(path.clone());
                 st.last_write = Some(lw);
                 if label.is_none() {
-                    label = Some(if is_reload { "config (reload)".into() } else { "config (start)".into() });
+                    label = Some(if is_reload {
+                        "config (reload)".into()
+                    } else {
+                        "config (start)".into()
+                    });
                     log_path = Some(path);
                 }
             }
@@ -1153,7 +1274,9 @@ pub fn set_current(c: AppOptions) {
 }
 
 /// Keys whose values are redacted in logs / config API.
-pub const SENSITIVE_KEYS: [&str; 7] = ["apikey", "devkey", "password", "p", "cookie", "token", "username"];
+pub const SENSITIVE_KEYS: [&str; 7] = [
+    "apikey", "devkey", "password", "p", "cookie", "token", "username",
+];
 
 pub fn is_sensitive_key(key: &str) -> bool {
     SENSITIVE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key))
@@ -1199,7 +1322,10 @@ fn log_safe_config(label: &str, source: Option<&str>) {
     let src = source.map(|s| format!(" from {s}")).unwrap_or_default();
     crate::log::info(
         crate::log::cat::CONFIG,
-        format!("[{}] {label}{src} applied (sensitive data redacted):", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")),
+        format!(
+            "[{}] {label}{src} applied (sensitive data redacted):",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        ),
     );
     crate::log::info(crate::log::cat::CONFIG, safe_config_json());
 }
@@ -1215,7 +1341,10 @@ mod tests {
             let _ = conf();
             let _ = tx.send(());
         });
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "conf() deadlocked");
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(),
+            "conf() deadlocked"
+        );
     }
 
     #[test]
@@ -1243,7 +1372,10 @@ mod tests {
         std::fs::write(&f, "a").unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
         write_atomically(f.to_str().unwrap(), "b").unwrap();
-        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1257,7 +1389,10 @@ mod tests {
         std::fs::write(&real, "a").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         write_atomically(link.to_str().unwrap(), "b").unwrap();
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "b");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1277,9 +1412,22 @@ mod tests {
         assert_eq!(normalize_admin_path("/admin").unwrap(), "/admin");
         assert_eq!(normalize_admin_path("panel_1").unwrap(), "/panel_1");
         assert_eq!(normalize_admin_path(" /my-panel/ ").unwrap(), "/my-panel");
-        for bad in ["/", "", "/a", "/Admin", "/a/b", "/x y", "/адм", "/api", "/cron", "/STATS", "/docs/", "/sw.js", "/search",
-            &format!("/{}", "a".repeat(33))]
-        {
+        for bad in [
+            "/",
+            "",
+            "/a",
+            "/Admin",
+            "/a/b",
+            "/x y",
+            "/адм",
+            "/api",
+            "/cron",
+            "/STATS",
+            "/docs/",
+            "/sw.js",
+            "/search",
+            &format!("/{}", "a".repeat(33)),
+        ] {
             assert!(normalize_admin_path(bad).is_err(), "{bad} accepted");
         }
         for r in ADMIN_RESERVED_PATHS {
@@ -1298,7 +1446,11 @@ mod tests {
 
     #[test]
     fn admin_block_parses_and_token_is_redacted() {
-        let c = parse_config_content("admin:\n  path: /panel\n  token: abcDEF123456789xyz\n  sessionHours: \"3\"\n", "yaml").unwrap();
+        let c = parse_config_content(
+            "admin:\n  path: /panel\n  token: abcDEF123456789xyz\n  sessionHours: \"3\"\n",
+            "yaml",
+        )
+        .unwrap();
         assert!(c.admin.enable);
         assert_eq!(c.admin.path, "/panel");
         assert_eq!(c.admin.sessionHours, 3);
@@ -1314,7 +1466,10 @@ mod tests {
         let y = include_str!("../../../Data/example.yaml");
         let c = parse_config_content(y, "yaml").unwrap();
         assert_eq!(c.Rutracker.reqMinute, 30);
-        assert_eq!(c.globalproxy.unwrap()[0].pattern.as_deref(), Some("\\.onion"));
+        assert_eq!(
+            c.globalproxy.unwrap()[0].pattern.as_deref(),
+            Some("\\.onion")
+        );
         assert_eq!(c.admin.path, "/admin");
         assert!(c.admin.token.is_empty());
         assert_eq!(c.admin.sessionHours, 12);
@@ -1332,11 +1487,32 @@ mod tests {
     fn waf_block_defaults_and_partial_override() {
         let d = AppOptions::default().waf;
         assert!(d.enable && d.logRequests && d.whitelistLan && d.rateLimit.enable);
-        assert_eq!((d.historySize, d.rateLimit.perMinute, d.rateLimit.banMinutes, d.trapBanMinutes), (5000, 300, 15, 1440));
-        assert_eq!(d.trapPaths, ["/.env", "/wp-admin", "/wp-login.php", "/.git/", "/phpmyadmin"]);
+        assert_eq!(
+            (
+                d.historySize,
+                d.rateLimit.perMinute,
+                d.rateLimit.banMinutes,
+                d.trapBanMinutes
+            ),
+            (5000, 300, 15, 1440)
+        );
+        assert_eq!(
+            d.trapPaths,
+            [
+                "/.env",
+                "/wp-admin",
+                "/wp-login.php",
+                "/.git/",
+                "/phpmyadmin"
+            ]
+        );
         assert!(d.blockUserAgents.is_empty());
         assert!(!d.domainAllowlistOnly);
-        let c = parse_config_content("waf:\n  rateLimit:\n    perMinute: \"60\"\n  blockUserAgents: [sqlmap]\n", "yaml").unwrap();
+        let c = parse_config_content(
+            "waf:\n  rateLimit:\n    perMinute: \"60\"\n  blockUserAgents: [sqlmap]\n",
+            "yaml",
+        )
+        .unwrap();
         assert_eq!(c.waf.rateLimit.perMinute, 60);
         assert_eq!(c.waf.rateLimit.banMinutes, 15);
         assert!(c.waf.enable);

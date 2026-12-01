@@ -18,13 +18,23 @@ pub fn yaml_path() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
         roots.push(cwd);
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
         if !roots.contains(&dir) {
             roots.push(dir);
         }
     }
-    let mut candidates: Vec<PathBuf> = roots.iter().map(|r| r.join("wwwroot").join("openapi.yaml")).collect();
-    candidates.extend(roots.iter().map(|r| r.join("web").join("public").join("openapi.yaml")));
+    let mut candidates: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| r.join("wwwroot").join("openapi.yaml"))
+        .collect();
+    candidates.extend(
+        roots
+            .iter()
+            .map(|r| r.join("web").join("public").join("openapi.yaml")),
+    );
     candidates
         .into_iter()
         .find(|p| p.is_file())
@@ -34,14 +44,21 @@ pub fn yaml_path() -> PathBuf {
 /// Convert a YAML document into compact JSON.
 pub fn yaml_to_json(yaml: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
-    let v = if v.is_null() { serde_json::Value::Object(Default::default()) } else { v };
+    let v = if v.is_null() {
+        serde_json::Value::Object(Default::default())
+    } else {
+        v
+    };
     serde_json::to_string(&v).map_err(|e| e.to_string())
 }
 
 /// API version published in the spec: the build version (git tag, e.g. `1.0.0`) without the
 /// `+commit` build metadata, so it always matches the running binary.
 pub fn api_version() -> &'static str {
-    crate::version::VERSION.split('+').next().unwrap_or(crate::version::VERSION)
+    crate::version::VERSION
+        .split('+')
+        .next()
+        .unwrap_or(crate::version::VERSION)
 }
 
 /// Replace `info.version` in the spec text with [`api_version`].
@@ -117,7 +134,8 @@ pub fn swagger_ui_html() -> String {
 
 fn with_content_type(body: impl IntoResponse, ct: &'static str) -> Response {
     let mut r = body.into_response();
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
     r
 }
 
@@ -143,9 +161,15 @@ pub async fn openapi_mw(req: Request, next: Next) -> Response {
             };
         }
         "/swagger" | "/swagger/" => {
-            return (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, "/swagger/index.html")]).into_response()
+            return (
+                StatusCode::MOVED_PERMANENTLY,
+                [(header::LOCATION, "/swagger/index.html")],
+            )
+                .into_response()
         }
-        "/swagger/index.html" => return with_content_type(swagger_ui_html(), "text/html; charset=utf-8"),
+        "/swagger/index.html" => {
+            return with_content_type(swagger_ui_html(), "text/html; charset=utf-8")
+        }
         _ => {}
     }
     next.run(req).await

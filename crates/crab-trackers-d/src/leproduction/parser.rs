@@ -13,11 +13,13 @@ use crate::common::try_int;
 
 pub const TRACKER_NAME: &str = "leproduction";
 
-const SHORT_IMG_RE: &str = r#"(?i)<a\s+class="short-img"\s+href="((?:https?://[^"]+)?/[^"]+?\.html)""#;
+const SHORT_IMG_RE: &str =
+    r#"(?i)<a\s+class="short-img"\s+href="((?:https?://[^"]+)?/[^"]+?\.html)""#;
 const H3_LINK_RE: &str = r#"(?i)<h3>\s*<a\s+href="((?:https?://[^"]+)?/[^"]+?\.html)""#;
 const PAGE_NUM_RE: &str = r"(?i)/page/([0-9]+)/";
 const NAV_TO_NEXT_RE: &str = r#"(?i)class="navigation">([\s\S]*?)<span\s+class="pnext""#;
-const NAME_RU_RE: &str = r#"(?is)Русское\s+название:\s*</div>\s*<div[^>]*class="info-desc"[^>]*>\s*([^<]+)\s*</div>"#;
+const NAME_RU_RE: &str =
+    r#"(?is)Русское\s+название:\s*</div>\s*<div[^>]*class="info-desc"[^>]*>\s*([^<]+)\s*</div>"#;
 const NAME_EN_RE: &str = r#"(?is)Оригинальное\s+название:\s*</div>\s*<div[^>]*class="info-desc"[^>]*>\s*([^<]+)\s*</div>"#;
 const H1_RE: &str = r"(?i)<h1>([^<]+)</h1>";
 const YEAR_RE: &str = r#"(?i)info-label">Год выпуска:</div>\s*<div[^>]*class="info-desc"[^>]*>\s*<a[^>]*>(\d{4})</a>"#;
@@ -26,9 +28,12 @@ const TORRENT_INFO_RE: &str = r#"(?i)id\s*=\s*"torrent_(\d+)_info""#;
 const MAGNET_HREF_RE: &str = r#"(?i)href\s*=\s*"(magnet:[^"]+)""#;
 const MAGNET_RAW_RE: &str = r#"(?i)(magnet:[^\s"'<]+)"#;
 const FILE_NAME_RE: &str = r#"(?is)class="info_d1-le"[^>]*>\s*([^<]+)\s*</div>"#;
-const SID_LE_RE: &str = r#"(?i)Раздают:\s*</b>\s*<span[^>]*class="li_distribute_m-le"[^>]*>\s*([0-9]+)\s*</span>"#;
-const PIR_LE_RE: &str = r#"(?i)Качают:\s*</b>\s*<span[^>]*class="li_swing_m-le"[^>]*>\s*([0-9]+)\s*</span>"#;
-const SIZE_LE_RE: &str = r"(?i)Размер:\s*<span[^>]*>\s*([0-9]+(?:[.,][0-9]+)?)\s*(Mb|Gb|Tb)\s*</span>";
+const SID_LE_RE: &str =
+    r#"(?i)Раздают:\s*</b>\s*<span[^>]*class="li_distribute_m-le"[^>]*>\s*([0-9]+)\s*</span>"#;
+const PIR_LE_RE: &str =
+    r#"(?i)Качают:\s*</b>\s*<span[^>]*class="li_swing_m-le"[^>]*>\s*([0-9]+)\s*</span>"#;
+const SIZE_LE_RE: &str =
+    r"(?i)Размер:\s*<span[^>]*>\s*([0-9]+(?:[.,][0-9]+)?)\s*(Mb|Gb|Tb)\s*</span>";
 const QUALITY_RE: &str = r"(?i)\b([0-9]{3,4}p)\b";
 const EPISODE_RE: &str = r"(?i)\[([0-9]+(?:\s*[-,]\s*[0-9]+)*\s+из\s+[0-9]+)\]";
 const CLEAN_SPACE_RE: &str = r"\s+";
@@ -70,7 +75,10 @@ fn max_page_in(haystack: &str, page_re: &str) -> i32 {
     if haystack.is_empty() {
         return 0;
     }
-    rx::all_groups(haystack, page_re).iter().filter_map(|g| try_int(&g[1])).fold(0, i32::max)
+    rx::all_groups(haystack, page_re)
+        .iter()
+        .filter_map(|g| try_int(&g[1]))
+        .fold(0, i32::max)
 }
 
 pub fn extract_post_urls(html: &str, host: &str) -> Vec<String> {
@@ -135,14 +143,22 @@ pub fn parse_detail_html(html: &str, post_url: &str, types: &[&str]) -> Vec<Torr
     let name_en = extract_match(NAME_EN_RE, html);
     if name_ru.is_none() {
         if let Some(h1) = extract_match(H1_RE, html) {
-            let n = rx::replace(&h1, INLINE_SLASH_TAIL_RE, "").trim().to_string();
+            let n = rx::replace(&h1, INLINE_SLASH_TAIL_RE, "")
+                .trim()
+                .to_string();
             name_ru = Some(n);
         }
     }
-    let Some(name_ru) = name_ru.filter(|n| !util::is_blank(n)) else { return out };
+    let Some(name_ru) = name_ru.filter(|n| !util::is_blank(n)) else {
+        return out;
+    };
 
     let g = rx::groups(html, YEAR_RE);
-    let relased = if g[0].is_empty() { 0 } else { try_int(&g[1]).unwrap_or(0) };
+    let relased = if g[0].is_empty() {
+        0
+    } else {
+        try_int(&g[1]).unwrap_or(0)
+    };
 
     let decoded = util::html_decode(html);
     let mut ids = unique_matches(DOWNLOAD_ID_RE, &decoded);
@@ -225,7 +241,12 @@ pub fn parse_detail_html(html: &str, post_url: &str, types: &[&str]) -> Vec<Torr
             None => name_ru.clone(),
         };
 
-        let mut t = TorrentDetails::new(TRACKER_NAME, types, url, clean_spaces(&title).unwrap_or_default());
+        let mut t = TorrentDetails::new(
+            TRACKER_NAME,
+            types,
+            url,
+            clean_spaces(&title).unwrap_or_default(),
+        );
         t.sid = sid;
         t.pir = pir;
         t.sizeName = size_name;
@@ -271,7 +292,10 @@ fn collect_magnets(body: &str) -> Vec<String> {
     if body.is_empty() {
         return Vec::new();
     }
-    rx::all_groups(body, MAGNET_HREF_RE).iter().map(|g| util::html_decode(&g[1])).collect()
+    rx::all_groups(body, MAGNET_HREF_RE)
+        .iter()
+        .map(|g| util::html_decode(&g[1]))
+        .collect()
 }
 
 /// Text within `radius` characters of the first case-insensitive occurrence of `needle`.
@@ -284,10 +308,19 @@ fn take_around(text: &str, needle: &str, radius: usize) -> String {
         return String::new();
     };
     let before = &text[..idx];
-    let start = before.char_indices().rev().nth(radius.saturating_sub(1)).map(|(i, _)| i).unwrap_or(0);
+    let start = before
+        .char_indices()
+        .rev()
+        .nth(radius.saturating_sub(1))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
     let after_start = idx + needle.len();
     let after = &text[after_start..];
-    let end = after.char_indices().nth(radius).map(|(i, _)| after_start + i).unwrap_or(text.len());
+    let end = after
+        .char_indices()
+        .nth(radius)
+        .map(|(i, _)| after_start + i)
+        .unwrap_or(text.len());
     text[start..end].to_string()
 }
 

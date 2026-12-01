@@ -38,7 +38,10 @@ fn new_page_fixture_collects_episodes_with_ru_names_from_hor_breaker() {
     }
 
     let with_ru = list.iter().filter(|t| has_ru_name_t(t)).count();
-    assert!(with_ru >= 1, "expected at least one RU/EN name pair from hor-breaker map");
+    assert!(
+        with_ru >= 1,
+        "expected at least one RU/EN name pair from hor-breaker map"
+    );
 }
 
 #[test]
@@ -46,14 +49,22 @@ fn extract_total_pages_from_new_page_html_caps_at_100() {
     let html = common::read("lostfilm/new_page1.html");
     assert_eq!(extract_total_pages_from_new_page_html(&html), 100);
     assert_eq!(extract_total_pages_from_new_page_html(""), 1);
-    assert_eq!(extract_total_pages_from_new_page_html("<html>LostFilm.TV <a href=\"/new/page_3\">3</a></html>"), 3);
+    assert_eq!(
+        extract_total_pages_from_new_page_html(
+            "<html>LostFilm.TV <a href=\"/new/page_3\">3</a></html>"
+        ),
+        3
+    );
 }
 
 #[test]
 fn synthetic_page_maps_ru_name_onto_episode_link() {
     let html = common::read("lostfilm/new_page_synthetic.html");
     let map = build_hor_breaker_name_map(&html);
-    assert!(map.contains_key("series/Test_Show") || map.keys().any(|k| k.to_lowercase().contains("test_show")));
+    assert!(
+        map.contains_key("series/Test_Show")
+            || map.keys().any(|k| k.to_lowercase().contains("test_show"))
+    );
 
     let mut list = Vec::new();
     collect_from_episode_links(&html, HOST, &mut list, 1, Some(&map));
@@ -80,13 +91,19 @@ fn verify_parse_new_page_dates_uses_fixture() {
 #[test]
 fn prefer_long_combined_id() {
     let html = common::read("lostfilm/episode_play_long_id.html");
-    assert_eq!(try_extract_play_episode_id(&html).as_deref(), Some("780002005"));
+    assert_eq!(
+        try_extract_play_episode_id(&html).as_deref(),
+        Some("780002005")
+    );
 }
 
 #[test]
 fn builds_id_from_three_arg_form() {
     let html = common::read("lostfilm/episode_play_three_arg.html");
-    assert_eq!(try_extract_play_episode_id(&html).as_deref(), Some("780002005"));
+    assert_eq!(
+        try_extract_play_episode_id(&html).as_deref(),
+        Some("780002005")
+    );
 }
 
 #[test]
@@ -97,7 +114,11 @@ fn movie_or_episode_extracts_expected() {
         ("PlayMovie('1234567')", "1234567"),
         ("PlayEpisode('55','0','1')", "55000001"),
     ] {
-        assert_eq!(try_extract_play_movie_or_episode_id(&format!("<script>{snippet}</script>")).as_deref(), Some(expected), "{snippet}");
+        assert_eq!(
+            try_extract_play_movie_or_episode_id(&format!("<script>{snippet}</script>")).as_deref(),
+            Some(expected),
+            "{snippet}"
+        );
     }
 }
 
@@ -128,7 +149,14 @@ fn is_preferred_quality_1080_and_2160() {
 
 #[test]
 fn normalize_quality_values() {
-    for (input, expected) in [("1080", "1080p"), ("2160", "2160p"), ("720", "720p"), ("sd", "SD"), ("mp4", "720p"), ("2160p", "2160p")] {
+    for (input, expected) in [
+        ("1080", "1080p"),
+        ("2160", "2160p"),
+        ("720", "720p"),
+        ("sd", "SD"),
+        ("mp4", "720p"),
+        ("2160p", "2160p"),
+    ] {
         assert_eq!(normalize_quality(input), expected, "{input}");
     }
 }
@@ -166,7 +194,10 @@ fn apply_magnet_cache_does_not_overwrite_title_prefers_ru_names() {
     apply_magnet_cache(&mut incoming, &cached);
     assert_eq!(incoming.magnet, "magnet:?xt=urn:btih:ABC");
     assert_eq!(incoming.sizeName, "1 GB");
-    assert_eq!(incoming.title, "Пони / Ponies / 1 сезон 1 серия [2026, 1080p]");
+    assert_eq!(
+        incoming.title,
+        "Пони / Ponies / 1 сезон 1 серия [2026, 1080p]"
+    );
     assert_eq!(incoming.name, "Пони");
     assert_eq!(incoming.originalname, "Ponies");
 }
@@ -184,7 +215,10 @@ fn clone_with_quality_uses_hash_suffix() {
         ..Default::default()
     };
     let clone = clone_with_quality(&src, "magnet:?xt=urn:btih:1", "1080", "2 GB");
-    assert_eq!(clone.url, "https://www.lostfilm.tv/series/X/season_1/episode_1/#1080p");
+    assert_eq!(
+        clone.url,
+        "https://www.lostfilm.tv/series/X/season_1/episode_1/#1080p"
+    );
     assert!(clone.title.contains("1080p"));
     assert_eq!(clone.magnet, "magnet:?xt=urn:btih:1");
     assert!(has_ru_name_t(&clone));
@@ -204,7 +238,10 @@ fn stable_url_id_includes_quality_host_independent() {
 fn stable_url_id_registered_for_lostfilm() {
     crab_trackers_c::init();
     let url = "https://www.lostfilm.tv/series/X/season_1/episode_1/#1080p";
-    assert_eq!(crab_core::fdb::torrent_id_from_url("lostfilm", url), stable_url_id(url));
+    assert_eq!(
+        crab_core::fdb::torrent_id_from_url("lostfilm", url),
+        stable_url_id(url)
+    );
 }
 
 #[test]
@@ -220,7 +257,10 @@ fn parse_v_page_quality_link_urls_only_1080_and_2160() {
 #[test]
 fn detects_missing_cookie() {
     for (cookie, expected) in [
-        (Some("lf_loyal_person=0; lf_session=S; lf_udv=U; PHPSESSID=P"), true),
+        (
+            Some("lf_loyal_person=0; lf_session=S; lf_udv=U; PHPSESSID=P"),
+            true,
+        ),
         (Some("PHPSESSID=abc"), true),
         (Some(""), false),
         (Some("   "), false),

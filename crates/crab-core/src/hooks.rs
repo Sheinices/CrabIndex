@@ -17,7 +17,11 @@ pub trait TracksLookup: Send + Sync {
     /// Cached ffprobe streams for a magnet (memory, then disk unless `memory_only`).
     fn get(&self, magnet: &str, types: &[String], memory_only: bool) -> Option<Vec<FfStream>>;
     /// Audio languages from streams + torrent.
-    fn languages(&self, t: &TorrentDetails, streams: Option<&[FfStream]>) -> Option<IndexSet<String>>;
+    fn languages(
+        &self,
+        t: &TorrentDetails,
+        streams: Option<&[FfStream]>,
+    ) -> Option<IndexSet<String>>;
     /// Types excluded from track analysis.
     fn the_bad(&self, types: &[String]) -> bool;
     /// Whether track data exists for the torrent.
@@ -41,7 +45,10 @@ pub fn tracks_get_ex(magnet: &str, types: &[String], memory_only: bool) -> Optio
     TRACKS.get().and_then(|t| t.get(magnet, types, memory_only))
 }
 
-pub fn tracks_languages(t: &TorrentDetails, streams: Option<&[FfStream]>) -> Option<IndexSet<String>> {
+pub fn tracks_languages(
+    t: &TorrentDetails,
+    streams: Option<&[FfStream]>,
+) -> Option<IndexSet<String>> {
     match TRACKS.get() {
         Some(h) => h.languages(t, streams),
         None => (!t.languages.is_empty()).then(|| t.languages.clone()),
@@ -56,7 +63,10 @@ pub fn tracks_has_track_for_torrent(t: &TorrentDetails) -> bool {
     if t.ffprobe.as_ref().map(|f| !f.is_empty()).unwrap_or(false) {
         return true;
     }
-    TRACKS.get().map(|h| h.has_track_for_torrent(t)).unwrap_or(false)
+    TRACKS
+        .get()
+        .map(|h| h.has_track_for_torrent(t))
+        .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------- health summary
@@ -87,5 +97,8 @@ pub fn register_app_version(v: &'static str) {
 
 /// Registered build version, else this crate's package version.
 pub fn app_version() -> &'static str {
-    APP_VERSION.get().copied().unwrap_or(env!("CARGO_PKG_VERSION"))
+    APP_VERSION
+        .get()
+        .copied()
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
 }

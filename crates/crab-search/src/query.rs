@@ -24,9 +24,15 @@ impl QueryCollection {
             if k.is_empty() && v.is_empty() {
                 continue;
             }
-            map.entry(k.to_lowercase()).or_default().push(v.into_owned());
+            map.entry(k.to_lowercase())
+                .or_default()
+                .push(v.into_owned());
         }
-        let raw = if trimmed.is_empty() { String::new() } else { format!("?{trimmed}") };
+        let raw = if trimmed.is_empty() {
+            String::new()
+        } else {
+            format!("?{trimmed}")
+        };
         QueryCollection { map, raw }
     }
 
@@ -35,11 +41,20 @@ impl QueryCollection {
         let mut map: IndexMap<String, Vec<String>> = IndexMap::new();
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
         for (k, v) in pairs {
-            map.entry(k.as_ref().to_lowercase()).or_default().push(v.as_ref().to_string());
+            map.entry(k.as_ref().to_lowercase())
+                .or_default()
+                .push(v.as_ref().to_string());
             ser.append_pair(k.as_ref(), v.as_ref());
         }
         let s = ser.finish();
-        QueryCollection { map, raw: if s.is_empty() { String::new() } else { format!("?{s}") } }
+        QueryCollection {
+            map,
+            raw: if s.is_empty() {
+                String::new()
+            } else {
+                format!("?{s}")
+            },
+        }
     }
 
     /// Raw query string with the leading `?` (or empty).
@@ -53,7 +68,10 @@ impl QueryCollection {
 
     /// All values joined by `,`; `""` when missing.
     pub fn get(&self, key: &str) -> String {
-        self.map.get(&key.to_lowercase()).map(|v| v.join(",")).unwrap_or_default()
+        self.map
+            .get(&key.to_lowercase())
+            .map(|v| v.join(","))
+            .unwrap_or_default()
     }
 
     /// Joined value when present and not blank.
@@ -67,7 +85,10 @@ impl QueryCollection {
     }
 
     pub fn values(&self, key: &str) -> &[String] {
-        self.map.get(&key.to_lowercase()).map(|v| v.as_slice()).unwrap_or(&[])
+        self.map
+            .get(&key.to_lowercase())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &String> {

@@ -7,6 +7,7 @@
 
 pub mod parser;
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::time::{Duration, Instant};
 
 use axum::extract::Query;
@@ -90,11 +91,19 @@ fn size_from_detail(detail: &str) -> Option<String> {
 }
 
 fn download_url_from_detail(detail: &str) -> Option<String> {
-    let u = rx::group_i(detail, "href=\"([^\"]*engine/download\\.php\\?id=[0-9]+)\"", 1);
+    let u = rx::group_i(
+        detail,
+        "href=\"([^\"]*engine/download\\.php\\?id=[0-9]+)\"",
+        1,
+    );
     if u.is_empty() {
         return None;
     }
-    Some(if u.starts_with("http") { u } else { format!("{}/{}", host(), u.trim_start_matches('/')) })
+    Some(if u.starts_with("http") {
+        u
+    } else {
+        format!("{}/{}", host(), u.trim_start_matches('/'))
+    })
 }
 
 fn magnet_from_detail(detail: &str) -> Option<String> {
@@ -111,7 +120,12 @@ async fn get_detail(url: &str) -> Option<String> {
 }
 
 async fn download(url: &str, referer: &str, useproxy: bool) -> Option<Vec<u8>> {
-    net::download(url, &Req::new().referer(referer).useproxy(useproxy).timeout(30)).await.filter(|d| !d.is_empty())
+    net::download(
+        url,
+        &Req::new().referer(referer).useproxy(useproxy).timeout(30),
+    )
+    .await
+    .filter(|d| !d.is_empty())
 }
 
 #[derive(Default)]
@@ -123,12 +137,17 @@ struct Stats {
 }
 
 /// Decide whether to store `t` (filling magnet/size/relased); mirrors the listing refresh rules.
-async fn process(t: &mut AnidubDetails, cached_row: Option<TorrentDetails>, st: &mut Stats) -> bool {
+async fn process(
+    t: &mut AnidubDetails,
+    cached_row: Option<TorrentDetails>,
+    st: &mut Stats,
+) -> bool {
     let exists = cached_row.is_some();
     let mut detail_html: Option<String> = None;
 
     if let Some(c) = cached_row.as_ref() {
-        if c.title.trim().to_lowercase() == t.t.title.trim().to_lowercase() && !is_blank(&c.magnet) {
+        if c.title.trim().to_lowercase() == t.t.title.trim().to_lowercase() && !is_blank(&c.magnet)
+        {
             detail_html = get_detail(&t.t.url).await;
             if let Some(detail) = detail_html.as_deref() {
                 let relased = parser::extract_relased(detail);
@@ -245,23 +264,38 @@ async fn process(t: &mut AnidubDetails, cached_row: Option<TorrentDetails>, st: 
 }
 
 async fn parse_page(page: i32) -> Counts {
+    let attempt = ListingAttempt::new(TRACKER, None);
     let h = host();
-    let url = if page == 1 { h.clone() } else { format!("{h}/page/{page}/") };
+    let url = if page == 1 {
+        h.clone()
+    } else {
+        format!("{h}/page/{page}/")
+    };
     let html = match get_detail(&url).await {
         Some(x) if x.contains(parser::VALIDATION_DLE_CONTENT) => x,
         other => {
-            let reason = if other.is_none() { "null response" } else { "invalid content" };
-            log_kv("Page parse failed", kv!("page" => page, "url" => url, "reason" => reason));
+            let reason = if other.is_none() {
+                "null response"
+            } else {
+                "invalid content"
+            };
+            log_kv(
+                "Page parse failed",
+                kv!("page" => page, "url" => url, "reason" => reason),
+            );
             return (0, 0, 0, 0, 0);
         }
     };
 
+    attempt.finish(true);
     let torrents = parser::parse_torrent_list_from_html(&html, &h, page);
     let parsed = torrents.len() as i32;
     let mut st = Stats::default();
 
     for (key, group) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in group {
             let c = cached(&w, &t.t.url);
             if process(&mut t, c, &mut st).await {

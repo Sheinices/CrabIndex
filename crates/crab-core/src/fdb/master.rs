@@ -52,11 +52,20 @@ fn load_master_db() -> DashMap<String, MasterDbShard> {
             let map: DashMap<String, MasterDbShard> = DashMap::new();
             for (k, v) in old {
                 if let Some(dt) = v.as_str().and_then(time::parse_net) {
-                    map.insert(k, MasterDbShard { updateTime: dt, fileTime: time::to_file_time_utc(&dt) });
+                    map.insert(
+                        k,
+                        MasterDbShard {
+                            updateTime: dt,
+                            fileTime: time::to_file_time_utc(&dt),
+                        },
+                    );
                 }
             }
             if !map.is_empty() {
-                let snapshot: HashMap<String, MasterDbShard> = map.iter().map(|e| (e.key().clone(), e.value().clone())).collect();
+                let snapshot: HashMap<String, MasterDbShard> = map
+                    .iter()
+                    .map(|e| (e.key().clone(), e.value().clone()))
+                    .collect();
                 write_gz_json(main, &snapshot);
                 return map;
             }
@@ -77,7 +86,10 @@ pub fn master_db() -> &'static DashMap<String, MasterDbShard> {
 
 /// Snapshot of masterDb as Vec (key, shard).
 pub fn master_db_snapshot() -> Vec<(String, MasterDbShard)> {
-    MASTER_DB.iter().map(|e| (e.key().clone(), e.value().clone())).collect()
+    MASTER_DB
+        .iter()
+        .map(|e| (e.key().clone(), e.value().clone()))
+        .collect()
 }
 
 /// The single write point for masterDb entries.
@@ -85,7 +97,13 @@ pub fn set_shard(key: &str, update_time: DateTime<Utc>) {
     if key.is_empty() {
         return;
     }
-    MASTER_DB.insert(key.to_string(), MasterDbShard { updateTime: update_time, fileTime: time::to_file_time_utc(&update_time) });
+    MASTER_DB.insert(
+        key.to_string(),
+        MasterDbShard {
+            updateTime: update_time,
+            fileTime: time::to_file_time_utc(&update_time),
+        },
+    );
     mark_dirty();
 }
 
@@ -150,7 +168,10 @@ fn persist_master_db(only_if_dirty: bool) -> bool {
 }
 
 fn save_snapshot() -> std::io::Result<()> {
-    let snapshot: HashMap<String, MasterDbShard> = MASTER_DB.iter().map(|e| (e.key().clone(), e.value().clone())).collect();
+    let snapshot: HashMap<String, MasterDbShard> = MASTER_DB
+        .iter()
+        .map(|e| (e.key().clone(), e.value().clone()))
+        .collect();
     // fastest gzip level: this file is rewritten every few minutes and read once at start
     write_gz_json_fast("Data/masterDb.bz", &snapshot)?;
     let today = dated_name(0);
@@ -177,7 +198,8 @@ pub fn is_master_db_dirty() -> bool {
 // ---------------------------------------------------------------------------
 
 fn try_evict_cache_entry(key: &str) -> bool {
-    let removed = OPEN_WRITE_TASK.remove_if(key, |_, v| v.openconnection.load(Ordering::SeqCst) <= 0);
+    let removed =
+        OPEN_WRITE_TASK.remove_if(key, |_, v| v.openconnection.load(Ordering::SeqCst) <= 0);
     if let Some((_, wtm)) = removed {
         wtm.db.save_changes_if_needed();
         return true;
@@ -189,12 +211,23 @@ fn warn_stuck_open_connections() {
     let now = time::now();
     let stuck: Vec<(String, i32, i64)> = OPEN_WRITE_TASK
         .iter()
-        .filter(|e| e.openconnection.load(Ordering::SeqCst) > 0 && now > e.create + Duration::minutes(30))
+        .filter(|e| {
+            e.openconnection.load(Ordering::SeqCst) > 0 && now > e.create + Duration::minutes(30)
+        })
         .take(5)
-        .map(|e| (e.key().clone(), e.openconnection.load(Ordering::SeqCst), (now - e.create).num_minutes()))
+        .map(|e| {
+            (
+                e.key().clone(),
+                e.openconnection.load(Ordering::SeqCst),
+                (now - e.create).num_minutes(),
+            )
+        })
         .collect();
     for (k, n, age) in stuck {
-        log::warn(cat::FDB, format!("stuck openconnection={n} key={k} ageMin={age}"));
+        log::warn(
+            cat::FDB,
+            format!("stuck openconnection={n} key={k} ageMin={age}"),
+        );
     }
 }
 
@@ -206,7 +239,14 @@ pub async fn cron(shutdown: tokio_util::sync::CancellationToken) {
             _ = tokio::time::sleep(std::time::Duration::from_secs(600)) => {}
         }
         if save_changes_if_dirty() {
-            log::info(cat::FDB, format!("masterDb persisted ({} keys) / {}", MASTER_DB.len(), chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+            log::info(
+                cat::FDB,
+                format!(
+                    "masterDb persisted ({} keys) / {}",
+                    MASTER_DB.len(),
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+                ),
+            );
         }
         let c = conf();
         if !c.evercache.enable || c.evercache.validHour <= 0 {
@@ -215,10 +255,20 @@ pub async fn cron(shutdown: tokio_util::sync::CancellationToken) {
         warn_stuck_open_connections();
         let now = time::now();
         let valid = Duration::hours(c.evercache.validHour as i64);
-        let keys: Vec<String> = OPEN_WRITE_TASK.iter().filter(|e| now > *e.lastread.lock() + valid).map(|e| e.key().clone()).collect();
+        let keys: Vec<String> = OPEN_WRITE_TASK
+            .iter()
+            .filter(|e| now > *e.lastread.lock() + valid)
+            .map(|e| e.key().clone())
+            .collect();
         let evicted = keys.iter().filter(|k| try_evict_cache_entry(k)).count();
         if evicted > 0 {
-            log::warn(cat::FDB, format!("evicted {evicted} cache entries (validHour) / {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+            log::warn(
+                cat::FDB,
+                format!(
+                    "evicted {evicted} cache entries (validHour) / {}",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+                ),
+            );
         }
     }
 }
@@ -239,12 +289,28 @@ pub async fn cron_fast(shutdown: tokio_util::sync::CancellationToken) {
             let mut cand: Vec<(String, i32, DateTime<Utc>)> = OPEN_WRITE_TASK
                 .iter()
                 .filter(|e| now > e.create + Duration::minutes(10))
-                .map(|e| (e.key().clone(), e.countread.load(Ordering::Relaxed), *e.lastread.lock()))
+                .map(|e| {
+                    (
+                        e.key().clone(),
+                        e.countread.load(Ordering::Relaxed),
+                        *e.lastread.lock(),
+                    )
+                })
                 .collect();
             cand.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
-            let dropped = cand.iter().take(c.evercache.dropCacheTake.max(0) as usize).filter(|x| try_evict_cache_entry(&x.0)).count();
+            let dropped = cand
+                .iter()
+                .take(c.evercache.dropCacheTake.max(0) as usize)
+                .filter(|x| try_evict_cache_entry(&x.0))
+                .count();
             if dropped > 0 {
-                log::warn(cat::FDB, format!("dropped {dropped} cache entries (maxOpenWriteTask) / {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+                log::warn(
+                    cat::FDB,
+                    format!(
+                        "dropped {dropped} cache entries (maxOpenWriteTask) / {}",
+                        chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+                    ),
+                );
             }
         }
     }
@@ -252,7 +318,8 @@ pub async fn cron_fast(shutdown: tokio_util::sync::CancellationToken) {
 
 /// Flush every dirty cached shard + masterDb (shutdown).
 pub fn flush_all() {
-    let entries: Vec<Arc<super::WriteTask>> = OPEN_WRITE_TASK.iter().map(|e| e.value().clone()).collect();
+    let entries: Vec<Arc<super::WriteTask>> =
+        OPEN_WRITE_TASK.iter().map(|e| e.value().clone()).collect();
     for e in entries {
         e.db.save_changes_if_needed();
     }
@@ -276,7 +343,10 @@ mod tests {
         assert!(dirty.load(Ordering::SeqCst));
         assert!(persist_with(&dirty, &gate, true, || Ok(())).unwrap());
         assert!(!dirty.load(Ordering::SeqCst));
-        assert!(!persist_with(&dirty, &gate, true, || panic!("clean index must not be written")).unwrap());
+        assert!(!persist_with(&dirty, &gate, true, || panic!(
+            "clean index must not be written"
+        ))
+        .unwrap());
     }
 
     #[test]

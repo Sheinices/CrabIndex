@@ -62,12 +62,19 @@ pub fn router() -> Router {
         .route("/cron/maintenance/check", any(check_handler))
         .route("/cron/maintenance/status", any(status_handler))
         .route("/cron/maintenance/resumeparseall", any(resume_handler))
-        .route("/cron/maintenance/parseallstatus", any(parse_all_status_handler))
+        .route(
+            "/cron/maintenance/parseallstatus",
+            any(parse_all_status_handler),
+        )
 }
 
 async fn check_handler(q: Query<HashMap<String, String>>) -> String {
     let p = Params::from_query(q);
-    check(p.str("mode").unwrap_or("report"), p.i32("samplesize", 20), p.bool("excludenumericxx", true))
+    check(
+        p.str("mode").unwrap_or("report"),
+        p.i32("samplesize", 20),
+        p.bool("excludenumericxx", true),
+    )
 }
 
 async fn status_handler() -> axum::Json<Value> {
@@ -109,7 +116,9 @@ pub fn is_xx_key(key: &str, exclude_numeric: bool) -> bool {
     if key.is_empty() {
         return false;
     }
-    let Some(colon) = key.find(':') else { return false };
+    let Some(colon) = key.find(':') else {
+        return false;
+    };
     if colon == 0 || colon >= key.len() - 1 {
         return false;
     }
@@ -133,7 +142,10 @@ pub fn check(mode: &str, sample_size: i32, exclude_numeric_xx: bool) -> String {
         &WORK_FLAG,
         false,
         move |ct: CancellationToken| async move {
-            let r = tokio::task::spawn_blocking(move || run(&mode, sample_size, exclude_numeric_xx, &ct, false)).await;
+            let r = tokio::task::spawn_blocking(move || {
+                run(&mode, sample_size, exclude_numeric_xx, &ct, false)
+            })
+            .await;
             match r {
                 Ok(Ok(_)) => Ok(()),
                 Ok(Err(c)) => Err(c.into()),
@@ -185,7 +197,11 @@ pub struct IssueBucket {
 
 impl IssueBucket {
     pub fn new(sample_size: i32) -> Self {
-        IssueBucket { sample_size: sample_size.max(0) as usize, sample: Vec::new(), count: 0 }
+        IssueBucket {
+            sample_size: sample_size.max(0) as usize,
+            sample: Vec::new(),
+            count: 0,
+        }
     }
 
     pub fn add(&mut self, v: Value) {
@@ -217,7 +233,9 @@ fn full_path_lower(p: &str) -> String {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf())
+        std::env::current_dir()
+            .map(|d| d.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
     };
     let mut out = std::path::PathBuf::new();
     for c in abs.components() {
@@ -238,7 +256,9 @@ fn shard_files(ct: &CancellationToken) -> Result<Vec<String>, Cancelled> {
     let mut stack = vec![std::path::PathBuf::from("Data/fdb")];
     while let Some(dir) = stack.pop() {
         trackers::check(ct)?;
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         let mut entries: Vec<_> = rd.flatten().collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -267,7 +287,12 @@ fn row_names(fdb_key: &str, url: &str, t: &TorrentDetails) -> Value {
     })
 }
 
-fn scan(sample_size: i32, exclude_numeric_xx: bool, ct: &CancellationToken, console: bool) -> Result<Map<String, Value>, Cancelled> {
+fn scan(
+    sample_size: i32,
+    exclude_numeric_xx: bool,
+    ct: &CancellationToken,
+    console: bool,
+) -> Result<Map<String, Value>, Cancelled> {
     let mut null_value = IssueBucket::new(sample_size);
     let mut missing_name = IssueBucket::new(sample_size);
     let mut missing_originalname = IssueBucket::new(sample_size);
@@ -292,7 +317,12 @@ fn scan(sample_size: i32, exclude_numeric_xx: bool, ct: &CancellationToken, cons
     for (i, (fdb_key, _)) in master.iter().enumerate() {
         trackers::check(ct)?;
         PROGRESS_CURRENT.store(i as i64 + 1, Ordering::SeqCst);
-        if console && (i == 0 || (i + 1) % 1000 == 0 || last_log.elapsed().as_secs_f64() >= 5.0 || i + 1 == n) {
+        if console
+            && (i == 0
+                || (i + 1) % 1000 == 0
+                || last_log.elapsed().as_secs_f64() >= 5.0
+                || i + 1 == n)
+        {
             log_progress(true, &format!("maintenance: scan {}/{}", i + 1, n));
             last_log = Instant::now();
         }
@@ -376,7 +406,10 @@ fn scan(sample_size: i32, exclude_numeric_xx: bool, ct: &CancellationToken, cons
     }
 
     let mut report = Map::new();
-    report.insert("totals".into(), json!({ "fdbKeys": n, "torrents": total_torrents }));
+    report.insert(
+        "totals".into(),
+        json!({ "fdbKeys": n, "torrents": total_torrents }),
+    );
     report.insert(
         "issues".into(),
         json!({
@@ -458,7 +491,9 @@ fn apply_safe_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
     let _pace = fdb::pace::scan();
     for (key, _) in fdb::master_db_snapshot() {
         trackers::check(ct)?;
-        let (w, nulls_removed) = nulls::open_write_clean(&key);
+        let Some((w, nulls_removed)) = nulls::open_write_clean(&key) else {
+            continue;
+        };
         let mut changed = false;
         if nulls_removed > 0 {
             fixed.nullRemoved += nulls_removed as i64;
@@ -488,8 +523,9 @@ fn apply_safe_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
             changed = true;
         }
         for (t, nk) in to_migrate {
-            fdb::migrate_torrent_to_new_key(&t, &nk);
-            fixed.migrated += 1;
+            if w.migrate_or_restore(t, &nk) {
+                fixed.migrated += 1;
+            }
         }
         if w.is_empty() {
             fdb::remove_key_from_master_db(&key);
@@ -507,12 +543,14 @@ fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
     let _pace = fdb::pace::scan();
     for (key, _) in fdb::master_db_snapshot() {
         trackers::check(ct)?;
-        if !Path::new(&fdb::path_for_key(&key)).exists() {
+        if matches!(Path::new(&fdb::path_for_key(&key)).try_exists(), Ok(false)) {
             fdb::remove_key_from_master_db(&key);
             fixed.missingShardKeysRemoved += 1;
             continue;
         }
-        let (w, nulls_removed) = nulls::open_write_clean(&key);
+        let Some((w, nulls_removed)) = nulls::open_write_clean(&key) else {
+            continue;
+        };
         let mut changed = nulls_removed > 0;
         let mut to_migrate: Vec<(TorrentDetails, String)> = Vec::new();
         w.modify(|db| {
@@ -559,8 +597,9 @@ fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
             changed = true;
         }
         for (t, nk) in to_migrate {
-            fdb::migrate_torrent_to_new_key(&t, &nk);
-            fixed.migrated += 1;
+            if w.migrate_or_restore(t, &nk) {
+                fixed.migrated += 1;
+            }
         }
         if w.is_empty() {
             fdb::remove_key_from_master_db(&key);
@@ -575,7 +614,10 @@ fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
     if !Path::new("Data/fdb").is_dir() {
         return Ok(());
     }
-    let expected: HashSet<String> = fdb::master_db_snapshot().iter().map(|(k, _)| full_path_lower(&fdb::path_for_key(k))).collect();
+    let expected: HashSet<String> = fdb::master_db_snapshot()
+        .iter()
+        .map(|(k, _)| full_path_lower(&fdb::path_for_key(k)))
+        .collect();
     for f in shard_files(ct)? {
         trackers::check(ct)?;
         if expected.contains(&full_path_lower(&f)) {
@@ -583,7 +625,10 @@ fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
         }
         match std::fs::remove_file(&f) {
             Ok(()) => fixed.orphansDeleted += 1,
-            Err(e) => log::warn(cat::FDB, format!("maintenance: failed to delete orphan {f}: {e}")),
+            Err(e) => log::warn(
+                cat::FDB,
+                format!("maintenance: failed to delete orphan {f}: {e}"),
+            ),
         }
     }
     Ok(())
@@ -591,9 +636,14 @@ fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
 
 fn write_report(report: &Value) {
     let _ = std::fs::create_dir_all("Data/temp");
-    let res = serde_json::to_string_pretty(report).map_err(std::io::Error::other).and_then(|s| std::fs::write(REPORT_PATH, s));
+    let res = serde_json::to_string_pretty(report)
+        .map_err(std::io::Error::other)
+        .and_then(|s| std::fs::write(REPORT_PATH, s));
     if let Err(e) = res {
-        log::warn(cat::FDB, format!("maintenance: failed to write {REPORT_PATH}: {e}"));
+        log::warn(
+            cat::FDB,
+            format!("maintenance: failed to write {REPORT_PATH}: {e}"),
+        );
     }
 }
 
@@ -606,8 +656,17 @@ fn run_inner(
     started: DateTime<Utc>,
 ) -> Result<Value, Cancelled> {
     let sw = Instant::now();
-    log_progress(console, &format!("maintenance: started mode={mode} sampleSize={sample_size} keys={}", fdb::master_db().len()));
-    log::info(cat::FDB, format!("maintenance: Check started mode={mode} sampleSize={sample_size}"));
+    log_progress(
+        console,
+        &format!(
+            "maintenance: started mode={mode} sampleSize={sample_size} keys={}",
+            fdb::master_db().len()
+        ),
+    );
+    log::info(
+        cat::FDB,
+        format!("maintenance: Check started mode={mode} sampleSize={sample_size}"),
+    );
 
     let mut report = scan(sample_size, exclude_numeric_xx, ct, console)?;
     trackers::check(ct)?;
@@ -635,9 +694,18 @@ fn run_inner(
     report.insert("ok".into(), Value::Bool(true));
     report.insert("mode".into(), Value::String(mode.to_string()));
     report.insert("running".into(), Value::Bool(false));
-    report.insert("startedAt".into(), Value::String(time::format_net(&started)));
-    report.insert("finishedAt".into(), Value::String(time::format_net(&Utc::now())));
-    report.insert("durationSec".into(), query::num_f64((elapsed * 10.0).round() / 10.0));
+    report.insert(
+        "startedAt".into(),
+        Value::String(time::format_net(&started)),
+    );
+    report.insert(
+        "finishedAt".into(),
+        Value::String(time::format_net(&Utc::now())),
+    );
+    report.insert(
+        "durationSec".into(),
+        query::num_f64((elapsed * 10.0).round() / 10.0),
+    );
     report.insert("fixed".into(), fixed_v.clone());
 
     let totals = report.get("totals").cloned().unwrap_or(Value::Null);
@@ -652,14 +720,23 @@ fn run_inner(
         serde_json::to_string(&fixed_v).unwrap_or_default()
     );
     log_progress(console, &summary);
-    log_progress(console, &format!("maintenance: report written to {REPORT_PATH}"));
+    log_progress(
+        console,
+        &format!("maintenance: report written to {REPORT_PATH}"),
+    );
     log::info(cat::FDB, summary);
     Ok(report)
 }
 
 /// Run the integrity job synchronously. `Ok(true)` when the report finished with ok=true;
 /// `Err(Cancelled)` when `ct` fired.
-pub fn run(mode: &str, sample_size: i32, exclude_numeric_xx: bool, ct: &CancellationToken, console: bool) -> Result<bool, Cancelled> {
+pub fn run(
+    mode: &str,
+    sample_size: i32,
+    exclude_numeric_xx: bool,
+    ct: &CancellationToken,
+    console: bool,
+) -> Result<bool, Cancelled> {
     let mode = normalize_mode(mode);
     let sample_size = clamp_sample_size(sample_size);
     let started = Utc::now();
@@ -673,7 +750,9 @@ pub fn run(mode: &str, sample_size: i32, exclude_numeric_xx: bool, ct: &Cancella
     PROGRESS_CURRENT.store(0, Ordering::SeqCst);
     PROGRESS_TOTAL.store(fdb::master_db().len() as i64, Ordering::SeqCst);
 
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_inner(&mode, sample_size, exclude_numeric_xx, ct, console, started)));
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_inner(&mode, sample_size, exclude_numeric_xx, ct, console, started)
+    }));
     let out = match res {
         Ok(Ok(_)) => Ok(true),
         Ok(Err(Cancelled)) => {
@@ -753,14 +832,22 @@ mod tests {
 
     #[test]
     fn search_fields_fill() {
-        let mut t = TorrentDetails { title: "Title X".into(), ..Default::default() };
+        let mut t = TorrentDetails {
+            title: "Title X".into(),
+            ..Default::default()
+        };
         assert_eq!(fix_search_fields(&mut t), (true, true));
         assert_eq!(t.name, "Title X");
         assert_eq!(t.originalname, "Title X");
         assert_eq!(t._sn, "titlex");
         assert_eq!(t._so, "titlex");
 
-        let mut t = TorrentDetails { name: "Имя".into(), originalname: "Name".into(), _sn: "имя".into(), ..Default::default() };
+        let mut t = TorrentDetails {
+            name: "Имя".into(),
+            originalname: "Name".into(),
+            _sn: "имя".into(),
+            ..Default::default()
+        };
         assert_eq!(fix_search_fields(&mut t), (false, true));
         assert_eq!(t._so, "name");
     }

@@ -12,8 +12,13 @@ use once_cell::sync::Lazy;
 use crate::models::TorrentDetails;
 use crate::rx;
 
-static ALL_VOICES_LOWER: Lazy<Vec<(&'static str, String)>> =
-    Lazy::new(|| voices::ALL_VOICES.iter().filter(|v| v.chars().count() > 4).map(|v| (*v, v.to_lowercase())).collect());
+static ALL_VOICES_LOWER: Lazy<Vec<(&'static str, String)>> = Lazy::new(|| {
+    voices::ALL_VOICES
+        .iter()
+        .filter(|v| v.chars().count() > 4)
+        .map(|v| (*v, v.to_lowercase()))
+        .collect()
+});
 
 pub fn all_voices() -> &'static [&'static str] {
     voices::ALL_VOICES
@@ -36,7 +41,9 @@ pub fn size_from_name(size_name: &str) -> i64 {
     if g[2].is_empty() {
         return 0;
     }
-    let Ok(mut size) = g[1].replace(',', ".").parse::<f64>() else { return 0 };
+    let Ok(mut size) = g[1].replace(',', ".").parse::<f64>() else {
+        return 0;
+    };
     if size == 0.0 {
         return 0;
     }
@@ -61,7 +68,9 @@ pub fn update_full_details(t: &mut TorrentDetails) {
         t.quality = 720;
     } else if t.title.contains("1080p") {
         t.quality = 1080;
-    } else if rx::is_match(&t.title.to_lowercase(), r"(4k|uhd)( |\]|,|$)") || t.title.contains("2160p") {
+    } else if rx::is_match(&t.title.to_lowercase(), r"(4k|uhd)( |\]|,|$)")
+        || t.title.contains("2160p")
+    {
         t.quality = 2160;
     }
 
@@ -69,7 +78,8 @@ pub fn update_full_details(t: &mut TorrentDetails) {
 
     // videotype
     t.videotype = "sdr".into();
-    if (rx::is_match(&titlelower, r"(\[|,| )hdr(10| |\]|,|$)") || rx::is_match(&titlelower, "(10-bit|10 bit|10-бит|10 бит|hdr10)"))
+    if (rx::is_match(&titlelower, r"(\[|,| )hdr(10| |\]|,|$)")
+        || rx::is_match(&titlelower, "(10-bit|10 bit|10-бит|10 бит|hdr10)"))
         && !rx::is_match(&titlelower, r"(\[|,| )sdr( |\]|,|$)")
     {
         t.videotype = "hdr".into();
@@ -91,8 +101,16 @@ pub fn update_full_details(t: &mut TorrentDetails) {
         }
     }
     if let Some(streams) = crate::hooks::tracks_get(&t.magnet, &t.types) {
-        for s in streams.iter().filter(|s| s.codec_type.as_deref() == Some("audio")) {
-            let Some(title) = s.tags.as_ref().and_then(|tg| tg.title.as_deref()).filter(|x| !x.is_empty()) else {
+        for s in streams
+            .iter()
+            .filter(|s| s.codec_type.as_deref() == Some("audio"))
+        {
+            let Some(title) = s
+                .tags
+                .as_ref()
+                .and_then(|tg| tg.title.as_deref())
+                .filter(|x| !x.is_empty())
+            else {
                 continue;
             };
             let tl = title.to_lowercase();
@@ -109,7 +127,11 @@ pub fn update_full_details(t: &mut TorrentDetails) {
 
     // languages
     t.languages = IndexSet::new();
-    if titlelower.contains("ukr") || titlelower.contains("українськ") || titlelower.contains("украинск") || t.trackerName == "toloka" {
+    if titlelower.contains("ukr")
+        || titlelower.contains("українськ")
+        || titlelower.contains("украинск")
+        || t.trackerName == "toloka"
+    {
         t.languages.insert("ukr".into());
     }
     if t.trackerName == "lostfilm" {
@@ -124,7 +146,9 @@ pub fn update_full_details(t: &mut TorrentDetails) {
 
     // seasons
     t.seasons = IndexSet::new();
-    let serial_like = ["serial", "multserial", "docuserial", "tvshow", "anime"].iter().any(|x| t.has_type(x));
+    let serial_like = ["serial", "multserial", "docuserial", "tvshow", "anime"]
+        .iter()
+        .any(|x| t.has_type(x));
     if !serial_like {
         return;
     }
@@ -135,7 +159,10 @@ pub fn update_full_details(t: &mut TorrentDetails) {
     if !rx::is_match_i(&title, r"([0-9]+(\-[0-9]+)?x[0-9]+|сезон|s[0-9]+)") {
         return;
     }
-    if rx::is_match_i(&title, r"([0-9]+\-[0-9]+x[0-9]+|[0-9]+\-[0-9]+ сезон|s[0-9]+\-[0-9]+)") {
+    if rx::is_match_i(
+        &title,
+        r"([0-9]+\-[0-9]+x[0-9]+|[0-9]+\-[0-9]+ сезон|s[0-9]+\-[0-9]+)",
+    ) {
         let (mut start, mut end) = (0, 0);
         if rx::is_match_i(&title, "[0-9]+x[0-9]+") {
             start = pi(r"([0-9]+)\-([0-9]+)x", 1);
@@ -201,7 +228,12 @@ mod tests {
 
     #[test]
     fn details_from_title() {
-        let mut t = TorrentDetails::new("rutor", &["serial"], "u", "Сериал / Show [S01-03] (2020) WEB-DL 1080p | LostFilm");
+        let mut t = TorrentDetails::new(
+            "rutor",
+            &["serial"],
+            "u",
+            "Сериал / Show [S01-03] (2020) WEB-DL 1080p | LostFilm",
+        );
         t.sizeName = "10.5 GB".into();
         update_full_details(&mut t);
         assert_eq!(t.quality, 1080);

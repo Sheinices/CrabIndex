@@ -61,7 +61,11 @@ async fn torrents(State(m): State<Arc<Mock>>, body: String) -> impl IntoResponse
     }
     let calls = m.get_calls.fetch_add(1, Ordering::SeqCst) + 1;
     let json = if m.peer_mode.load(Ordering::SeqCst) {
-        let fs = if m.include_file_stats.load(Ordering::SeqCst) { r#","file_stats":[{"id":1,"path":"a.mkv","length":10}]"# } else { "" };
+        let fs = if m.include_file_stats.load(Ordering::SeqCst) {
+            r#","file_stats":[{"id":1,"path":"a.mkv","length":10}]"#
+        } else {
+            ""
+        };
         format!(
             r#"{{"hash":"{HASH}","stat":3,"category":"crabindex","connected_seeders":{},"bytes_read":{}{fs}}}"#,
             m.connected_seeders.load(Ordering::SeqCst),
@@ -72,12 +76,17 @@ async fn torrents(State(m): State<Arc<Mock>>, body: String) -> impl IntoResponse
             r#"{{"hash":"{HASH}","stat":3,"stat_string":"Torrent working","category":"crabindex","connected_seeders":1,"file_stats":[{{"id":1,"path":"a.mkv","length":10}}]}}"#
         )
     } else {
-        format!(r#"{{"hash":"{HASH}","stat":1,"stat_string":"Torrent getting info","category":"crabindex"}}"#)
+        format!(
+            r#"{{"hash":"{HASH}","stat":1,"stat_string":"Torrent getting info","category":"crabindex"}}"#
+        )
     };
     (StatusCode::OK, json_hdr, json)
 }
 
-async fn ffp(State(m): State<Arc<Mock>>, Path((_hash, id)): Path<(String, i32)>) -> impl IntoResponse {
+async fn ffp(
+    State(m): State<Arc<Mock>>,
+    Path((_hash, id)): Path<(String, i32)>,
+) -> impl IntoResponse {
     m.ffp_calls.fetch_add(1, Ordering::SeqCst);
     let delay = m.ffp_delay_ms.load(Ordering::SeqCst);
     if delay > 0 {
@@ -86,18 +95,31 @@ async fn ffp(State(m): State<Arc<Mock>>, Path((_hash, id)): Path<(String, i32)>)
     let success_id = m.success_on_file_id.load(Ordering::SeqCst);
     let (status, body) = if success_id > 0 {
         if id == success_id {
-            (200, r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"h264"}]}"#.to_string())
+            (
+                200,
+                r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"h264"}]}"#.to_string(),
+            )
         } else {
             (400, "error".to_string())
         }
     } else {
-        (m.ffp_status.load(Ordering::SeqCst), m.ffp_body.lock().clone())
+        (
+            m.ffp_status.load(Ordering::SeqCst),
+            m.ffp_body.lock().clone(),
+        )
     };
-    (StatusCode::from_u16(status as u16).unwrap_or(StatusCode::OK), [(axum::http::header::CONTENT_TYPE, "application/json")], body)
+    (
+        StatusCode::from_u16(status as u16).unwrap_or(StatusCode::OK),
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body,
+    )
 }
 
 async fn start(mock: Arc<Mock>) -> String {
-    let app = Router::new().route("/torrents", post(torrents)).route("/ffp/:hash/:id", get(ffp)).with_state(mock);
+    let app = Router::new()
+        .route("/torrents", post(torrents))
+        .route("/ffp/:hash/:id", get(ffp))
+        .with_state(mock);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -117,7 +139,10 @@ async fn wait_torrent_ready_returns_true_when_file_stats_present() {
     common::cfg();
     let m = Arc::new(Mock::default());
     let base = start(m.clone()).await;
-    let ready = remote::wait_torrent_ready(&base, HASH, &none(), None, Some(Duration::from_secs(5))).await.unwrap();
+    let ready =
+        remote::wait_torrent_ready(&base, HASH, &none(), None, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
     assert!(ready);
     assert!(m.get_calls.load(Ordering::SeqCst) >= 1);
 }
@@ -128,7 +153,10 @@ async fn wait_torrent_ready_polls_until_file_stats_appear() {
     let m = Arc::new(Mock::default());
     m.ready_on_second_get.store(true, Ordering::SeqCst);
     let base = start(m.clone()).await;
-    let ready = remote::wait_torrent_ready(&base, HASH, &none(), None, Some(Duration::from_secs(10))).await.unwrap();
+    let ready =
+        remote::wait_torrent_ready(&base, HASH, &none(), None, Some(Duration::from_secs(10)))
+            .await
+            .unwrap();
     assert!(ready);
     assert!(m.get_calls.load(Ordering::SeqCst) >= 2);
 }
@@ -138,11 +166,16 @@ async fn analyze_with_external_api_deserializes_200_streams() {
     common::cfg();
     let m = Arc::new(Mock::default());
     let base = start(m).await;
-    let (result, code) = remote::analyze_with_external_api(&base, HASH, &none(), None, None, 1).await.unwrap();
+    let (result, code) = remote::analyze_with_external_api(&base, HASH, &none(), None, None, 1)
+        .await
+        .unwrap();
     assert_eq!(code, 200);
     let streams = result.unwrap().streams.unwrap();
     assert_eq!(streams.len(), 1);
-    assert_eq!(streams[0].tags.as_ref().unwrap().language.as_deref(), Some("rus"));
+    assert_eq!(
+        streams[0].tags.as_ref().unwrap().language.as_deref(),
+        Some("rus")
+    );
 }
 
 #[tokio::test]
@@ -152,7 +185,9 @@ async fn analyze_with_external_api_returns_status_on_400_without_streams() {
     m.ffp_status.store(400, Ordering::SeqCst);
     *m.ffp_body.lock() = "error getting data".into();
     let base = start(m).await;
-    let (result, code) = remote::analyze_with_external_api(&base, HASH, &none(), None, None, 1).await.unwrap();
+    let (result, code) = remote::analyze_with_external_api(&base, HASH, &none(), None, None, 1)
+        .await
+        .unwrap();
     assert_eq!(code, 400);
     assert!(result.is_none());
     assert_eq!(next_failure_attempt(0), 1);
@@ -181,7 +216,10 @@ async fn wait_download_progress_false_without_seeders_and_bytes() {
     common::cfg();
     let m = peer_mock();
     let base = start(m).await;
-    let ok = remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(3))).await.unwrap();
+    let ok =
+        remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(3)))
+            .await
+            .unwrap();
     assert!(!ok);
 }
 
@@ -191,7 +229,10 @@ async fn wait_download_progress_true_when_bytes_read_positive() {
     let m = peer_mock();
     m.bytes_read.store(4096, Ordering::SeqCst);
     let base = start(m).await;
-    let ok = remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(3))).await.unwrap();
+    let ok =
+        remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(3)))
+            .await
+            .unwrap();
     assert!(ok);
 }
 
@@ -201,7 +242,10 @@ async fn wait_download_progress_true_when_connected_seeders_positive() {
     let m = peer_mock();
     m.connected_seeders.store(2, Ordering::SeqCst);
     let base = start(m).await;
-    let ok = remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(3))).await.unwrap();
+    let ok =
+        remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(3)))
+            .await
+            .unwrap();
     assert!(ok);
 }
 
@@ -211,9 +255,15 @@ async fn not_ready_and_no_peers_skips_ffp() {
     let m = peer_mock();
     m.include_file_stats.store(false, Ordering::SeqCst);
     let base = start(m).await;
-    let ready = remote::wait_torrent_ready(&base, HASH, &none(), None, Some(Duration::from_secs(1))).await.unwrap();
+    let ready =
+        remote::wait_torrent_ready(&base, HASH, &none(), None, Some(Duration::from_secs(1)))
+            .await
+            .unwrap();
     assert!(!ready);
-    let can_probe = remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(2))).await.unwrap();
+    let can_probe =
+        remote::wait_download_progress(&base, HASH, &none(), None, Some(Duration::from_secs(2)))
+            .await
+            .unwrap();
     assert!(!can_probe);
 }
 
@@ -224,7 +274,15 @@ async fn analyze_with_external_api_respects_custom_timeout() {
     m.ffp_delay_ms.store(5000, Ordering::SeqCst);
     let base = start(m).await;
     let sw = Instant::now();
-    let r = remote::analyze_with_external_api(&base, HASH, &none(), None, Some(Duration::from_millis(800)), 1).await;
+    let r = remote::analyze_with_external_api(
+        &base,
+        HASH,
+        &none(),
+        None,
+        Some(Duration::from_millis(800)),
+        1,
+    )
+    .await;
     assert!(matches!(r, Err(FfpError::Timeout)));
     let ms = sw.elapsed().as_millis();
     assert!((400..=3000).contains(&ms), "{ms}");
@@ -237,8 +295,16 @@ async fn analyze_with_external_api_completes_within_custom_timeout() {
     m.ffp_delay_ms.store(100, Ordering::SeqCst);
     *m.ffp_body.lock() = r#"{"streams":[{"index":0,"codec_type":"audio"}]}"#.into();
     let base = start(m).await;
-    let (result, code) =
-        remote::analyze_with_external_api(&base, HASH, &none(), None, Some(Duration::from_secs(2)), 1).await.unwrap();
+    let (result, code) = remote::analyze_with_external_api(
+        &base,
+        HASH,
+        &none(),
+        None,
+        Some(Duration::from_secs(2)),
+        1,
+    )
+    .await
+    .unwrap();
     assert_eq!(code, 200);
     assert_eq!(result.unwrap().streams.unwrap().len(), 1);
 }
@@ -255,7 +321,15 @@ async fn caller_cancellation_is_distinct_from_timeout() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         t2.cancel();
     });
-    let r = remote::analyze_with_external_api(&base, HASH, &token, None, Some(Duration::from_secs(10)), 1).await;
+    let r = remote::analyze_with_external_api(
+        &base,
+        HASH,
+        &token,
+        None,
+        Some(Duration::from_secs(10)),
+        1,
+    )
+    .await;
     assert!(matches!(r, Err(FfpError::Cancelled)));
 }
 
@@ -267,8 +341,16 @@ async fn probe_ffp_with_retries_succeeds_on_later_file_id() {
     let m = Arc::new(Mock::default());
     m.success_on_file_id.store(5, Ordering::SeqCst);
     let base = start(m.clone()).await;
-    let (result, code, err) =
-        remote::probe_ffp_with_retries(&base, HASH, &[1, 2, 5], Duration::from_secs(5), &none(), None).await.unwrap();
+    let (result, code, err) = remote::probe_ffp_with_retries(
+        &base,
+        HASH,
+        &[1, 2, 5],
+        Duration::from_secs(5),
+        &none(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(err.is_none());
     assert_eq!(code, 200);
     assert_eq!(result.unwrap().streams.unwrap().len(), 1);
@@ -282,7 +364,9 @@ async fn probe_ffp_with_retries_reports_no_probeable_file() {
     m.success_on_file_id.store(9, Ordering::SeqCst);
     let base = start(m).await;
     let (result, code, err) =
-        remote::probe_ffp_with_retries(&base, HASH, &[1, 2], Duration::from_secs(5), &none(), None).await.unwrap();
+        remote::probe_ffp_with_retries(&base, HASH, &[1, 2], Duration::from_secs(5), &none(), None)
+            .await
+            .unwrap();
     assert!(result.is_none());
     assert_eq!(code, 400);
     assert_eq!(err.as_deref(), Some("no probeable media file"));

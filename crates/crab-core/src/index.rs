@@ -31,7 +31,13 @@ pub fn get(update: bool) -> Arc<FastDb> {
         }
     }
     if update {
-        log::info("fastdb", format!("rebuild start / {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+        log::info(
+            "fastdb",
+            format!(
+                "rebuild start / {}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+            ),
+        );
     }
     let mut fastdb: FastDb = HashMap::new();
     for e in MASTER_DB.iter() {
@@ -39,13 +45,23 @@ pub fn get(update: bool) -> Arc<FastDb> {
             if k.is_empty() {
                 continue;
             }
-            fastdb.entry(k.to_string()).or_default().push(e.key().clone());
+            fastdb
+                .entry(k.to_string())
+                .or_default()
+                .push(e.key().clone());
         }
     }
     let arc = Arc::new(fastdb);
     FASTDB.store(Some(arc.clone()));
     if update {
-        log::info("fastdb", format!("rebuild end / {} keys={}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), arc.len()));
+        log::info(
+            "fastdb",
+            format!(
+                "rebuild end / {} keys={}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                arc.len()
+            ),
+        );
     }
     arc
 }

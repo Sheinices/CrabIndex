@@ -17,7 +17,9 @@ use tokio_util::sync::CancellationToken;
 /// rebuild when needed.
 pub fn init() {
     crab_core::hooks::register_tracks(Arc::new(tracks::db::Lookup));
-    let _ = std::thread::Builder::new().name("tracks-startup".into()).spawn(tracks::startup_init);
+    let _ = std::thread::Builder::new()
+        .name("tracks-startup".into())
+        .spawn(tracks::startup_init);
 }
 
 /// HTTP routes owned by this crate (paths registered in lowercase).

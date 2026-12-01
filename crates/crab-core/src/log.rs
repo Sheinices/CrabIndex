@@ -114,19 +114,36 @@ fn append_file(name: &str, line: &str, max_bytes: u64) {
     if !std::path::Path::new(LOG_DIR).is_dir() {
         return;
     }
-    let _g = FILE_LOCK.lock();
-    let path = format!("{LOG_DIR}/{name}");
-    if max_bytes > 0 {
-        if let Ok(meta) = std::fs::metadata(&path) {
-            if meta.len() >= max_bytes {
-                let _ = std::fs::rename(&path, format!("{LOG_DIR}/{}", rotated_name(name)));
-            }
-        }
+    let _ = append_rotating(std::path::Path::new(LOG_DIR), name, line, max_bytes);
+}
+
+/// Append one line to a parser or tracks log using the configured size limit.
+pub fn append_worker_line(name: &str, line: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(LOG_DIR)?;
+    append_rotating(
+        std::path::Path::new(LOG_DIR),
+        name,
+        line,
+        SETTINGS.load().file_max_bytes,
+    )
+}
+
+fn append_rotating(
+    dir: &std::path::Path,
+    name: &str,
+    line: &str,
+    max_bytes: u64,
+) -> std::io::Result<()> {
+    let _guard = FILE_LOCK.lock();
+    let path = dir.join(name);
+    if max_bytes > 0 && path.metadata().is_ok_and(|meta| meta.len() >= max_bytes) {
+        std::fs::rename(&path, dir.join(rotated_name(name)))?;
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = f.write_all(line.as_bytes());
-        let _ = f.write_all(b"\n");
-    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "{line}")
 }
 
 impl Default for LogSettings {
@@ -146,7 +163,8 @@ impl Default for LogSettings {
     }
 }
 
-static SETTINGS: Lazy<ArcSwap<LogSettings>> = Lazy::new(|| ArcSwap::from_pointee(LogSettings::default()));
+static SETTINGS: Lazy<ArcSwap<LogSettings>> =
+    Lazy::new(|| ArcSwap::from_pointee(LogSettings::default()));
 
 pub fn settings() -> Arc<LogSettings> {
     SETTINGS.load_full()
@@ -174,7 +192,11 @@ pub fn apply(conf: &AppOptions) {
             if k.trim().is_empty() {
                 continue;
             }
-            let lvl = if v.eq_ignore_ascii_case("None") { Level::None } else { Level::parse(Some(v), Level::Information) };
+            let lvl = if v.eq_ignore_ascii_case("None") {
+                Level::None
+            } else {
+                Level::parse(Some(v), Level::Information)
+            };
             map.insert(normalize_category_key(k), lvl);
         }
         Some(map)
@@ -208,7 +230,10 @@ pub fn write(category: &str, level: Level, message: impl AsRef<str>) {
     let message = message.as_ref();
     let s = SETTINGS.load();
     let line = if s.console_timestamp && !message.starts_with('[') {
-        format!("{category}: [{}] {message}", chrono::Local::now().format("%H:%M:%S"))
+        format!(
+            "{category}: [{}] {message}",
+            chrono::Local::now().format("%H:%M:%S")
+        )
     } else {
         format!("{category}: {message}")
     };
@@ -219,8 +244,20 @@ pub fn write(category: &str, level: Level, message: impl AsRef<str>) {
     }
     if s.files {
         if let Some(file) = file_for(category) {
-            let file_line = format!("{} [{}] {category}: {message}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), level_tag(level));
-            append_file(file, &file_line, if file == SYNC_LOG { s.sync_file_max_bytes } else { s.file_max_bytes });
+            let file_line = format!(
+                "{} [{}] {category}: {message}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                level_tag(level)
+            );
+            append_file(
+                file,
+                &file_line,
+                if file == SYNC_LOG {
+                    s.sync_file_max_bytes
+                } else {
+                    s.file_max_bytes
+                },
+            );
         }
     }
 }
@@ -270,6 +307,25 @@ pub fn classify_tracks_message(message: &str) -> Level {
 #[cfg(test)]
 mod file_tests {
     use super::*;
+
+    #[test]
+    fn parser_rotation_keeps_one_previous_file() {
+        let dir = std::env::temp_dir().join(format!("crab-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        for line in ["one", "two", "three"] {
+            append_rotating(&dir, "rutracker.log", line, 4).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("rutracker.log")).unwrap(),
+            "three\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("rutracker.1.log")).unwrap(),
+            "two\n"
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn categories_map_to_files() {

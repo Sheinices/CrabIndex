@@ -7,26 +7,76 @@ use crab_core::config::AppOptions;
 use serde_json::{json, Value};
 
 pub const KNOWN_TRACKER_SLUGS: [&str; 25] = [
-    "rutracker", "rutor", "kinozal", "nnmclub", "megapeer", "bitru", "toloka", "mazepa", "lostfilm", "baibako", "torrentby",
-    "selezen", "animelayer", "anidub", "anistar", "anibelka", "aniliberty", "knaben", "leproduction", "viruseproject",
-    "anifilm", "korsars", "ultradox", "rudub", "subsplease",
+    "rutracker",
+    "rutor",
+    "kinozal",
+    "nnmclub",
+    "megapeer",
+    "bitru",
+    "toloka",
+    "mazepa",
+    "lostfilm",
+    "baibako",
+    "torrentby",
+    "selezen",
+    "animelayer",
+    "anidub",
+    "anistar",
+    "anibelka",
+    "aniliberty",
+    "knaben",
+    "leproduction",
+    "viruseproject",
+    "anifilm",
+    "korsars",
+    "ultradox",
+    "rudub",
+    "subsplease",
 ];
 
 pub const TRACKER_BLOCK_NAMES: [&str; 25] = [
-    "Rutor", "Megapeer", "TorrentBy", "Kinozal", "NNMClub", "Bitru", "Toloka", "Mazepa", "Rutracker", "Selezen", "Lostfilm",
-    "Animelayer", "Anidub", "Anistar", "Anibelka", "Aniliberty", "Knaben", "Baibako", "Leproduction", "Viruseproject",
-    "Anifilm", "Korsars", "Ultradox", "Rudub", "SubsPlease",
+    "Rutor",
+    "Megapeer",
+    "TorrentBy",
+    "Kinozal",
+    "NNMClub",
+    "Bitru",
+    "Toloka",
+    "Mazepa",
+    "Rutracker",
+    "Selezen",
+    "Lostfilm",
+    "Animelayer",
+    "Anidub",
+    "Anistar",
+    "Anibelka",
+    "Aniliberty",
+    "Knaben",
+    "Baibako",
+    "Leproduction",
+    "Viruseproject",
+    "Anifilm",
+    "Korsars",
+    "Ultradox",
+    "Rudub",
+    "SubsPlease",
 ];
 
 /// Field names whose values are secrets (case-insensitive).
-pub const SENSITIVE_FIELD_NAMES: [&str; 8] = ["apikey", "devkey", "cookie", "u", "p", "username", "password", "token"];
+pub const SENSITIVE_FIELD_NAMES: [&str; 8] = [
+    "apikey", "devkey", "cookie", "u", "p", "username", "password", "token",
+];
 
 pub fn is_sensitive_field(name: &str) -> bool {
-    SENSITIVE_FIELD_NAMES.iter().any(|s| s.eq_ignore_ascii_case(name))
+    SENSITIVE_FIELD_NAMES
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
 }
 
 pub fn is_known_tracker(slug: &str) -> bool {
-    KNOWN_TRACKER_SLUGS.iter().any(|s| s.eq_ignore_ascii_case(slug))
+    KNOWN_TRACKER_SLUGS
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(slug))
 }
 
 fn sorted_slugs() -> Vec<&'static str> {
@@ -61,15 +111,24 @@ fn fd(key: &str, ty: &str, label: &str, description: Option<&str>) -> Value {
 }
 
 fn min(v: i32) -> F {
-    F { min: Some(v), ..F::default() }
+    F {
+        min: Some(v),
+        ..F::default()
+    }
 }
 
 fn secret() -> F {
-    F { sensitive: true, ..F::default() }
+    F {
+        sensitive: true,
+        ..F::default()
+    }
 }
 
 fn enums(v: &[&str]) -> F {
-    F { enum_values: Some(v.iter().map(|s| s.to_string()).collect()), ..F::default() }
+    F {
+        enum_values: Some(v.iter().map(|s| s.to_string()).collect()),
+        ..F::default()
+    }
 }
 
 fn group(id: &str, title: &str, description: Option<&str>, fields: Vec<Value>) -> Value {
@@ -274,9 +333,15 @@ pub fn get() -> Value {
 /// Upper bound of `waf.historySize`.
 pub const MAX_WAF_HISTORY: i32 = 100_000;
 
-fn validate_waf(w: &crab_core::config::WafSettings, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+fn validate_waf(
+    w: &crab_core::config::WafSettings,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
     if !(0..=MAX_WAF_HISTORY).contains(&w.historySize) {
-        errors.push(format!("waf.historySize: значение должно быть от 0 до {MAX_WAF_HISTORY}"));
+        errors.push(format!(
+            "waf.historySize: значение должно быть от 0 до {MAX_WAF_HISTORY}"
+        ));
     }
     if w.rateLimit.perMinute < 1 {
         errors.push("waf.rateLimit.perMinute: должно быть ≥ 1".into());
@@ -290,9 +355,21 @@ fn validate_waf(w: &crab_core::config::WafSettings, errors: &mut Vec<String>, wa
     for p in &w.blockUserAgents {
         if p.trim().is_empty() {
             errors.push("waf.blockUserAgents: пустой regex".into());
-        } else if let Err(e) = regex::RegexBuilder::new(p).case_insensitive(true).size_limit(1 << 20).build() {
-            let first = e.to_string().lines().last().unwrap_or("").trim().to_string();
-            errors.push(format!("waf.blockUserAgents: некорректный regex «{p}»: {first}"));
+        } else if let Err(e) = regex::RegexBuilder::new(p)
+            .case_insensitive(true)
+            .size_limit(1 << 20)
+            .build()
+        {
+            let first = e
+                .to_string()
+                .lines()
+                .last()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            errors.push(format!(
+                "waf.blockUserAgents: некорректный regex «{p}»: {first}"
+            ));
         }
     }
     for p in &w.trapPaths {
@@ -307,7 +384,16 @@ fn validate_waf(w: &crab_core::config::WafSettings, errors: &mut Vec<String>, wa
 
 fn valid_log_level(v: &str) -> bool {
     let v = v.trim();
-    ["trace", "debug", "information", "warning", "error", "critical", "none"].contains(&v.to_ascii_lowercase().as_str())
+    [
+        "trace",
+        "debug",
+        "information",
+        "warning",
+        "error",
+        "critical",
+        "none",
+    ]
+    .contains(&v.to_ascii_lowercase().as_str())
         || v.parse::<i64>().is_ok()
 }
 
@@ -323,36 +409,79 @@ fn validate_tracker_list(list: Option<&[String]>, field: &str, warnings: &mut Ve
 }
 
 /// Model-level validation; appends messages to `errors` / `warnings`.
-pub fn validate_against_schema(c: &AppOptions, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+pub fn validate_against_schema(
+    c: &AppOptions,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
     let mut err = |cond: bool, msg: &str| {
         if cond {
             errors.push(msg.to_string());
         }
     };
 
-    err(c.listenport < 1, "listenport: значение должно быть от 1 до 65535");
-    if !c.listenip.is_empty() && !c.listenip.eq_ignore_ascii_case("any") && c.listenip.parse::<std::net::IpAddr>().is_err() {
+    err(
+        c.listenport < 1,
+        "listenport: значение должно быть от 1 до 65535",
+    );
+    if !c.listenip.is_empty()
+        && !c.listenip.eq_ignore_ascii_case("any")
+        && c.listenip.parse::<std::net::IpAddr>().is_err()
+    {
         warnings.push("listenip: ожидается 'any' или корректный IP-адрес".into());
     }
-    err(c.tracksmod != 0 && c.tracksmod != 1, "tracksmod: допустимы только 0 или 1");
+    err(
+        c.tracksmod != 0 && c.tracksmod != 1,
+        "tracksmod: допустимы только 0 или 1",
+    );
     err(c.timeSync < 1, "timeSync: должно быть ≥ 1");
-    err(c.saveCheckpointEveryNBatches < 0, "saveCheckpointEveryNBatches: не может быть отрицательным");
+    err(
+        c.saveCheckpointEveryNBatches < 0,
+        "saveCheckpointEveryNBatches: не может быть отрицательным",
+    );
     err(c.timeStatsUpdate < 1, "timeStatsUpdate: должно быть ≥ 1");
     err(c.maxreadfile < 1, "maxreadfile: должно быть ≥ 1");
     if c.fdbPathLevels < 1 || c.fdbPathLevels > 4 {
         warnings.push("fdbPathLevels: рекомендуется 1-4".into());
     }
-    err(c.logFdbRetentionDays < 0, "logFdbRetentionDays: не может быть отрицательным");
-    err(c.tracksdelay < 0, "tracksdelay: не может быть отрицательным");
+    err(
+        c.logFdbRetentionDays < 0,
+        "logFdbRetentionDays: не может быть отрицательным",
+    );
+    err(
+        c.tracksdelay < 0,
+        "tracksdelay: не может быть отрицательным",
+    );
     err(c.tracksatempt < 1, "tracksatempt: должно быть ≥ 1");
-    err(c.tracksconcurrency < 1, "tracksconcurrency: должно быть ≥ 1");
+    err(
+        c.tracksconcurrency < 1,
+        "tracksconcurrency: должно быть ≥ 1",
+    );
     err(c.tracksffptimeout < 1, "tracksffptimeout: должно быть ≥ 1");
-    err(c.tracksffptimeoutnosid < 1, "tracksffptimeoutnosid: должно быть ≥ 1");
-    err(c.tracksreadtimeout < 1, "tracksreadtimeout: должно быть ≥ 1");
-    err(c.trackspeerwaittimeout < 1, "trackspeerwaittimeout: должно быть ≥ 1");
-    err(c.tracksffpretry < 0, "tracksffpretry: не может быть отрицательным");
-    err(c.tracksminbufferkb < 0, "tracksminbufferkb: не может быть отрицательным");
-    err(c.tracksorphansweepmin < 1, "tracksorphansweepmin: должно быть ≥ 1");
+    err(
+        c.tracksffptimeoutnosid < 1,
+        "tracksffptimeoutnosid: должно быть ≥ 1",
+    );
+    err(
+        c.tracksreadtimeout < 1,
+        "tracksreadtimeout: должно быть ≥ 1",
+    );
+    err(
+        c.trackspeerwaittimeout < 1,
+        "trackspeerwaittimeout: должно быть ≥ 1",
+    );
+    err(
+        c.tracksffpretry < 0,
+        "tracksffpretry: не может быть отрицательным",
+    );
+    err(
+        c.tracksminbufferkb < 0,
+        "tracksminbufferkb: не может быть отрицательным",
+    );
+    err(
+        c.tracksorphansweepmin < 1,
+        "tracksorphansweepmin: должно быть ≥ 1",
+    );
 
     validate_tracker_list(c.synctrackers.as_deref(), "synctrackers", warnings);
     validate_tracker_list(Some(&c.disable_trackers), "disable_trackers", warnings);
@@ -361,7 +490,9 @@ pub fn validate_against_schema(c: &AppOptions, errors: &mut Vec<String>, warning
         if uri.trim().is_empty() {
             continue;
         }
-        let ok = url::Url::parse(uri).map(|u| u.scheme() == "http" || u.scheme() == "https").unwrap_or(false);
+        let ok = url::Url::parse(uri)
+            .map(|u| u.scheme() == "http" || u.scheme() == "https")
+            .unwrap_or(false);
         if !ok {
             warnings.push(format!("tsuri: некорректный URL «{uri}»"));
         }
@@ -390,7 +521,10 @@ pub fn validate_against_schema(c: &AppOptions, errors: &mut Vec<String>, warning
         errors.push(e);
     }
     if c.admin.token.is_empty() {
-        warnings.push("admin.token: пусто - панель недоступна до перезапуска (токен будет сгенерирован)".into());
+        warnings.push(
+            "admin.token: пусто - панель недоступна до перезапуска (токен будет сгенерирован)"
+                .into(),
+        );
     } else if !crab_core::config::is_valid_admin_token(&c.admin.token) {
         errors.push("admin.token: допустимы только A-Z, a-z, 0-9, длина 12-64".into());
     }
@@ -415,9 +549,28 @@ mod tests {
     #[test]
     fn admin_group_and_rules() {
         let s = get();
-        let g = s["groups"].as_array().unwrap().iter().find(|g| g["id"] == "admin").unwrap().clone();
-        let keys: Vec<&str> = g["fields"].as_array().unwrap().iter().map(|f| f["key"].as_str().unwrap()).collect();
-        assert_eq!(keys, ["admin.enable", "admin.path", "admin.token", "admin.sessionHours"]);
+        let g = s["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == "admin")
+            .unwrap()
+            .clone();
+        let keys: Vec<&str> = g["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "admin.enable",
+                "admin.path",
+                "admin.token",
+                "admin.sessionHours"
+            ]
+        );
         assert_eq!(g["fields"][2]["sensitive"], true);
 
         let mut c = AppOptions::default();
@@ -437,8 +590,19 @@ mod tests {
     #[test]
     fn waf_group_and_rules() {
         let s = get();
-        let g = s["groups"].as_array().unwrap().iter().find(|g| g["id"] == "waf").unwrap().clone();
-        let keys: Vec<&str> = g["fields"].as_array().unwrap().iter().map(|f| f["key"].as_str().unwrap()).collect();
+        let g = s["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == "waf")
+            .unwrap()
+            .clone();
+        let keys: Vec<&str> = g["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["key"].as_str().unwrap())
+            .collect();
         assert!(keys.contains(&"waf.rateLimit.perMinute") && keys.contains(&"waf.blockUserAgents"));
 
         let mut c = AppOptions::default();
@@ -454,7 +618,10 @@ mod tests {
         assert_eq!(e.len(), 6, "{e:?}");
         assert!(e[0].starts_with("waf.historySize"));
         assert!(e[1].starts_with("waf.rateLimit.perMinute"));
-        assert!(e[4].starts_with("waf.blockUserAgents: некорректный regex «(unclosed»"), "{e:?}");
+        assert!(
+            e[4].starts_with("waf.blockUserAgents: некорректный regex «(unclosed»"),
+            "{e:?}"
+        );
         assert_eq!(w, vec!["waf.trapPaths: «wp-admin» должен начинаться с /"]);
     }
 
@@ -464,7 +631,10 @@ mod tests {
         let groups = s["groups"].as_array().unwrap();
         assert_eq!(groups[0]["id"], "server");
         assert!(groups[1]["description"].is_null());
-        assert!(groups[0]["fields"][0].as_object().unwrap().contains_key("min"));
+        assert!(groups[0]["fields"][0]
+            .as_object()
+            .unwrap()
+            .contains_key("min"));
         assert_eq!(groups[0]["fields"][1]["max"], 65535);
         let trackers = groups.last().unwrap()["trackers"].as_array().unwrap();
         assert_eq!(trackers.len(), 25);
@@ -494,7 +664,13 @@ mod tests {
         c.admin.token = "Z0mt0N7r2hoUM2TuOk".into();
         let (mut e, mut w) = (vec![], vec![]);
         validate_against_schema(&c, &mut e, &mut w);
-        assert_eq!(e, vec!["tracksmod: допустимы только 0 или 1", "search.mergeV1: допустимы auto, true, false"]);
+        assert_eq!(
+            e,
+            vec![
+                "tracksmod: допустимы только 0 или 1",
+                "search.mergeV1: допустимы auto, true, false"
+            ]
+        );
         assert_eq!(
             w,
             vec![

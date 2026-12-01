@@ -27,12 +27,22 @@ static STARTUP: Once = Once::new();
 pub fn startup_init() {
     STARTUP.call_once(|| {
         let sw = Instant::now();
-        log::info(cat::TRACKS, format!("startup init / {}", Local::now().format("%Y-%m-%d %H:%M:%S")));
+        log::info(
+            cat::TRACKS,
+            format!(
+                "startup init / {}",
+                Local::now().format("%Y-%m-%d %H:%M:%S")
+            ),
+        );
         stats_cache::try_load_stats_cache_on_startup();
         index::load_tracks_index();
         log::info(
             cat::TRACKS,
-            format!("startup init done / index={} / {:.1}s", index::track_index_count(), sw.elapsed().as_secs_f64()),
+            format!(
+                "startup init done / index={} / {:.1}s",
+                index::track_index_count(),
+                sw.elapsed().as_secs_f64()
+            ),
         );
         index::schedule_index_rebuild_if_needed();
         index::start_index_persist_loop();

@@ -24,29 +24,52 @@ pub fn clean_title_for_search(title: &str) -> String {
     let mut t = title.trim().to_string();
 
     t = rx::replace(&t, r"\[[^\]]*\]", " ");
-    let series = crab_core::rx::captures_i(&t, r"^(.+?)\s+S\d{1,2}E\d{1,2}\b").and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+    let series = crab_core::rx::captures_i(&t, r"^(.+?)\s+S\d{1,2}E\d{1,2}\b")
+        .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
     match series {
         Some(s) if !s.is_empty() => t = s.trim().to_string(),
         _ => {
-            if let Some(idx) = rx::captures(&t, r"[\(\[](\d{4})[\)\]]").and_then(|c| c.get(0).map(|m| m.start())) {
+            if let Some(idx) =
+                rx::captures(&t, r"[\(\[](\d{4})[\)\]]").and_then(|c| c.get(0).map(|m| m.start()))
+            {
                 if idx > 0 {
                     t = t[..idx].to_string();
                 }
             }
-            t = crab_core::rx::replace_i(&t, r"\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b", "");
+            t = crab_core::rx::replace_i(
+                &t,
+                r"\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b",
+                "",
+            );
             t = crab_core::rx::replace_i(&t, r"\b(Сезон|Season)\s*\d{1,2}(?!\d).*$", "");
         }
     }
 
     t = crab_core::rx::replace_i(&t, r"\b(2160p|1080p|720p|480p)\b", "");
     t = crab_core::rx::replace_i(&t, r"\b(HDR10?|DV|HDR|SDR|10bit)\b", "");
-    t = crab_core::rx::replace_i(&t, r"\b(WEB[-\s]?DL|WEB[-\s]?Rip|WEB\b|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b", "");
-    t = crab_core::rx::replace_i(&t, r"\b(x264|x265|xvid|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b", "");
-    t = crab_core::rx::replace_i(&t, r"\b(AMZN|NF|DS4K|DD\s*5\s*1|DD5\.?1|DDPA|DDP5\.?1|Atmos|DDP?\s*5\.?1|playWEB)\b", "");
+    t = crab_core::rx::replace_i(
+        &t,
+        r"\b(WEB[-\s]?DL|WEB[-\s]?Rip|WEB\b|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b",
+        "",
+    );
+    t = crab_core::rx::replace_i(
+        &t,
+        r"\b(x264|x265|xvid|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b",
+        "",
+    );
+    t = crab_core::rx::replace_i(
+        &t,
+        r"\b(AMZN|NF|DS4K|DD\s*5\s*1|DD5\.?1|DDPA|DDP5\.?1|Atmos|DDP?\s*5\.?1|playWEB)\b",
+        "",
+    );
     t = crab_core::rx::replace_i(&t, r"\b(ESub|Sub)\b", "");
     t = rx::replace(&t, r"\.", " ");
     t = rx::replace(&t, r"[\[\]\|]", " ");
-    t = trim_end_chars(rx::replace(&t, r"\s{2,}", " ").trim(), &[' ', '/', '-', '|']).to_string();
+    t = trim_end_chars(
+        rx::replace(&t, r"\s{2,}", " ").trim(),
+        &[' ', '/', '-', '|'],
+    )
+    .to_string();
     t = crab_core::rx::replace_i(&t, r"[.\s]+-\s*[A-Za-z0-9][A-Za-z0-9.-]*$", "");
     t = trim_end_chars(t.trim(), &[' ', '-']).to_string();
     if t.trim().is_empty() {
@@ -61,7 +84,9 @@ pub fn parse_name_and_year(title: &str) -> (Option<String>, i32) {
     if title.trim().is_empty() {
         return (None, 0);
     }
-    let mut name = rx::replace(title.trim(), r"\s+\|\s+[^|]+$", "").trim().to_string();
+    let mut name = rx::replace(title.trim(), r"\s+\|\s+[^|]+$", "")
+        .trim()
+        .to_string();
     if name.trim().is_empty() {
         return (None, 0);
     }
@@ -80,7 +105,9 @@ pub fn parse_name_and_year(title: &str) -> (Option<String>, i32) {
         let ym = rx::group(&name, r"\b(19|20)\d{2}\b", 0);
         if let Ok(y2) = ym.parse::<i32>() {
             relased = y2;
-            name = rx::replace(&name, r"\b(19|20)\d{2}\b", "").trim().to_string();
+            name = rx::replace(&name, r"\b(19|20)\d{2}\b", "")
+                .trim()
+                .to_string();
         }
     }
     let name = clean_title_for_search(&name);
@@ -101,7 +128,9 @@ pub fn build_title_for_filedb(original_title: &str) -> String {
     t = crab_core::rx::replace_i(&t, r"\b1080p\b", "1080p");
     t = crab_core::rx::replace_i(&t, r"\b720p\b", "720p");
     t = crab_core::rx::replace_i(&t, r"\.(HDR10?)\b", " $1");
-    if crab_core::rx::is_match_i(&t, r"(dolby\s*vision|10-?bit)") && !crab_core::rx::is_match_i(&t, r"(\.|\[|,| )hdr") {
+    if crab_core::rx::is_match_i(&t, r"(dolby\s*vision|10-?bit)")
+        && !crab_core::rx::is_match_i(&t, r"(\.|\[|,| )hdr")
+    {
         t.push_str(" HDR");
     }
     t
@@ -113,7 +142,11 @@ pub fn map_to_torrent_details(h: &KnabenHit) -> Option<TorrentDetails> {
     }
     let types = types_from_category_id(h.category_id.as_deref());
 
-    let mut url = if !h.details.trim().is_empty() { h.details.clone() } else { h.link.clone() };
+    let mut url = if !h.details.trim().is_empty() {
+        h.details.clone()
+    } else {
+        h.link.clone()
+    };
     if url.trim().is_empty() && !h.id.trim().is_empty() {
         url = format!("https://knaben.xyz/?id={}", h.id);
     }
@@ -122,7 +155,9 @@ pub fn map_to_torrent_details(h: &KnabenHit) -> Option<TorrentDetails> {
     }
 
     let mut title = html_decode(h.title.trim());
-    let create_time = parse_date(&h.date).or_else(|| parse_date(&h.last_seen)).unwrap_or_else(Utc::now);
+    let create_time = parse_date(&h.date)
+        .or_else(|| parse_date(&h.last_seen))
+        .unwrap_or_else(Utc::now);
     let update_time = parse_date(&h.last_seen).unwrap_or(create_time);
     let (name, relased) = parse_name_and_year(&title);
     let name = name.unwrap_or_default();
@@ -138,8 +173,16 @@ pub fn map_to_torrent_details(h: &KnabenHit) -> Option<TorrentDetails> {
     t.sizeName = format_size(h.bytes);
     t.createTime = create_time;
     t.updateTime = update_time;
-    t.magnet = if h.magnet_url.trim().is_empty() { String::new() } else { h.magnet_url.clone() };
-    t._sn = if h.magnet_url.trim().is_empty() && !h.link.trim().is_empty() { h.link.clone() } else { String::new() };
+    t.magnet = if h.magnet_url.trim().is_empty() {
+        String::new()
+    } else {
+        h.magnet_url.clone()
+    };
+    t._sn = if h.magnet_url.trim().is_empty() && !h.link.trim().is_empty() {
+        h.link.clone()
+    } else {
+        String::new()
+    };
     t.originalname = name.clone();
     t.name = name;
     t.relased = relased;

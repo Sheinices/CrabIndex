@@ -9,7 +9,10 @@ use crab_trackers_d::viruseproject::{categories, parser};
 const HOST: &str = "https://viruseproject.tv";
 
 fn browse_fixture_cases() -> Vec<(&'static str, String, &'static [&'static str])> {
-    let mut v: Vec<_> = categories::MAP.iter().map(|c| (c.slug, format!("browse_{}.html", c.slug), c.types)).collect();
+    let mut v: Vec<_> = categories::MAP
+        .iter()
+        .map(|c| (c.slug, format!("browse_{}.html", c.slug), c.types))
+        .collect();
     v.sort_by(|a, b| a.0.cmp(b.0));
     v
 }
@@ -18,7 +21,10 @@ fn browse_fixture_cases() -> Vec<(&'static str, String, &'static [&'static str])
 fn categories_cover_expected_slugs() {
     assert_eq!(categories::MAP.len(), 5);
     assert_eq!(parser::try_get_types("movies"), Some(&["movie"][..]));
-    assert_eq!(parser::try_get_types("documentary"), Some(&["docuserial", "documovie"][..]));
+    assert_eq!(
+        parser::try_get_types("documentary"),
+        Some(&["docuserial", "documovie"][..])
+    );
     assert_eq!(parser::get_page_step("movies"), 10);
     assert_eq!(parser::get_page_step("cartoons"), 6);
     assert_eq!(parser::get_page_step("unknown"), 10);
@@ -47,7 +53,11 @@ fn parse_detail_html_fixture_yields_one_record_per_quality() {
     let html = support::read("Viruseproject/detail_sample.html");
     let post_url = format!("{HOST}/releases/serials/shugar-sugar-sezon-2");
     let torrents = parser::parse_detail_html(&html, &post_url, HOST, &["serial"]);
-    assert!(torrents.len() >= 2, "expected >=2 quality records, got {}", torrents.len());
+    assert!(
+        torrents.len() >= 2,
+        "expected >=2 quality records, got {}",
+        torrents.len()
+    );
     for t in &torrents {
         assert_eq!(t.t.trackerName, "viruseproject");
         assert_eq!(t.t.types, vec!["serial".to_string()]);
@@ -66,7 +76,10 @@ fn parse_detail_html_fixture_yields_one_record_per_quality() {
     assert_eq!(first.t.relased, 2026);
     assert_eq!(first.t.videotype, "WEBRip");
     assert!(first.t.title.contains("[WEBRip]"));
-    let hd = torrents.iter().find(|t| t.t.quality == 1080).expect("1080p record");
+    let hd = torrents
+        .iter()
+        .find(|t| t.t.quality == 1080)
+        .expect("1080p record");
     assert!(hd.t.title.contains("[1080p]"));
 }
 
@@ -75,7 +88,13 @@ fn detect_last_page_from_pagination_end() {
     let html = support::read("Viruseproject/browse_movies.html");
     assert!(parser::detect_last_page(&html, 10) >= 2);
     assert_eq!(parser::detect_last_page("", 10), 1);
-    assert_eq!(parser::detect_last_page(r#"<li class="pagination-end"><a href="/releases/movies?start=20">end</a></li>"#, 10), 3);
+    assert_eq!(
+        parser::detect_last_page(
+            r#"<li class="pagination-end"><a href="/releases/movies?start=20">end</a></li>"#,
+            10
+        ),
+        3
+    );
 }
 
 #[test]
@@ -87,17 +106,36 @@ fn extract_post_urls_empty_returns_empty() {
 #[test]
 fn parse_detail_html_empty_returns_empty() {
     assert!(parser::parse_detail_html("", &format!("{HOST}/x"), HOST, &["movie"]).is_empty());
-    assert!(parser::parse_detail_html("<html></html>", &format!("{HOST}/x"), HOST, &["movie"]).is_empty());
+    assert!(
+        parser::parse_detail_html("<html></html>", &format!("{HOST}/x"), HOST, &["movie"])
+            .is_empty()
+    );
 }
 
 #[test]
 fn parse_names_cases() {
     let cases = [
-        ("Ведьмак: Сирены глубин / The Witcher: Sirens of the Deep / 2025", "Ведьмак: Сирены глубин", "The Witcher: Sirens of the Deep"),
+        (
+            "Ведьмак: Сирены глубин / The Witcher: Sirens of the Deep / 2025",
+            "Ведьмак: Сирены глубин",
+            "The Witcher: Sirens of the Deep",
+        ),
         ("Вершина / Apex / 2026", "Вершина", "Apex"),
-        ("Соперники / Rivals / сезон 2 / 1-3 из 12", "Соперники", "Rivals"),
-        ("Адская Кухня 11 (Hell's Kitchen 11)", "Адская Кухня 11", "Hell's Kitchen 11"),
-        ("Шествие смерти (Death Parade)", "Шествие смерти", "Death Parade"),
+        (
+            "Соперники / Rivals / сезон 2 / 1-3 из 12",
+            "Соперники",
+            "Rivals",
+        ),
+        (
+            "Адская Кухня 11 (Hell's Kitchen 11)",
+            "Адская Кухня 11",
+            "Hell's Kitchen 11",
+        ),
+        (
+            "Шествие смерти (Death Parade)",
+            "Шествие смерти",
+            "Death Parade",
+        ),
         ("Фоллаут / Fallout / сезон 2", "Фоллаут", "Fallout"),
     ];
     for (raw, ru, en) in cases {
@@ -116,6 +154,10 @@ fn parse_russian_date_cases() {
     ];
     for (raw, y, m, d) in cases {
         let got = parser::parse_russian_date(raw);
-        assert_eq!((got.year(), got.month(), got.day(), got.hour(), got.minute()), (y, m, d, 0, 0), "{raw}");
+        assert_eq!(
+            (got.year(), got.month(), got.day(), got.hour(), got.minute()),
+            (y, m, d, 0, 0),
+            "{raw}"
+        );
     }
 }

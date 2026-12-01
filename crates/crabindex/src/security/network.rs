@@ -28,7 +28,10 @@ impl RequestNetwork {
         let mut scheme = "http".to_string();
         if is_loopback(peer) {
             // Forward limit 1: only the right-most X-Forwarded-For entry is consumed.
-            if let Some(ip) = header_values(headers, "x-forwarded-for").last().and_then(|v| parse_ip_lenient(v)) {
+            if let Some(ip) = header_values(headers, "x-forwarded-for")
+                .last()
+                .and_then(|v| parse_ip_lenient(v))
+            {
                 remote_ip = Some(ip);
             }
             if let Some(p) = header_values(headers, "x-forwarded-proto").last() {
@@ -37,12 +40,20 @@ impl RequestNetwork {
                 }
             }
         }
-        RequestNetwork { peer_ip: peer, remote_ip, scheme }
+        RequestNetwork {
+            peer_ip: peer,
+            remote_ip,
+            scheme,
+        }
     }
 
     /// Context without any proxy processing (peer = remote).
     pub fn direct(peer: Option<IpAddr>) -> Self {
-        RequestNetwork { peer_ip: peer, remote_ip: peer, scheme: "http".into() }
+        RequestNetwork {
+            peer_ip: peer,
+            remote_ip: peer,
+            scheme: "http".into(),
+        }
     }
 }
 
@@ -52,7 +63,11 @@ fn header_values(headers: &HeaderMap, name: &str) -> Vec<String> {
         .get_all(name)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>())
+        .flat_map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .collect::<Vec<_>>()
+        })
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -66,7 +81,9 @@ fn parse_ip_lenient(s: &str) -> Option<IpAddr> {
     if let Ok(sa) = s.parse::<SocketAddr>() {
         return Some(sa.ip());
     }
-    s.strip_prefix('[').and_then(|x| x.strip_suffix(']')).and_then(|x| x.parse::<IpAddr>().ok())
+    s.strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .and_then(|x| x.parse::<IpAddr>().ok())
 }
 
 fn unmap(ip: IpAddr) -> IpAddr {
@@ -93,11 +110,16 @@ pub fn is_local_or_private(ip: Option<IpAddr>) -> bool {
         None => false,
         Some(IpAddr::V4(v4)) => {
             let b = v4.octets();
-            b[0] == 127 || b[0] == 10 || (b[0] == 172 && (16..=31).contains(&b[1])) || (b[0] == 192 && b[1] == 168)
+            b[0] == 127
+                || b[0] == 10
+                || (b[0] == 172 && (16..=31).contains(&b[1]))
+                || (b[0] == 192 && b[1] == 168)
         }
         Some(IpAddr::V6(v6)) => {
             let b = v6.octets();
-            v6 == Ipv6Addr::LOCALHOST || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) || (b[0] & 0xfe) == 0xfc
+            v6 == Ipv6Addr::LOCALHOST
+                || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80)
+                || (b[0] & 0xfe) == 0xfc
         }
     }
 }
@@ -178,7 +200,10 @@ pub(crate) mod tests {
     pub(crate) fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
         for (k, v) in pairs {
-            h.append(HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap());
+            h.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
         }
         h
     }
@@ -235,7 +260,10 @@ pub(crate) mod tests {
 
     #[test]
     fn xff_applied_only_from_loopback_peer() {
-        let h = headers(&[("X-Forwarded-For", "10.0.0.1, 8.8.4.4"), ("X-Forwarded-Proto", "https")]);
+        let h = headers(&[
+            ("X-Forwarded-For", "10.0.0.1, 8.8.4.4"),
+            ("X-Forwarded-Proto", "https"),
+        ]);
         let n = RequestNetwork::capture(ip("127.0.0.1"), &h);
         assert_eq!(n.remote_ip, ip("8.8.4.4"));
         assert_eq!(n.scheme, "https");

@@ -32,24 +32,33 @@ mod iso_serde {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::Error> {
         let s = String::deserialize(d)?;
-        DateTime::parse_from_rfc3339(s.trim()).map(|t| t.with_timezone(&Utc)).map_err(serde::de::Error::custom)
+        DateTime::parse_from_rfc3339(s.trim())
+            .map(|t| t.with_timezone(&Utc))
+            .map_err(serde::de::Error::custom)
     }
 
     pub mod opt {
         use super::*;
 
-        pub fn serialize<S: Serializer>(t: &Option<DateTime<Utc>>, s: S) -> Result<S::Ok, S::Error> {
+        pub fn serialize<S: Serializer>(
+            t: &Option<DateTime<Utc>>,
+            s: S,
+        ) -> Result<S::Ok, S::Error> {
             match t {
                 Some(t) => s.serialize_str(&iso(t)),
                 None => s.serialize_none(),
             }
         }
 
-        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> {
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<DateTime<Utc>>, D::Error> {
             let s = Option::<String>::deserialize(d)?;
             match s.as_deref().map(str::trim) {
                 None | Some("") => Ok(None),
-                Some(s) => DateTime::parse_from_rfc3339(s).map(|t| Some(t.with_timezone(&Utc))).map_err(serde::de::Error::custom),
+                Some(s) => DateTime::parse_from_rfc3339(s)
+                    .map(|t| Some(t.with_timezone(&Utc)))
+                    .map_err(serde::de::Error::custom),
             }
         }
     }
@@ -188,7 +197,9 @@ pub struct Lists {
 fn bot_rules_from(entries: Vec<ListEntry>, now: DateTime<Utc>) -> Vec<ListEntry> {
     let mut out: Vec<ListEntry> = Vec::new();
     for mut e in entries {
-        let Ok(v) = bots::parse_rule(&e.value) else { continue };
+        let Ok(v) = bots::parse_rule(&e.value) else {
+            continue;
+        };
         if !entry_active(&e, now) || out.iter().any(|x| x.value.eq_ignore_ascii_case(&v)) {
             continue;
         }
@@ -203,8 +214,13 @@ fn bot_rules_from(entries: Vec<ListEntry>, now: DateTime<Utc>) -> Vec<ListEntry>
 fn domains_from(entries: Vec<ListEntry>, now: DateTime<Utc>) -> Vec<ListEntry> {
     let mut out: Vec<ListEntry> = Vec::new();
     for mut e in entries {
-        let Ok(d) = domains::parse_rule(&e.value) else { continue };
-        if domains::builtin_blocked(&d).is_some() || !entry_active(&e, now) || out.iter().any(|x| x.value == d) {
+        let Ok(d) = domains::parse_rule(&e.value) else {
+            continue;
+        };
+        if domains::builtin_blocked(&d).is_some()
+            || !entry_active(&e, now)
+            || out.iter().any(|x| x.value == d)
+        {
             continue;
         }
         e.value = d;
@@ -216,7 +232,9 @@ fn domains_from(entries: Vec<ListEntry>, now: DateTime<Utc>) -> Vec<ListEntry> {
 fn rules_from(entries: Vec<ListEntry>, now: DateTime<Utc>) -> Vec<Rule> {
     let mut out: Vec<Rule> = Vec::new();
     for mut e in entries {
-        let Some(net) = IpNet::parse(&e.value) else { continue };
+        let Some(net) = IpNet::parse(&e.value) else {
+            continue;
+        };
         e.value = net.to_string();
         let r = Rule { entry: e, net };
         if r.active(now) && !out.iter().any(|x| x.net == net) {
@@ -231,7 +249,9 @@ impl Lists {
     pub fn from_file(f: WafFile, now: DateTime<Utc>) -> Lists {
         let mut bans = HashMap::new();
         for mut b in f.bans {
-            let Ok(ip) = b.ip.trim().parse::<IpAddr>().map(unmap) else { continue };
+            let Ok(ip) = b.ip.trim().parse::<IpAddr>().map(unmap) else {
+                continue;
+            };
             if b.expires > now {
                 b.ip = ip.to_string();
                 bans.insert(ip, b);
@@ -244,7 +264,11 @@ impl Lists {
             domain_blacklist: domains_from(f.domain_blacklist, now),
             domain_whitelist: domains_from(f.domain_whitelist, now),
             bot_block_categories: {
-                let mut v: Vec<Category> = f.bot_block_categories.iter().filter_map(|c| Category::parse(c)).collect();
+                let mut v: Vec<Category> = f
+                    .bot_block_categories
+                    .iter()
+                    .filter_map(|c| Category::parse(c))
+                    .collect();
                 v.sort();
                 v.dedup();
                 v
@@ -264,7 +288,11 @@ impl Lists {
             bans,
             domain_blacklist: self.domain_blacklist.clone(),
             domain_whitelist: self.domain_whitelist.clone(),
-            bot_block_categories: self.bot_block_categories.iter().map(|c| c.id().to_string()).collect(),
+            bot_block_categories: self
+                .bot_block_categories
+                .iter()
+                .map(|c| c.id().to_string())
+                .collect(),
             bot_blocked: self.bot_blocked.clone(),
             bot_allowed: self.bot_allowed.clone(),
             robots_disallow: self.robots_disallow,
@@ -286,7 +314,9 @@ impl Lists {
     }
 
     pub fn in_list(&self, kind: ListKind, ip: IpAddr, now: DateTime<Utc>) -> bool {
-        self.list(kind).iter().any(|r| r.active(now) && r.net.contains(ip))
+        self.list(kind)
+            .iter()
+            .any(|r| r.active(now) && r.net.contains(ip))
     }
 
     pub fn domains(&self, kind: DomainKind) -> &Vec<ListEntry> {
@@ -305,12 +335,26 @@ impl Lists {
 
     /// `host` (normalised) is covered by an active entry of the admin domain list.
     pub fn domain_in(&self, kind: DomainKind, host: &str, now: DateTime<Utc>) -> bool {
-        self.domains(kind).iter().any(|e| entry_active(e, now) && domains::domain_matches(host, &e.value))
+        self.domains(kind)
+            .iter()
+            .any(|e| entry_active(e, now) && domains::domain_matches(host, &e.value))
     }
 
     /// Add or replace (same domain) a canonical domain entry.
-    pub fn upsert_domain(&mut self, kind: DomainKind, domain: String, comment: String, expires: Option<DateTime<Utc>>, now: DateTime<Utc>) {
-        let entry = ListEntry { value: domain, comment, created: whole_secs(now), expires: expires.map(whole_secs) };
+    pub fn upsert_domain(
+        &mut self,
+        kind: DomainKind,
+        domain: String,
+        comment: String,
+        expires: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
+        let entry = ListEntry {
+            value: domain,
+            comment,
+            created: whole_secs(now),
+            expires: expires.map(whole_secs),
+        };
         let list = self.domains_mut(kind);
         match list.iter_mut().find(|e| e.value == entry.value) {
             Some(e) => *e = entry,
@@ -334,15 +378,31 @@ impl Lists {
 
     /// Add or replace (same value, case-insensitive) a bot rule; the same value is removed from
     /// the opposite list so the latest decision wins.
-    pub fn upsert_bot(&mut self, kind: BotList, value: String, comment: String, expires: Option<DateTime<Utc>>, now: DateTime<Utc>) {
+    pub fn upsert_bot(
+        &mut self,
+        kind: BotList,
+        value: String,
+        comment: String,
+        expires: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
         let other = match kind {
             BotList::Blocked => BotList::Allowed,
             BotList::Allowed => BotList::Blocked,
         };
-        self.bot_list_mut(other).retain(|e| !e.value.eq_ignore_ascii_case(&value));
-        let entry = ListEntry { value, comment, created: whole_secs(now), expires: expires.map(whole_secs) };
+        self.bot_list_mut(other)
+            .retain(|e| !e.value.eq_ignore_ascii_case(&value));
+        let entry = ListEntry {
+            value,
+            comment,
+            created: whole_secs(now),
+            expires: expires.map(whole_secs),
+        };
         let list = self.bot_list_mut(kind);
-        match list.iter_mut().find(|e| e.value.eq_ignore_ascii_case(&entry.value)) {
+        match list
+            .iter_mut()
+            .find(|e| e.value.eq_ignore_ascii_case(&entry.value))
+        {
             Some(e) => *e = entry,
             None => list.push(entry),
         }
@@ -377,12 +437,18 @@ impl Lists {
 
     /// Would a request with this User-Agent be refused as a bot? `hit` is its classification,
     /// `ua_lower` the lowercased User-Agent. `botAllowed` wins over everything.
-    pub fn bot_blocked(&self, hit: Option<&bots::BotHit>, ua_lower: &str, now: DateTime<Utc>) -> bool {
+    pub fn bot_blocked(
+        &self,
+        hit: Option<&bots::BotHit>,
+        ua_lower: &str,
+        now: DateTime<Utc>,
+    ) -> bool {
         let m = |e: &ListEntry| entry_active(e, now) && bots::rule_matches(&e.value, hit, ua_lower);
         if self.bot_allowed.iter().any(&m) {
             return false;
         }
-        hit.is_some_and(|h| self.bot_block_categories.contains(&h.category)) || self.bot_blocked.iter().any(&m)
+        hit.is_some_and(|h| self.bot_block_categories.contains(&h.category))
+            || self.bot_blocked.iter().any(&m)
     }
 
     /// Active ban of `ip` (expiry), if any.
@@ -391,8 +457,20 @@ impl Lists {
     }
 
     /// Add or replace (same network) an entry.
-    pub fn upsert(&mut self, kind: ListKind, net: IpNet, comment: String, expires: Option<DateTime<Utc>>, now: DateTime<Utc>) {
-        let entry = ListEntry { value: net.to_string(), comment, created: whole_secs(now), expires: expires.map(whole_secs) };
+    pub fn upsert(
+        &mut self,
+        kind: ListKind,
+        net: IpNet,
+        comment: String,
+        expires: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
+        let entry = ListEntry {
+            value: net.to_string(),
+            comment,
+            created: whole_secs(now),
+            expires: expires.map(whole_secs),
+        };
         let list = self.list_mut(kind);
         match list.iter_mut().find(|r| r.net == net) {
             Some(r) => r.entry = entry,
@@ -408,7 +486,13 @@ impl Lists {
     }
 
     /// Ban `ip` until `expires` (an existing longer ban is kept). Returns true when changed.
-    pub fn ban(&mut self, ip: IpAddr, reason: &str, expires: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    pub fn ban(
+        &mut self,
+        ip: IpAddr,
+        reason: &str,
+        expires: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> bool {
         let ip = unmap(ip);
         let (expires, now) = (whole_secs(expires), whole_secs(now));
         if let Some(b) = self.bans.get(&ip) {
@@ -416,15 +500,37 @@ impl Lists {
                 return false;
             }
         }
-        self.bans.insert(ip, BanEntry { ip: ip.to_string(), reason: reason.to_string(), created: now, expires });
+        self.bans.insert(
+            ip,
+            BanEntry {
+                ip: ip.to_string(),
+                reason: reason.to_string(),
+                created: now,
+                expires,
+            },
+        );
         true
     }
 
     /// Replace a ban unconditionally (manual bans may shorten an existing one).
-    pub fn set_ban(&mut self, ip: IpAddr, reason: &str, expires: DateTime<Utc>, now: DateTime<Utc>) {
+    pub fn set_ban(
+        &mut self,
+        ip: IpAddr,
+        reason: &str,
+        expires: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) {
         let ip = unmap(ip);
         let (expires, now) = (whole_secs(expires), whole_secs(now));
-        self.bans.insert(ip, BanEntry { ip: ip.to_string(), reason: reason.to_string(), created: now, expires });
+        self.bans.insert(
+            ip,
+            BanEntry {
+                ip: ip.to_string(),
+                reason: reason.to_string(),
+                created: now,
+                expires,
+            },
+        );
     }
 
     pub fn unban(&mut self, ip: IpAddr) -> bool {
@@ -433,16 +539,33 @@ impl Lists {
 
     /// Any entry or ban past its expiry?
     pub fn has_expired(&self, now: DateTime<Utc>) -> bool {
-        self.blacklist.iter().chain(self.whitelist.iter()).any(|r| !r.active(now))
+        self.blacklist
+            .iter()
+            .chain(self.whitelist.iter())
+            .any(|r| !r.active(now))
             || self.bans.values().any(|b| b.expires <= now)
-            || self.domain_blacklist.iter().chain(self.domain_whitelist.iter()).any(|e| !entry_active(e, now))
-            || self.bot_blocked.iter().chain(self.bot_allowed.iter()).any(|e| !entry_active(e, now))
+            || self
+                .domain_blacklist
+                .iter()
+                .chain(self.domain_whitelist.iter())
+                .any(|e| !entry_active(e, now))
+            || self
+                .bot_blocked
+                .iter()
+                .chain(self.bot_allowed.iter())
+                .any(|e| !entry_active(e, now))
     }
 
     /// Drop expired entries and bans; true when anything was removed.
     pub fn prune(&mut self, now: DateTime<Utc>) -> bool {
         let count = |l: &Lists| {
-            l.blacklist.len() + l.whitelist.len() + l.bans.len() + l.domain_blacklist.len() + l.domain_whitelist.len() + l.bot_blocked.len() + l.bot_allowed.len()
+            l.blacklist.len()
+                + l.whitelist.len()
+                + l.bans.len()
+                + l.domain_blacklist.len()
+                + l.domain_whitelist.len()
+                + l.bot_blocked.len()
+                + l.bot_allowed.len()
         };
         let before = count(self);
         self.blacklist.retain(|r| r.active(now));
@@ -460,7 +583,8 @@ impl Lists {
 pub fn load(path: &std::path::Path) -> Result<WafFile, String> {
     match std::fs::read_to_string(path) {
         Ok(s) if s.trim().is_empty() => Ok(WafFile::default()),
-        Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}')).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WafFile::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
@@ -485,8 +609,20 @@ mod tests {
         let now = Utc::now();
         let path = std::env::temp_dir().join(format!("crab-waf-store-{}.json", std::process::id()));
         let mut l = Lists::default();
-        l.upsert(ListKind::Blacklist, IpNet::parse("203.0.113.7").unwrap(), "bot".into(), None, now);
-        l.upsert(ListKind::Whitelist, IpNet::parse("198.51.100.9/24").unwrap(), "office".into(), Some(now + Duration::hours(1)), now);
+        l.upsert(
+            ListKind::Blacklist,
+            IpNet::parse("203.0.113.7").unwrap(),
+            "bot".into(),
+            None,
+            now,
+        );
+        l.upsert(
+            ListKind::Whitelist,
+            IpNet::parse("198.51.100.9/24").unwrap(),
+            "office".into(),
+            Some(now + Duration::hours(1)),
+            now,
+        );
         l.ban(ip("192.0.2.10"), "rate", now + Duration::minutes(15), now);
         save(&path, &l.to_file()).unwrap();
 
@@ -520,7 +656,10 @@ mod tests {
     #[test]
     fn domain_lists_round_trip_and_old_files_load() {
         let now = Utc::now();
-        let path = std::env::temp_dir().join(format!("crab-waf-store-domains-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "crab-waf-store-domains-{}.json",
+            std::process::id()
+        ));
         // a file written before the domain lists existed
         std::fs::write(&path, r#"{"blacklist":[{"value":"203.0.113.7","created":"2024-01-01T00:00:00Z"}],"whitelist":[],"bans":[]}"#).unwrap();
         let f = load(&path).unwrap();
@@ -528,10 +667,23 @@ mod tests {
         let mut l = Lists::from_file(f, now);
         assert_eq!(l.blacklist.len(), 1);
 
-        l.upsert_domain(DomainKind::Blacklist, "evil.example".into(), "spam".into(), None, now);
-        l.upsert_domain(DomainKind::Whitelist, "friend.example".into(), String::new(), Some(now + Duration::hours(1)), now);
+        l.upsert_domain(
+            DomainKind::Blacklist,
+            "evil.example".into(),
+            "spam".into(),
+            None,
+            now,
+        );
+        l.upsert_domain(
+            DomainKind::Whitelist,
+            "friend.example".into(),
+            String::new(),
+            Some(now + Duration::hours(1)),
+            now,
+        );
         save(&path, &l.to_file()).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["domainBlacklist"][0]["value"], "evil.example");
         assert_eq!(v["domainBlacklist"][0]["comment"], "spam");
         assert!(v["domainWhitelist"][0]["expires"].is_string());
@@ -540,7 +692,11 @@ mod tests {
         assert!(back.domain_in(DomainKind::Blacklist, "a.evil.example", now));
         assert!(!back.domain_in(DomainKind::Blacklist, "notevil.example", now));
         assert!(back.domain_in(DomainKind::Whitelist, "friend.example", now));
-        assert!(!back.domain_in(DomainKind::Whitelist, "friend.example", now + Duration::hours(2)));
+        assert!(!back.domain_in(
+            DomainKind::Whitelist,
+            "friend.example",
+            now + Duration::hours(2)
+        ));
 
         // hand-edited file: invalid, duplicate and builtin entries are dropped, pasted URLs canonicalised
         std::fs::write(
@@ -550,8 +706,20 @@ mod tests {
         )
         .unwrap();
         let back = Lists::from_file(load(&path).unwrap(), now);
-        assert_eq!(back.domain_whitelist.iter().map(|e| e.value.as_str()).collect::<Vec<_>>(), ["ok.example"]);
-        assert_eq!(back.domain_blacklist.iter().map(|e| e.value.as_str()).collect::<Vec<_>>(), ["bad.example"]);
+        assert_eq!(
+            back.domain_whitelist
+                .iter()
+                .map(|e| e.value.as_str())
+                .collect::<Vec<_>>(),
+            ["ok.example"]
+        );
+        assert_eq!(
+            back.domain_blacklist
+                .iter()
+                .map(|e| e.value.as_str())
+                .collect::<Vec<_>>(),
+            ["bad.example"]
+        );
         assert!(back.blacklist.is_empty());
 
         let mut back = back;
@@ -563,21 +731,40 @@ mod tests {
     #[test]
     fn bot_rules_round_trip_and_old_files_load() {
         let now = Utc::now();
-        let path = std::env::temp_dir().join(format!("crab-waf-store-bots-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("crab-waf-store-bots-{}.json", std::process::id()));
         // a file written before the bot rules existed
         std::fs::write(&path, r#"{"blacklist":[],"whitelist":[],"bans":[],"domainBlacklist":[],"domainWhitelist":[]}"#).unwrap();
         let f = load(&path).unwrap();
-        assert!(f.bot_block_categories.is_empty() && f.bot_blocked.is_empty() && f.bot_allowed.is_empty() && !f.robots_disallow);
+        assert!(
+            f.bot_block_categories.is_empty()
+                && f.bot_blocked.is_empty()
+                && f.bot_allowed.is_empty()
+                && !f.robots_disallow
+        );
         let mut l = Lists::from_file(f, now);
         assert!(!l.bot_rules_active());
 
         assert!(l.set_bot_category(Category::Seo, true));
         assert!(!l.set_bot_category(Category::Seo, true));
-        l.upsert_bot(BotList::Blocked, "MyScraper".into(), "парсер".into(), None, now);
-        l.upsert_bot(BotList::Allowed, "UptimeRobot".into(), String::new(), Some(now + Duration::hours(1)), now);
+        l.upsert_bot(
+            BotList::Blocked,
+            "MyScraper".into(),
+            "парсер".into(),
+            None,
+            now,
+        );
+        l.upsert_bot(
+            BotList::Allowed,
+            "UptimeRobot".into(),
+            String::new(),
+            Some(now + Duration::hours(1)),
+            now,
+        );
         l.robots_disallow = true;
         save(&path, &l.to_file()).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["botBlockCategories"][0], "seo");
         assert_eq!(v["botBlocked"][0]["value"], "MyScraper");
         assert!(v["botAllowed"][0]["expires"].is_string());
@@ -591,7 +778,13 @@ mod tests {
         assert!(back.bot_blocked(None, "myscraper/1.0", now));
         assert!(!back.bot_blocked(None, "mozilla/5.0", now));
         // moving a value to the other list removes it from the first one
-        back.upsert_bot(BotList::Allowed, "myscraper".into(), String::new(), None, now);
+        back.upsert_bot(
+            BotList::Allowed,
+            "myscraper".into(),
+            String::new(),
+            None,
+            now,
+        );
         assert!(back.bot_blocked.is_empty());
         assert!(!back.bot_blocked(None, "myscraper/1.0", now));
         assert!(back.remove_bot(BotList::Allowed, "MYSCRAPER"));
@@ -609,7 +802,13 @@ mod tests {
         .unwrap();
         let back = Lists::from_file(load(&path).unwrap(), now);
         assert_eq!(back.bot_block_categories, vec![Category::Ai]);
-        assert_eq!(back.bot_blocked.iter().map(|e| e.value.as_str()).collect::<Vec<_>>(), ["Foo Bot"]);
+        assert_eq!(
+            back.bot_blocked
+                .iter()
+                .map(|e| e.value.as_str())
+                .collect::<Vec<_>>(),
+            ["Foo Bot"]
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -617,10 +816,17 @@ mod tests {
     fn ban_keeps_longer_and_prunes() {
         let now = Utc::now();
         let mut l = Lists::default();
-        assert!(l.ban(ip("::ffff:192.0.2.1"), "trap", now + Duration::minutes(60), now));
+        assert!(l.ban(
+            ip("::ffff:192.0.2.1"),
+            "trap",
+            now + Duration::minutes(60),
+            now
+        ));
         assert!(!l.ban(ip("192.0.2.1"), "rate", now + Duration::minutes(5), now));
         assert_eq!(l.ban_of(ip("192.0.2.1"), now).unwrap().reason, "trap");
-        assert!(l.ban_of(ip("192.0.2.1"), now + Duration::minutes(61)).is_none());
+        assert!(l
+            .ban_of(ip("192.0.2.1"), now + Duration::minutes(61))
+            .is_none());
         assert!(!l.prune(now));
         assert!(l.prune(now + Duration::minutes(61)));
         assert!(l.bans.is_empty());

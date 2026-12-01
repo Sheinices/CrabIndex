@@ -14,7 +14,10 @@ pub mod lostfilm;
 
 /// One-time registration (id extractors). None of these trackers has a resumable ParseAll cycle.
 pub fn init() {
-    crab_core::fdb::register_id_extractor(lostfilm::parser::TRACKER, lostfilm::parser::stable_url_id);
+    crab_core::fdb::register_id_extractor(
+        lostfilm::parser::TRACKER,
+        lostfilm::parser::stable_url_id,
+    );
 }
 
 /// HTTP routes owned by this crate (paths registered in lowercase).

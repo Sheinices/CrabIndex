@@ -3,10 +3,10 @@
 
 //! `/dev/*` diagnostics, bulk maintenance and data migrations (access restricted by the server).
 
-pub mod diagnostics;
-pub mod maintenance;
 pub mod datacheck;
+pub mod diagnostics;
 pub mod fixall;
+pub mod maintenance;
 pub mod migrations;
 
 use axum::extract::Query;
@@ -52,7 +52,15 @@ macro_rules! fixing {
 fixing!(update_size, maintenance::update_size);
 async fn check_data(q: Q) -> Response {
     // `?trigger=cron` from Data/crontab, `manual` otherwise (the panel button, curl)
-    let trigger = if Params::from_query(q).str("trigger").map(|t| t.eq_ignore_ascii_case("cron")).unwrap_or(false) { "cron" } else { "manual" };
+    let trigger = if Params::from_query(q)
+        .str("trigger")
+        .map(|t| t.eq_ignore_ascii_case("cron"))
+        .unwrap_or(false)
+    {
+        "cron"
+    } else {
+        "manual"
+    };
     blocking_json(move || datacheck::run_with_trigger(trigger)).await
 }
 simple!(check_data_status, datacheck::status);
@@ -66,17 +74,47 @@ fixing!(fix_knaben_names, migrations::names::fix_knaben_names);
 fixing!(fix_bitru_names, migrations::names::fix_bitru_names);
 fixing!(fix_rudub_relased, migrations::names::fix_rudub_relased);
 fixing!(remove_null_values, migrations::cleanup::remove_null_values);
-fixing!(fix_empty_search_fields, migrations::cleanup::fix_empty_search_fields);
-fixing!(migrate_aniliberty_urls, migrations::aniliberty::migrate_urls);
-fixing!(remove_duplicate_aniliberty, migrations::aniliberty::remove_duplicates);
-fixing!(fix_animelayer_duplicates, migrations::animelayer::fix_duplicates);
-fixing!(fix_kinozal_domain_duplicates, migrations::domain_dups::fix_kinozal);
-fixing!(fix_rutracker_domain_duplicates, migrations::domain_dups::fix_rutracker);
-fixing!(fix_selezen_domain_duplicates, migrations::domain_dups::fix_selezen);
-fixing!(fix_ultradox_domain_duplicates, migrations::domain_dups::fix_ultradox);
+fixing!(
+    fix_empty_search_fields,
+    migrations::cleanup::fix_empty_search_fields
+);
+fixing!(
+    migrate_aniliberty_urls,
+    migrations::aniliberty::migrate_urls
+);
+fixing!(
+    remove_duplicate_aniliberty,
+    migrations::aniliberty::remove_duplicates
+);
+fixing!(
+    fix_animelayer_duplicates,
+    migrations::animelayer::fix_duplicates
+);
+fixing!(
+    fix_kinozal_domain_duplicates,
+    migrations::domain_dups::fix_kinozal
+);
+fixing!(
+    fix_rutracker_domain_duplicates,
+    migrations::domain_dups::fix_rutracker
+);
+fixing!(
+    fix_selezen_domain_duplicates,
+    migrations::domain_dups::fix_selezen
+);
+fixing!(
+    fix_ultradox_domain_duplicates,
+    migrations::domain_dups::fix_ultradox
+);
 fixing!(fix_serial_types, migrations::serial_types::fix_serial_types);
-fixing!(fix_rutracker_names, migrations::rutracker_names::fix_rutracker_names);
-fixing!(fix_slug_duplicates, migrations::slug_dups::fix_slug_duplicates);
+fixing!(
+    fix_rutracker_names,
+    migrations::rutracker_names::fix_rutracker_names
+);
+fixing!(
+    fix_slug_duplicates,
+    migrations::slug_dups::fix_slug_duplicates
+);
 
 async fn find_corrupt(q: Q) -> Response {
     let n = Params::from_query(q).i32("samplesize", 20);
@@ -100,7 +138,10 @@ async fn remove_bucket(q: Q) -> Response {
     let key = p.str("key").map(|s| s.to_string());
     let mn = p.str("migratename").map(|s| s.to_string());
     let mo = p.str("migrateoriginalname").map(|s| s.to_string());
-    blocking_json(move || migrations::cleanup::remove_bucket(key.as_deref(), mn.as_deref(), mo.as_deref())).await
+    blocking_json(move || {
+        migrations::cleanup::remove_bucket(key.as_deref(), mn.as_deref(), mo.as_deref())
+    })
+    .await
 }
 
 pub fn router() -> Router {
@@ -120,12 +161,30 @@ pub fn router() -> Router {
         .route("/dev/removebucket", any(remove_bucket))
         .route("/dev/fixemptysearchfields", any(fix_empty_search_fields))
         .route("/dev/migrateanilibertyurls", any(migrate_aniliberty_urls))
-        .route("/dev/removeduplicateaniliberty", any(remove_duplicate_aniliberty))
-        .route("/dev/fixanimelayerduplicates", any(fix_animelayer_duplicates))
-        .route("/dev/fixkinozaldomainduplicates", any(fix_kinozal_domain_duplicates))
-        .route("/dev/fixrutrackerdomainduplicates", any(fix_rutracker_domain_duplicates))
-        .route("/dev/fixselezendomainduplicates", any(fix_selezen_domain_duplicates))
-        .route("/dev/fixultradoxdomainduplicates", any(fix_ultradox_domain_duplicates))
+        .route(
+            "/dev/removeduplicateaniliberty",
+            any(remove_duplicate_aniliberty),
+        )
+        .route(
+            "/dev/fixanimelayerduplicates",
+            any(fix_animelayer_duplicates),
+        )
+        .route(
+            "/dev/fixkinozaldomainduplicates",
+            any(fix_kinozal_domain_duplicates),
+        )
+        .route(
+            "/dev/fixrutrackerdomainduplicates",
+            any(fix_rutracker_domain_duplicates),
+        )
+        .route(
+            "/dev/fixselezendomainduplicates",
+            any(fix_selezen_domain_duplicates),
+        )
+        .route(
+            "/dev/fixultradoxdomainduplicates",
+            any(fix_ultradox_domain_duplicates),
+        )
         .route("/dev/fixserialtypes", any(fix_serial_types))
         .route("/dev/fixrutrackernames", any(fix_rutracker_names))
         .route("/dev/fixslugduplicates", any(fix_slug_duplicates))

@@ -19,14 +19,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crab_core::config::FlareSolverrSettings;
 use crab_core::conf;
+use crab_core::config::FlareSolverrSettings;
 use crab_core::log::{self, cat};
 use crab_core::net::cf;
 
 use crate::cffetch::{self, Clearance};
-use crate::stats;
 use crate::json_util::{error_type_name, val_i32, val_str};
+use crate::stats;
 
 const SESSION_PREFIX: &str = "crabindex";
 
@@ -60,7 +60,11 @@ fn view() -> Option<View> {
     if !fs.enable || fs.url.trim().is_empty() {
         return None;
     }
-    let url = if cf::is_crawl_lane() && !fs.crawlUrl.trim().is_empty() { &fs.crawlUrl } else { &fs.url };
+    let url = if cf::is_crawl_lane() && !fs.crawlUrl.trim().is_empty() {
+        &fs.crawlUrl
+    } else {
+        &fs.url
+    };
     Some(View::with_url(fs, url))
 }
 
@@ -93,22 +97,30 @@ static SESSIONS: Lazy<DashMap<String, Arc<BrowserSession>>> = Lazy::new(DashMap:
 static SOLVER_GATES: Lazy<DashMap<String, Arc<tokio::sync::Mutex<()>>>> = Lazy::new(DashMap::new);
 static PENDING_DESTROYS: Lazy<DashMap<String, (String, String)>> = Lazy::new(DashMap::new);
 static RENEW_GATES: Lazy<DashMap<String, Arc<Semaphore>>> = Lazy::new(DashMap::new);
-static RENEWING: Lazy<DashMap<String, OwnedSemaphorePermit>> = Lazy::new(DashMap::new);
 static IDLE_TIMER: AtomicBool = AtomicBool::new(false);
 
-static CLIENT: Lazy<reqwest::Client> =
-    Lazy::new(|| reqwest::Client::builder().no_proxy().build().unwrap_or_else(|_| reqwest::Client::new()));
+static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
 
 const RENEW_WAIT_SECS: i64 = 100;
 
 fn solver_gate(url: &str) -> Arc<tokio::sync::Mutex<()>> {
-    SOLVER_GATES.entry(url.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    SOLVER_GATES
+        .entry(url.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }
 
 /// FlareSolverr session id for a host, charset `[A-Za-z0-9_-]`.
 /// `kinozal.guru` → `crabindex-kinozal_guru`.
 pub fn session_name_for(host: Option<&str>) -> String {
-    let Some(host) = host.filter(|h| !h.trim().is_empty()) else { return SESSION_PREFIX.to_string() };
+    let Some(host) = host.filter(|h| !h.trim().is_empty()) else {
+        return SESSION_PREFIX.to_string();
+    };
     let mut s = String::with_capacity(SESSION_PREFIX.len() + 1 + host.len());
     s.push_str(SESSION_PREFIX);
     s.push('-');
@@ -133,7 +145,12 @@ fn session_for_host(v: &View, host: &str) -> Arc<BrowserSession> {
                 host: host.to_lowercase(),
                 solver_url: v.url.clone(),
                 gate: tokio::sync::Mutex::new(()),
-                st: Mutex::new(SessionState { alive: false, may_exist: false, last_use: DateTime::<Utc>::MIN_UTC, consecutive_browser_timeouts: 0 }),
+                st: Mutex::new(SessionState {
+                    alive: false,
+                    may_exist: false,
+                    last_use: DateTime::<Utc>::MIN_UTC,
+                    consecutive_browser_timeouts: 0,
+                }),
             })
         })
         .value()
@@ -141,7 +158,14 @@ fn session_for_host(v: &View, host: &str) -> Arc<BrowserSession> {
 }
 
 fn host_of(url: &str) -> Option<String> {
-    url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.to_string()))
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+}
+
+fn is_our_session(name: &str) -> bool {
+    name.strip_prefix(SESSION_PREFIX)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
 }
 
 // ---------------------------------------------------------------- fetching a page
@@ -160,26 +184,23 @@ enum FetchOutcome {
     BrowserFailed,
 }
 
-/// Releases the renew gate when the browser section ends.
-struct RenewRelease(String);
-
-impl Drop for RenewRelease {
-    fn drop(&mut self) {
-        RENEWING.remove(&self.0.to_lowercase());
-    }
-}
-
 /// Page through cffetch fast path, then the browser.
 /// Browser timeout: retry the same session first; destroy only after `recycleAfterTimeouts`
 /// in a row (or immediately on an explicit session error). `referer` / `extra_headers`
 /// go to cffetch only (FlareSolverr v2 drops `headers`).
-pub async fn fetch_async(url: &str, cookie: Option<&str>, referer: Option<&str>, extra_headers: &[(String, String)]) -> Option<String> {
+pub async fn fetch_async(
+    url: &str,
+    cookie: Option<&str>,
+    referer: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> Option<String> {
     let v = view()?;
     if url.trim().is_empty() {
         return None;
     }
     let host = host_of(url)?;
 
+    let mut renewal = None;
     for _round in 0..3 {
         match try_fast(&host, url, cookie, referer, extra_headers).await {
             FastOutcome::Ok(html) => return Some(html),
@@ -187,31 +208,32 @@ pub async fn fetch_async(url: &str, cookie: Option<&str>, referer: Option<&str>,
             FastOutcome::NotAvailable => break,
             FastOutcome::ClearanceLost => {}
         }
-        if clearance_renewed(&host).await {
+        renewal = acquire_renewal(&host).await;
+        if renewal.is_some() {
             break;
         }
     }
 
-    if let Some(until) = crate::backoff::skip(&host) {
-        // most recent browser requests to this site failed: do not feed FlareSolverr more work
-        log::debug(cat::HOST, format!("{host}: browser backoff until {}", until.format("%H:%M:%S")));
-        return None;
-    }
-
     let url = url.to_string();
     let cookie = cookie.map(str::to_string);
-    tokio::spawn(async move { fetch_browser(&v, &host, &url, cookie.as_deref()).await }).await.ok().flatten()
+    tokio::spawn(async move {
+        let _renewal = renewal;
+        fetch_browser(&v, &host, &url, cookie.as_deref()).await
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn fetch_browser(v: &View, host: &str, url: &str, cookie: Option<&str>) -> Option<String> {
     let solver = solver_gate(&v.url);
     let _solver_guard = solver.lock().await;
-    if cf::is_paused() || crate::backoff::active().iter().any(|entry| entry.host == host && entry.until > Utc::now()) {
+    if cf::is_paused() {
         return None;
     }
+    let _probe = crate::backoff::admit(host).ok()?;
     let session = session_for_host(v, host);
     let _gate = session.gate.lock().await;
-    let _renew = RenewRelease(host.to_string());
 
     if !session.alive() && !create_session(v, &session).await {
         return None;
@@ -248,9 +270,15 @@ async fn fetch_browser(v: &View, host: &str, url: &str, cookie: Option<&str>) ->
             );
             return None;
         }
-        log::warn(cat::HOST, format!("{host}: session recycled after {n} browser timeouts"));
+        log::warn(
+            cat::HOST,
+            format!("{host}: session recycled after {n} browser timeouts"),
+        );
     } else {
-        log::warn(cat::HOST, format!("{host}: FlareSolverr session recycle - {fail_message}"));
+        log::warn(
+            cat::HOST,
+            format!("{host}: FlareSolverr session recycle - {fail_message}"),
+        );
     }
 
     if !destroy_session(v, &session).await {
@@ -276,26 +304,33 @@ async fn fetch_browser(v: &View, host: &str, url: &str, cookie: Option<&str>) ->
     None
 }
 
-/// `true` = this caller renews through the browser;
-/// `false` = someone else renews, we waited (up to 100 s) for a fresh clearance.
-async fn clearance_renewed(host: &str) -> bool {
-    let k = host.to_lowercase();
-    let gate = RENEW_GATES.entry(k.clone()).or_insert_with(|| Arc::new(Semaphore::new(1))).value().clone();
-    if let Ok(permit) = gate.try_acquire_owned() {
-        RENEWING.insert(k, permit);
-        return true;
+/// Hold the per-host permit until this renewal finishes, including early exits.
+async fn acquire_renewal(host: &str) -> Option<OwnedSemaphorePermit> {
+    let gate = RENEW_GATES
+        .entry(host.to_lowercase())
+        .or_insert_with(|| Arc::new(Semaphore::new(1)))
+        .clone();
+    if let Ok(permit) = gate.clone().try_acquire_owned() {
+        return Some(permit);
     }
-    let deadline = Utc::now() + Duration::seconds(RENEW_WAIT_SECS);
-    while Utc::now() < deadline {
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(RENEW_WAIT_SECS as u64);
+    while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        if cffetch::for_host(host).is_some() {
-            return false;
+        if cffetch::for_host(host).is_some() || gate.available_permits() > 0 {
+            break;
         }
     }
-    false
+    None
 }
 
-async fn try_fast(host: &str, url: &str, cookie: Option<&str>, referer: Option<&str>, extra_headers: &[(String, String)]) -> FastOutcome {
+async fn try_fast(
+    host: &str,
+    url: &str,
+    cookie: Option<&str>,
+    referer: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> FastOutcome {
     // cffetch without cookie first (TLS impersonation): some hosts reject the plain client
     // without serving a challenge - no need to pay the full browser timeout for them.
     let Some(clearance) = cffetch::for_host(host).or_else(|| cffetch::for_uncleared(host)) else {
@@ -304,10 +339,22 @@ async fn try_fast(host: &str, url: &str, cookie: Option<&str>, referer: Option<&
 
     let merged = merge_cookies(clearance.cookies.as_deref(), cookie);
     let request_headers = extra_browser_headers(referer, extra_headers);
-    let c = Clearance { cookies: merged, user_agent: clearance.user_agent.clone(), at: clearance.at };
+    let c = Clearance {
+        cookies: merged,
+        user_agent: clearance.user_agent.clone(),
+        at: clearance.at,
+    };
 
-    let (status, body, cf_mitigated) =
-        cffetch::get_async(url, &c, if request_headers.is_empty() { None } else { Some(&request_headers) }).await;
+    let (status, body, cf_mitigated) = cffetch::get_async(
+        url,
+        &c,
+        if request_headers.is_empty() {
+            None
+        } else {
+            Some(&request_headers)
+        },
+    )
+    .await;
 
     if status == 0 {
         return FastOutcome::NotAvailable;
@@ -337,13 +384,19 @@ async fn try_fast(host: &str, url: &str, cookie: Option<&str>, referer: Option<&
 }
 
 /// Origin nginx 503 with a Referer set: let the browser try instead of failing the page.
-pub fn should_skip_fast_path_for_origin_503(status: i32, body: Option<&str>, referer: Option<&str>) -> bool {
+pub fn should_skip_fast_path_for_origin_503(
+    status: i32,
+    body: Option<&str>,
+    referer: Option<&str>,
+) -> bool {
     if status != 503 || referer.map(|r| r.trim().is_empty()).unwrap_or(true) {
         return false;
     }
     match body {
         None | Some("") => true,
-        Some(b) => b.to_lowercase().contains(&"503 Service Temporarily Unavailable".to_lowercase()),
+        Some(b) => b
+            .to_lowercase()
+            .contains(&"503 Service Temporarily Unavailable".to_lowercase()),
     }
 }
 
@@ -354,9 +407,13 @@ fn merge_cookies(from_browser: Option<&str>, from_caller: Option<&str>) -> Optio
     }
     let mut jar: IndexMap<String, (String, String)> = IndexMap::new();
     for source in [from_browser, from_caller] {
-        let Some(source) = source.filter(|s| !s.trim().is_empty()) else { continue };
+        let Some(source) = source.filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
         for part in source.split(';') {
-            let Some(eq) = part.find('=').filter(|&e| e > 0) else { continue };
+            let Some(eq) = part.find('=').filter(|&e| e > 0) else {
+                continue;
+            };
             let name = part[..eq].trim();
             if name.is_empty() {
                 continue;
@@ -370,7 +427,12 @@ fn merge_cookies(from_browser: Option<&str>, from_caller: Option<&str>) -> Optio
             }
         }
     }
-    Some(jar.values().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; "))
+    Some(
+        jar.values()
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
 }
 
 fn ci_set(map: &mut IndexMap<String, String>, key: &str, val: String) {
@@ -383,12 +445,17 @@ fn ci_set(map: &mut IndexMap<String, String>, key: &str, val: String) {
 
 /// Header lookup ignoring case.
 pub fn header_ci<'a>(map: &'a IndexMap<String, String>, key: &str) -> Option<&'a String> {
-    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v)
+    map.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v)
 }
 
 /// Referer + extra GET headers for cffetch (Referer / Accept / Accept-Language only).
 /// Cookie and User-Agent stay on their own fields so the TLS path is not overwritten.
-pub fn extra_browser_headers(referer: Option<&str>, extra_headers: &[(String, String)]) -> IndexMap<String, String> {
+pub fn extra_browser_headers(
+    referer: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> IndexMap<String, String> {
     let mut headers = IndexMap::new();
     if let Some(r) = referer.filter(|r| !r.trim().is_empty()) {
         ci_set(&mut headers, "Referer", r.trim().to_string());
@@ -398,7 +465,9 @@ pub fn extra_browser_headers(referer: Option<&str>, extra_headers: &[(String, St
             continue;
         }
         let key = name.trim();
-        let forwarded = ["Referer", "Accept", "Accept-Language"].iter().any(|h| key.eq_ignore_ascii_case(h));
+        let forwarded = ["Referer", "Accept", "Accept-Language"]
+            .iter()
+            .any(|h| key.eq_ignore_ascii_case(h));
         if !forwarded {
             continue;
         }
@@ -415,24 +484,43 @@ async fn remember_clearance(url: &str, solution: &Value) {
     if cffetch::for_host(&host).is_some() {
         return;
     }
-    let Some(jar) = solution.get("cookies").and_then(|j| j.as_array()).filter(|j| !j.is_empty()) else { return };
+    let Some(jar) = solution
+        .get("cookies")
+        .and_then(|j| j.as_array())
+        .filter(|j| !j.is_empty())
+    else {
+        return;
+    };
 
     let mut parts = Vec::new();
     for c in jar {
-        let Some(name) = val_str(c.get("name")).filter(|n| !n.trim().is_empty()) else { continue };
-        parts.push(format!("{name}={}", val_str(c.get("value")).unwrap_or_default()));
+        let Some(name) = val_str(c.get("name")).filter(|n| !n.trim().is_empty()) else {
+            continue;
+        };
+        parts.push(format!(
+            "{name}={}",
+            val_str(c.get("value")).unwrap_or_default()
+        ));
     }
     let cookies = parts.join("; ");
     if cookies.trim().is_empty() {
         return;
     }
-    let candidate = Clearance { cookies: Some(cookies), user_agent: val_str(solution.get("userAgent")), at: Utc::now() };
+    let candidate = Clearance {
+        cookies: Some(cookies),
+        user_agent: val_str(solution.get("userAgent")),
+        at: Utc::now(),
+    };
 
     if !cffetch::validate_async(url, &candidate).await {
         cffetch::block_fast_path(&host);
         return;
     }
-    cffetch::remember(&host, candidate.cookies.as_deref(), candidate.user_agent.as_deref());
+    cffetch::remember(
+        &host,
+        candidate.cookies.as_deref(),
+        candidate.user_agent.as_deref(),
+    );
 }
 
 /// Destroy and recreate the host's Chromium session
@@ -451,7 +539,13 @@ async fn recycle_inner(v: View, host: &str) {
     let _solver_guard = solver.lock().await;
     let session = session_for_host(&v, host);
     let _gate = session.gate.lock().await;
-    log::warn(cat::HOST, format!("{host}: FlareSolverr session recycle requested ({})", session.name));
+    log::warn(
+        cat::HOST,
+        format!(
+            "{host}: FlareSolverr session recycle requested ({})",
+            session.name
+        ),
+    );
     if !destroy_session(&v, &session).await {
         return;
     }
@@ -472,7 +566,12 @@ fn touch_session(_v: &View, session: &BrowserSession) {
 const CHALLENGE_HTML_RETRIES: u32 = 2;
 const CHALLENGE_HTML_MSG: &str = "challenge html in solution";
 
-async fn request_with_timeout_retries(v: &View, session: &BrowserSession, url: &str, cookie: Option<&str>) -> (FetchOutcome, Option<String>, Option<String>) {
+async fn request_with_timeout_retries(
+    v: &View,
+    session: &BrowserSession,
+    url: &str,
+    cookie: Option<&str>,
+) -> (FetchOutcome, Option<String>, Option<String>) {
     let mut timeout_left = v.browser_timeout_retries;
     let mut challenge_left = CHALLENGE_HTML_RETRIES;
     let mut first = true;
@@ -494,11 +593,19 @@ async fn request_with_timeout_retries(v: &View, session: &BrowserSession, url: &
                     ),
                 );
             }
-            FetchOutcome::BrowserFailed if is_browser_timeout_message(msg) && !is_session_broken_message(msg) && timeout_left > 0 => {
+            FetchOutcome::BrowserFailed
+                if is_browser_timeout_message(msg)
+                    && !is_session_broken_message(msg)
+                    && timeout_left > 0 =>
+            {
                 timeout_left -= 1;
                 log::warn(
                     cat::HOST,
-                    format!("FlareSolverr browser timeout - same-session retry {}/{}", v.browser_timeout_retries - timeout_left, v.browser_timeout_retries),
+                    format!(
+                        "FlareSolverr browser timeout - same-session retry {}/{}",
+                        v.browser_timeout_retries - timeout_left,
+                        v.browser_timeout_retries
+                    ),
                 );
             }
             _ => return last,
@@ -506,12 +613,25 @@ async fn request_with_timeout_retries(v: &View, session: &BrowserSession, url: &
     }
 }
 
-async fn request(v: &View, session: &BrowserSession, url: &str, cookie: Option<&str>) -> (FetchOutcome, Option<String>, Option<String>) {
+async fn request(
+    v: &View,
+    session: &BrowserSession,
+    url: &str,
+    cookie: Option<&str>,
+) -> (FetchOutcome, Option<String>, Option<String>) {
     let started = std::time::Instant::now();
     let r = request_inner(v, session, url, cookie).await;
     let ms = started.elapsed().as_millis() as u64;
     let ok = r.0 == FetchOutcome::Ok;
-    stats::browser(&session.host, ms, if ok { None } else { Some(r.2.as_deref().unwrap_or("failed")) });
+    stats::browser(
+        &session.host,
+        ms,
+        if ok {
+            None
+        } else {
+            Some(r.2.as_deref().unwrap_or("failed"))
+        },
+    );
     note_backoff(&session.host, ok);
     r
 }
@@ -519,7 +639,10 @@ async fn request(v: &View, session: &BrowserSession, url: &str, cookie: Option<&
 /// Feed the backoff ladder and log when a site is paused.
 fn note_backoff(host: &str, ok: bool) {
     if crate::backoff::note(host, ok) {
-        if let Some(b) = crate::backoff::active().into_iter().find(|b| b.host == host.to_lowercase()) {
+        if let Some(b) = crate::backoff::active()
+            .into_iter()
+            .find(|b| b.host == host.to_lowercase())
+        {
             log::warn(
                 cat::HOST,
                 format!(
@@ -534,7 +657,12 @@ fn note_backoff(host: &str, ok: bool) {
     }
 }
 
-async fn request_inner(v: &View, session: &BrowserSession, url: &str, cookie: Option<&str>) -> (FetchOutcome, Option<String>, Option<String>) {
+async fn request_inner(
+    v: &View,
+    session: &BrowserSession,
+    url: &str,
+    cookie: Option<&str>,
+) -> (FetchOutcome, Option<String>, Option<String>) {
     let mut payload = Map::new();
     payload.insert("cmd".into(), json!("request.get"));
     payload.insert("session".into(), json!(session.name));
@@ -546,12 +674,25 @@ async fn request_inner(v: &View, session: &BrowserSession, url: &str, cookie: Op
     }
     // FlareSolverr v2 removed `headers`; proxy only via PROXY_* of the FlareSolverr container.
 
-    let Some(root) = call(&v.url, Value::Object(payload), v.max_timeout_ms as i64 + 30_000).await else {
+    let Some(root) = call(
+        &v.url,
+        Value::Object(payload),
+        v.max_timeout_ms as i64 + 30_000,
+    )
+    .await
+    else {
         session.set_alive(false);
-        return (FetchOutcome::BrowserFailed, None, Some("empty response / unreachable".into()));
+        return (
+            FetchOutcome::BrowserFailed,
+            None,
+            Some("empty response / unreachable".into()),
+        );
     };
 
-    if !val_str(root.get("status")).map(|s| s.eq_ignore_ascii_case("ok")).unwrap_or(false) {
+    if !val_str(root.get("status"))
+        .map(|s| s.eq_ignore_ascii_case("ok"))
+        .unwrap_or(false)
+    {
         let message = val_str(root.get("message")).unwrap_or_default();
         log::error(cat::HOST, format!("FlareSolverr отказал: {message}"));
         return (FetchOutcome::BrowserFailed, None, Some(message));
@@ -562,15 +703,27 @@ async fn request_inner(v: &View, session: &BrowserSession, url: &str, cookie: Op
     let html = solution.and_then(|s| val_str(s.get("response")));
 
     let Some(html) = html.filter(|h| status == 200 && !h.trim().is_empty()) else {
-        return (FetchOutcome::PageFailed, None, Some(format!("http {status}")));
+        return (
+            FetchOutcome::PageFailed,
+            None,
+            Some(format!("http {status}")),
+        );
     };
 
     // FS sometimes reports ok with the interstitial page - not a success.
     if cf::is_challenge_body(&html) {
-        return (FetchOutcome::PageFailed, None, Some("challenge html in solution".into()));
+        return (
+            FetchOutcome::PageFailed,
+            None,
+            Some("challenge html in solution".into()),
+        );
     }
     // Origin nginx 503 behind CF: FS still reports solution.status=200.
-    if html.encode_utf16().count() < 2000 && html.to_lowercase().contains("503 service temporarily unavailable") {
+    if html.encode_utf16().count() < 2000
+        && html
+            .to_lowercase()
+            .contains("503 service temporarily unavailable")
+    {
         return (FetchOutcome::PageFailed, None, Some("origin 503".into()));
     }
 
@@ -596,7 +749,11 @@ pub(crate) fn is_session_broken_message(message: &str) -> bool {
         return false;
     }
     let l = message.to_lowercase();
-    if l.contains("tab crashed") || l.contains("page crash") || l.contains("invalid session id") || l.contains("chrome not reachable") {
+    if l.contains("tab crashed")
+        || l.contains("page crash")
+        || l.contains("invalid session id")
+        || l.contains("chrome not reachable")
+    {
         return true;
     }
     // "Session not found" / "Session timeout" - not to be confused with request timeout.
@@ -605,9 +762,13 @@ pub(crate) fn is_session_broken_message(message: &str) -> bool {
 
 fn parse_cookies(cookie: Option<&str>) -> Vec<Value> {
     let mut list = Vec::new();
-    let Some(cookie) = cookie.filter(|c| !c.trim().is_empty()) else { return list };
+    let Some(cookie) = cookie.filter(|c| !c.trim().is_empty()) else {
+        return list;
+    };
     for part in cookie.split(';') {
-        let Some(eq) = part.find('=').filter(|&e| e > 0) else { continue };
+        let Some(eq) = part.find('=').filter(|&e| e > 0) else {
+            continue;
+        };
         let name = part[..eq].trim();
         let value = part[eq + 1..].trim();
         if !name.is_empty() {
@@ -621,6 +782,12 @@ fn parse_cookies(cookie: Option<&str>) -> Vec<Value> {
 
 async fn create_session(v: &View, session: &BrowserSession) -> bool {
     if !make_room(v, session).await {
+        stats::browser(
+            &session.host,
+            0,
+            Some("session inventory or cleanup failed"),
+        );
+        note_backoff(&session.host, false);
         return false;
     }
     {
@@ -629,23 +796,56 @@ async fn create_session(v: &View, session: &BrowserSession) -> bool {
         state.last_use = Utc::now();
     }
     arm_idle_timer();
-    let root = call(&v.url, json!({ "cmd": "sessions.create", "session": session.name }), v.max_timeout_ms as i64 + 30_000).await;
+    let root = call(
+        &v.url,
+        json!({ "cmd": "sessions.create", "session": session.name }),
+        v.max_timeout_ms as i64 + 30_000,
+    )
+    .await;
     let ok = root
         .as_ref()
         .map(|r| {
-            val_str(r.get("status")).map(|s| s.eq_ignore_ascii_case("ok")).unwrap_or(false)
-                || val_str(r.get("message")).unwrap_or_default().to_lowercase().contains("already exists")
+            val_str(r.get("status"))
+                .map(|s| s.eq_ignore_ascii_case("ok"))
+                .unwrap_or(false)
+                || val_str(r.get("message"))
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains("already exists")
         })
         .unwrap_or(false);
     session.set_alive(ok);
     if ok {
         stats::session_created(&session.host);
-        log::warn(cat::HOST, format!("FlareSolverr: сессия {} создана", session.name));
+        log::warn(
+            cat::HOST,
+            format!("FlareSolverr: сессия {} создана", session.name),
+        );
     } else {
-        let msg = root.as_ref().and_then(|r| val_str(r.get("message"))).unwrap_or_default();
-        stats::browser(&session.host, 0, Some(&format!("session create failed: {}", if msg.is_empty() { "unreachable" } else { msg.as_str() })));
+        let msg = root
+            .as_ref()
+            .and_then(|r| val_str(r.get("message")))
+            .unwrap_or_default();
+        stats::browser(
+            &session.host,
+            0,
+            Some(&format!(
+                "session create failed: {}",
+                if msg.is_empty() {
+                    "unreachable"
+                } else {
+                    msg.as_str()
+                }
+            )),
+        );
         note_backoff(&session.host, false);
-        log::error(cat::HOST, format!("FlareSolverr: сессию {} создать не удалось: {msg}", session.name));
+        log::error(
+            cat::HOST,
+            format!(
+                "FlareSolverr: сессию {} создать не удалось: {msg}",
+                session.name
+            ),
+        );
     }
     ok
 }
@@ -654,14 +854,28 @@ async fn destroy_remote(url: &str, name: &str) -> bool {
     let key = format!("{url}\n{name}");
     PENDING_DESTROYS.insert(key.clone(), (url.to_string(), name.to_string()));
     arm_idle_timer();
-    let root = call(url, json!({ "cmd": "sessions.destroy", "session": name }), 60_000).await;
+    let root = call(
+        url,
+        json!({ "cmd": "sessions.destroy", "session": name }),
+        60_000,
+    )
+    .await;
     let ok = root.as_ref().is_some_and(|response| {
-        let message = val_str(response.get("message")).unwrap_or_default().to_lowercase();
+        let message = val_str(response.get("message"))
+            .unwrap_or_default()
+            .to_lowercase();
+        let absent = message.contains("session")
+            && (message.contains("not found")
+                || message.contains("does not exist")
+                || message.contains("doesn't exist"));
         val_str(response.get("status")).is_some_and(|status| status.eq_ignore_ascii_case("ok"))
-            || message.contains("not found") || message.contains("does not exist")
+            || absent
     });
     if !ok {
-        log::warn(cat::HOST, format!("FlareSolverr: закрытие {name} не подтверждено, повторим уборку"));
+        log::warn(
+            cat::HOST,
+            format!("FlareSolverr: закрытие {name} не подтверждено, повторим уборку"),
+        );
     } else {
         PENDING_DESTROYS.remove(&key);
         if let Some(session) = SESSIONS.get(&key) {
@@ -685,32 +899,50 @@ async fn destroy_session(v: &View, session: &BrowserSession) -> bool {
 
 async fn make_room(v: &View, session: &BrowserSession) -> bool {
     let Some(remote) = list_solver_sessions(&v.url).await else {
-        log::warn(cat::HOST, "FlareSolverr: список сессий недоступен, новый браузер не создаём");
+        log::warn(
+            cat::HOST,
+            "FlareSolverr: список сессий недоступен, новый браузер не создаём",
+        );
         return false;
     };
-    if remote.contains(&session.name) || session.st.lock().may_exist {
+    // All commands for this solver share its gate. A confirmed inventory supersedes
+    // local state left behind by a timed-out create or a solver restart.
+    let known: Vec<_> = SESSIONS
+        .iter()
+        .filter(|entry| entry.solver_url == v.url)
+        .map(|entry| entry.value().clone())
+        .collect();
+    for other in &known {
+        if !remote.contains(&other.name) {
+            let mut state = other.st.lock();
+            state.alive = false;
+            state.may_exist = false;
+        }
+    }
+    PENDING_DESTROYS.retain(|_, (url, name)| url != &v.url || remote.contains(name));
+    if remote.contains(&session.name) {
         session.st.lock().may_exist = true;
         if !destroy_session(v, session).await {
             return false;
         }
     }
-    let known: Vec<Arc<BrowserSession>> = SESSIONS.iter().filter(|entry| entry.solver_url == v.url).map(|entry| entry.value().clone()).collect();
-    let mut candidates: Vec<(String, DateTime<Utc>)> = remote.into_iter()
-        .filter(|name| name.starts_with(SESSION_PREFIX) && name != &session.name)
-        .map(|name| (name, DateTime::<Utc>::MIN_UTC)).collect();
-    for other in &known {
-        let state = other.st.lock();
-        if !state.may_exist || other.name == session.name {
-            continue;
-        }
-        if let Some(candidate) = candidates.iter_mut().find(|candidate| candidate.0 == other.name) {
-            candidate.1 = state.last_use;
-        } else {
-            candidates.push((other.name.clone(), state.last_use));
-        }
-    }
+    let mut candidates: Vec<_> = remote
+        .into_iter()
+        .filter(|name| is_our_session(name) && name != &session.name)
+        .map(|name| {
+            let last_use = known
+                .iter()
+                .find(|other| other.name == name)
+                .map(|other| other.st.lock().last_use)
+                .unwrap_or(DateTime::<Utc>::MIN_UTC);
+            (name, last_use)
+        })
+        .collect();
     candidates.sort_by_key(|candidate| candidate.1);
-    let remove_count = candidates.len().saturating_add(1).saturating_sub(v.max_sessions);
+    let remove_count = candidates
+        .len()
+        .saturating_add(1)
+        .saturating_sub(v.max_sessions);
     for (name, _) in candidates.into_iter().take(remove_count) {
         if let Some(other) = known.iter().find(|other| other.name == name) {
             other.st.lock().may_exist = true;
@@ -720,7 +952,13 @@ async fn make_room(v: &View, session: &BrowserSession) -> bool {
         } else if !destroy_remote(&v.url, &name).await {
             return false;
         }
-        log::info(cat::HOST, format!("FlareSolverr: сессия {name} закрыта для соблюдения maxSessions={}", v.max_sessions));
+        log::info(
+            cat::HOST,
+            format!(
+                "FlareSolverr: сессия {name} закрыта для соблюдения maxSessions={}",
+                v.max_sessions
+            ),
+        );
     }
     true
 }
@@ -769,7 +1007,9 @@ pub fn sessions_snapshot() -> Vec<Value> {
 /// FlareSolverr still holds are closed too. Returns (closed, busy).
 pub async fn close_sessions(host: Option<&str>) -> (usize, usize) {
     let host = host.map(str::to_string);
-    tokio::spawn(async move { close_sessions_inner(host.as_deref()).await }).await.unwrap_or((0, 0))
+    tokio::spawn(async move { close_sessions_inner(host.as_deref()).await })
+        .await
+        .unwrap_or((0, 0))
 }
 
 async fn close_sessions_inner(host: Option<&str>) -> (usize, usize) {
@@ -778,7 +1018,9 @@ async fn close_sessions_inner(host: Option<&str>) -> (usize, usize) {
     if fs.url.trim().is_empty() {
         return (0, 0);
     }
-    let host = host.map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty());
+    let host = host
+        .map(|h| h.trim().to_lowercase())
+        .filter(|h| !h.is_empty());
     let (mut closed, mut busy) = (0, 0);
     let sessions: Vec<Arc<BrowserSession>> = SESSIONS.iter().map(|e| e.value().clone()).collect();
     let mut urls = vec![fs.url.clone()];
@@ -789,10 +1031,19 @@ async fn close_sessions_inner(host: Option<&str>) -> (usize, usize) {
     urls.sort();
     urls.dedup();
     for url in urls {
-        let known: Vec<_> = sessions.iter().filter(|session| session.solver_url == url && host.as_deref().is_none_or(|host| host == session.host)).collect();
+        let known: Vec<_> = sessions
+            .iter()
+            .filter(|session| {
+                session.solver_url == url && host.as_deref().is_none_or(|host| host == session.host)
+            })
+            .collect();
         let solver = solver_gate(&url);
         let Ok(_solver_guard) = solver.try_lock() else {
-            busy += known.iter().filter(|session| session.st.lock().may_exist).count().max(1);
+            busy += known
+                .iter()
+                .filter(|session| session.st.lock().may_exist)
+                .count()
+                .max(1);
             continue;
         };
         let mut attempted = Vec::new();
@@ -811,8 +1062,12 @@ async fn close_sessions_inner(host: Option<&str>) -> (usize, usize) {
             }
         }
         for name in solver_session_names(&url).await {
-            if !name.starts_with(SESSION_PREFIX) || attempted.contains(&name)
-                || host.as_deref().is_some_and(|host| name != session_name_for(Some(host))) {
+            if !is_our_session(&name)
+                || attempted.contains(&name)
+                || host
+                    .as_deref()
+                    .is_some_and(|host| name != session_name_for(Some(host)))
+            {
                 continue;
             }
             if destroy_remote(&url, &name).await {
@@ -826,8 +1081,18 @@ async fn close_sessions_inner(host: Option<&str>) -> (usize, usize) {
 async fn list_solver_sessions(url: &str) -> Option<Vec<String>> {
     call(url, json!({ "cmd": "sessions.list" }), 15_000)
         .await
+        .filter(|r| {
+            r["status"]
+                .as_str()
+                .is_some_and(|status| status.eq_ignore_ascii_case("ok"))
+        })
         .and_then(|r| r.get("sessions").and_then(|s| s.as_array()).cloned())
-        .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
+        .and_then(|names| {
+            names
+                .iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        })
 }
 
 async fn solver_session_names(url: &str) -> Vec<String> {
@@ -839,8 +1104,15 @@ pub async fn solver_info(url: &str) -> Value {
     if url.trim().is_empty() {
         return json!({ "url": url, "reachable": false, "error": "not configured" });
     }
-    let root = url.trim_end_matches('/').trim_end_matches("/v1").to_string();
-    let res = CLIENT.get(&root).timeout(std::time::Duration::from_secs(5)).send().await;
+    let root = url
+        .trim_end_matches('/')
+        .trim_end_matches("/v1")
+        .to_string();
+    let res = CLIENT
+        .get(&root)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await;
     match res {
         Ok(r) => {
             let v: Value = r.json().await.unwrap_or(Value::Null);
@@ -865,14 +1137,22 @@ pub async fn close_if_idle() {
     let sessions: Vec<Arc<BrowserSession>> = SESSIONS.iter().map(|e| e.value().clone()).collect();
     for session in sessions {
         let solver = solver_gate(&session.solver_url);
-        let Ok(_solver_guard) = solver.try_lock() else { continue };
-        let Ok(_gate) = session.gate.try_lock() else { continue };
+        let Ok(_solver_guard) = solver.try_lock() else {
+            continue;
+        };
+        let Ok(_gate) = session.gate.try_lock() else {
+            continue;
+        };
         {
             let st = session.st.lock();
             if !st.may_exist {
                 continue;
             }
-            if st.alive && fs.enable && (fs.sessionIdleMinutes <= 0 || Utc::now() < st.last_use + Duration::minutes(fs.sessionIdleMinutes as i64)) {
+            if st.alive
+                && fs.enable
+                && (fs.sessionIdleMinutes <= 0
+                    || Utc::now() < st.last_use + Duration::minutes(fs.sessionIdleMinutes as i64))
+            {
                 continue;
             }
         }
@@ -883,17 +1163,27 @@ pub async fn close_if_idle() {
         attempted.push(format!("{}\n{}", session.solver_url, session.name));
         if destroy_session(&v, &session).await {
             stats::session_closed_idle(&session.host);
-            log::warn(cat::HOST, format!("FlareSolverr: сессия {} закрыта уборщиком", session.name));
+            log::warn(
+                cat::HOST,
+                format!("FlareSolverr: сессия {} закрыта уборщиком", session.name),
+            );
         }
     }
-    let pending: Vec<_> = PENDING_DESTROYS.iter().map(|entry| entry.value().clone()).collect();
+    let pending: Vec<_> = PENDING_DESTROYS
+        .iter()
+        .map(|entry| entry.value().clone())
+        .collect();
     for (url, name) in pending {
         if attempted.contains(&format!("{url}\n{name}")) {
             continue;
         }
         let solver = solver_gate(&url);
-        let Ok(_solver_guard) = solver.try_lock() else { continue };
-        destroy_remote(&url, &name).await;
+        let Ok(_solver_guard) = solver.try_lock() else {
+            continue;
+        };
+        if PENDING_DESTROYS.contains_key(&format!("{url}\n{name}")) {
+            destroy_remote(&url, &name).await;
+        }
     }
 }
 
@@ -908,7 +1198,10 @@ async fn call(url: &str, payload: Value, timeout_ms: i64) -> Option<Value> {
             .send()
             .await
             .map_err(|e| (error_type_name(&e).to_string(), e.to_string()))?;
-        let text = resp.text().await.map_err(|e| (error_type_name(&e).to_string(), e.to_string()))?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| (error_type_name(&e).to_string(), e.to_string()))?;
         match serde_json::from_str::<Value>(&text) {
             Ok(v @ Value::Object(_)) => Ok(v),
             Ok(_) => Err(("InvalidJson".into(), "response is not a JSON object".into())),
@@ -934,7 +1227,13 @@ enum PostOutcome {
 }
 
 /// One `request.post` on the session; records stats and marks a dead session.
-async fn post_once(v: &View, session: &BrowserSession, host: &str, url: &str, form: &str) -> PostOutcome {
+async fn post_once(
+    v: &View,
+    session: &BrowserSession,
+    host: &str,
+    url: &str,
+    form: &str,
+) -> PostOutcome {
     let payload = json!({
         "cmd": "request.post",
         "session": session.name,
@@ -947,14 +1246,21 @@ async fn post_once(v: &View, session: &BrowserSession, host: &str, url: &str, fo
     let ms = started.elapsed().as_millis() as u64;
     let Some(root) = root else {
         stats::browser(host, ms, Some("login POST: empty response / unreachable"));
+        note_backoff(host, false);
         session.set_alive(false);
         return PostOutcome::Failed;
     };
-    if !val_str(root.get("status")).map(|s| s.eq_ignore_ascii_case("ok")).unwrap_or(false) {
+    if !val_str(root.get("status"))
+        .map(|s| s.eq_ignore_ascii_case("ok"))
+        .unwrap_or(false)
+    {
         let message = val_str(root.get("message")).unwrap_or_default();
         stats::browser(host, ms, Some(&message));
         note_backoff(host, false);
-        log::error(cat::HOST, format!("{host}: FlareSolverr POST отказал: {message}"));
+        log::error(
+            cat::HOST,
+            format!("{host}: FlareSolverr POST отказал: {message}"),
+        );
         if is_session_broken_message(&message) {
             session.set_alive(false);
             return PostOutcome::SessionBroken;
@@ -974,12 +1280,15 @@ pub async fn post_form_async(url: &str, form: &str) -> Option<cf::BrowserPost> {
     let v = view()?;
     let url = url.to_string();
     let form = form.to_string();
-    tokio::spawn(async move { post_form_inner(v, &url, &form).await }).await.ok().flatten()
+    tokio::spawn(async move { post_form_inner(v, &url, &form).await })
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn post_form_inner(v: View, url: &str, form: &str) -> Option<cf::BrowserPost> {
     let host = host_of(url)?;
-    if cf::is_paused() || crate::backoff::skip(&host).is_some() {
+    if cf::is_paused() {
         return None;
     }
     let solver = solver_gate(&v.url);
@@ -987,6 +1296,7 @@ async fn post_form_inner(v: View, url: &str, form: &str) -> Option<cf::BrowserPo
     if cf::is_paused() {
         return None;
     }
+    let _probe = crate::backoff::admit(&host).ok()?;
     let session = session_for_host(&v, &host);
     let _gate = session.gate.lock().await;
 
@@ -999,7 +1309,10 @@ async fn post_form_inner(v: View, url: &str, form: &str) -> Option<cf::BrowserPo
         PostOutcome::SessionBroken => {
             // A crashed tab stays crashed: every later call fails instantly. Recycle the
             // session and submit the form once more.
-            log::warn(cat::HOST, format!("{host}: FlareSolverr session recycle after POST failure"));
+            log::warn(
+                cat::HOST,
+                format!("{host}: FlareSolverr session recycle after POST failure"),
+            );
             if !destroy_session(&v, &session).await {
                 return None;
             }
@@ -1014,7 +1327,9 @@ async fn post_form_inner(v: View, url: &str, form: &str) -> Option<cf::BrowserPo
     };
 
     let solution = root.get("solution").filter(|s| s.is_object())?;
-    let status = val_i32(solution.get("status")).unwrap_or(0).clamp(0, u16::MAX as i32) as u16;
+    let status = val_i32(solution.get("status"))
+        .unwrap_or(0)
+        .clamp(0, u16::MAX as i32) as u16;
     let body = val_str(solution.get("response")).unwrap_or_default();
     let cookies = solution
         .get("cookies")
@@ -1028,7 +1343,11 @@ async fn post_form_inner(v: View, url: &str, form: &str) -> Option<cf::BrowserPo
                 .collect()
         })
         .unwrap_or_default();
-    Some(cf::BrowserPost { status, body, cookies })
+    Some(cf::BrowserPost {
+        status,
+        body,
+        cookies,
+    })
 }
 
 /// [`cf::ChallengeSolver`] backed by [`fetch_async`] and [`post_form_async`].
@@ -1036,7 +1355,13 @@ pub struct FlareSolverrSolver;
 
 #[async_trait::async_trait]
 impl cf::ChallengeSolver for FlareSolverrSolver {
-    async fn fetch(&self, url: &str, cookie: Option<&str>, referer: Option<&str>, headers: &[(String, String)]) -> Option<String> {
+    async fn fetch(
+        &self,
+        url: &str,
+        cookie: Option<&str>,
+        referer: Option<&str>,
+        headers: &[(String, String)],
+    ) -> Option<String> {
         fetch_async(url, cookie, referer, headers).await
     }
 
@@ -1051,19 +1376,31 @@ mod tests {
 
     #[test]
     fn merge_cookies_caller_overrides_browser() {
-        assert_eq!(merge_cookies(Some("cf_clearance=a; x=1"), Some("X=2; y=3")).as_deref(), Some("cf_clearance=a; x=2; y=3"));
+        assert_eq!(
+            merge_cookies(Some("cf_clearance=a; x=1"), Some("X=2; y=3")).as_deref(),
+            Some("cf_clearance=a; x=2; y=3")
+        );
         assert_eq!(merge_cookies(None, None), None);
-        assert_eq!(merge_cookies(Some("a=1"), Some(" ")).as_deref(), Some("a=1"));
+        assert_eq!(
+            merge_cookies(Some("a=1"), Some(" ")).as_deref(),
+            Some("a=1")
+        );
     }
 
     #[test]
     fn timeout_and_session_messages() {
-        assert!(is_browser_timeout_message("Error solving the challenge. Timeout after 60.0 seconds."));
-        assert!(is_browser_timeout_message("HTTPConnectionPool(host='localhost'): Read timed out."));
+        assert!(is_browser_timeout_message(
+            "Error solving the challenge. Timeout after 60.0 seconds."
+        ));
+        assert!(is_browser_timeout_message(
+            "HTTPConnectionPool(host='localhost'): Read timed out."
+        ));
         assert!(!is_session_broken_message("Session timeout after 60 s"));
         assert!(is_session_broken_message("Session not found"));
         assert!(is_session_broken_message("Error: Error solving the challenge. Message: tab crashed\n  (Session info: chrome=152.0.7977.82)"));
-        assert!(is_session_broken_message("unknown error: session deleted because of page crash"));
+        assert!(is_session_broken_message(
+            "unknown error: session deleted because of page crash"
+        ));
         assert!(!is_session_broken_message("challenge html in solution"));
         assert!(!is_browser_timeout_message(""));
     }
@@ -1071,6 +1408,12 @@ mod tests {
     #[test]
     fn parse_cookies_skips_bad_parts() {
         let v = parse_cookies(Some("a=1; =x; b ; c= 3 "));
-        assert_eq!(v, vec![json!({"name":"a","value":"1"}), json!({"name":"c","value":"3"})]);
+        assert_eq!(
+            v,
+            vec![
+                json!({"name":"a","value":"1"}),
+                json!({"name":"c","value":"3"})
+            ]
+        );
     }
 }

@@ -37,8 +37,15 @@ struct Mock {
     recreated: Vec<String>,
 }
 
-static MOCK: Lazy<PMutex<Mock>> =
-    Lazy::new(|| PMutex::new(Mock { fs: FsMode::Ok, cf: CfMode::Error, fs_calls: vec![], cf_calls: vec![], recreated: vec![] }));
+static MOCK: Lazy<PMutex<Mock>> = Lazy::new(|| {
+    PMutex::new(Mock {
+        fs: FsMode::Ok,
+        cf: CfMode::Error,
+        fs_calls: vec![],
+        cf_calls: vec![],
+        recreated: vec![],
+    })
+});
 static SERIAL: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 
 async fn fs_handler(Json(v): Json<Value>) -> Json<Value> {
@@ -67,12 +74,22 @@ async fn fs_handler(Json(v): Json<Value>) -> Json<Value> {
         return Json(json!({"status": "ok", "message": ""}));
     }
     Json(match mode {
-        FsMode::Ok => json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>","cookies":[]}}),
-        FsMode::OkWithCookies => json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>",
-            "cookies":[{"name":"cf_clearance","value":"xyz"},{"name":"","value":"skip"}],"userAgent":"UA-FS"}}),
-        FsMode::BrowserTimeout => json!({"status":"error","message":"Error: Error solving the challenge. Timeout after 60.0 seconds."}),
-        FsMode::Challenge => json!({"status":"ok","solution":{"status":200,"response":"<title>Just a moment...</title>"}}),
-        FsMode::PostTabCrashed => json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>","cookies":[]}}),
+        FsMode::Ok => {
+            json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>","cookies":[]}})
+        }
+        FsMode::OkWithCookies => {
+            json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>",
+            "cookies":[{"name":"cf_clearance","value":"xyz"},{"name":"","value":"skip"}],"userAgent":"UA-FS"}})
+        }
+        FsMode::BrowserTimeout => {
+            json!({"status":"error","message":"Error: Error solving the challenge. Timeout after 60.0 seconds."})
+        }
+        FsMode::Challenge => {
+            json!({"status":"ok","solution":{"status":200,"response":"<title>Just a moment...</title>"}})
+        }
+        FsMode::PostTabCrashed => {
+            json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>","cookies":[]}})
+        }
     })
 }
 
@@ -90,8 +107,12 @@ async fn cf_handler(Json(v): Json<Value>) -> Json<Value> {
 }
 
 async fn start() -> (String, String) {
-    let app = Router::new().route("/v1", post(fs_handler)).route("/fetch", post(cf_handler));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let app = Router::new()
+        .route("/v1", post(fs_handler))
+        .route("/fetch", post(cf_handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -134,9 +155,26 @@ async fn browser_session_is_created_once_and_reused() {
     configure(&fs, &cf, false, "");
     set_modes(FsMode::Ok, CfMode::Error);
 
-    assert_eq!(fetch_async("https://one.test/a", Some("uid=1"), None, &[]).await.as_deref(), Some("<html>browser page</html>"));
-    assert_eq!(fetch_async("https://one.test/b", None, None, &[]).await.as_deref(), Some("<html>browser page</html>"));
-    assert_eq!(fs_calls(), vec!["sessions.create:crabindex-one_test", "request.get:crabindex-one_test", "request.get:crabindex-one_test"]);
+    assert_eq!(
+        fetch_async("https://one.test/a", Some("uid=1"), None, &[])
+            .await
+            .as_deref(),
+        Some("<html>browser page</html>")
+    );
+    assert_eq!(
+        fetch_async("https://one.test/b", None, None, &[])
+            .await
+            .as_deref(),
+        Some("<html>browser page</html>")
+    );
+    assert_eq!(
+        fs_calls(),
+        vec![
+            "sessions.create:crabindex-one_test",
+            "request.get:crabindex-one_test",
+            "request.get:crabindex-one_test"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -146,13 +184,25 @@ async fn fast_path_serves_page_with_forwarded_headers() {
     configure(&fs, &cf, true, "");
     set_modes(FsMode::Ok, CfMode::Page);
 
-    let hdrs = vec![("Accept".to_string(), "text/html".to_string()), ("Cookie".to_string(), "no".to_string())];
-    let got = fetch_async("https://fast.test/a", Some("uid=1"), Some("https://ref/"), &hdrs).await;
+    let hdrs = vec![
+        ("Accept".to_string(), "text/html".to_string()),
+        ("Cookie".to_string(), "no".to_string()),
+    ];
+    let got = fetch_async(
+        "https://fast.test/a",
+        Some("uid=1"),
+        Some("https://ref/"),
+        &hdrs,
+    )
+    .await;
     assert_eq!(got.as_deref(), Some("<html>fast page</html>"));
     assert!(fs_calls().is_empty());
     let call = MOCK.lock().cf_calls[0].clone();
     assert_eq!(call["cookies"], "uid=1");
-    assert_eq!(call["headers"], json!({"Referer":"https://ref/","Accept":"text/html"}));
+    assert_eq!(
+        call["headers"],
+        json!({"Referer":"https://ref/","Accept":"text/html"})
+    );
     assert_eq!(call["impersonate"], "chrome136");
 }
 
@@ -164,7 +214,9 @@ async fn browser_cookies_are_validated_and_remembered() {
     // cffetch down: fast path unavailable, validation treats "unreachable" as valid.
     set_modes(FsMode::OkWithCookies, CfMode::Error);
 
-    assert!(fetch_async("https://jar.test/a", None, None, &[]).await.is_some());
+    assert!(fetch_async("https://jar.test/a", None, None, &[])
+        .await
+        .is_some());
     let c = cffetch::for_host("jar.test").expect("remembered");
     assert_eq!(c.cookies.as_deref(), Some("cf_clearance=xyz"));
     assert_eq!(c.user_agent.as_deref(), Some("UA-FS"));
@@ -177,7 +229,9 @@ async fn mitigated_validation_blocks_fast_path() {
     configure(&fs, &cf, true, "");
     set_modes(FsMode::OkWithCookies, CfMode::Mitigated);
 
-    assert!(fetch_async("https://blk.test/a", None, None, &[]).await.is_some());
+    assert!(fetch_async("https://blk.test/a", None, None, &[])
+        .await
+        .is_some());
     assert!(cffetch::for_host("blk.test").is_none());
     assert!(cffetch::fast_path_blocked("blk.test"));
 }
@@ -190,14 +244,30 @@ async fn browser_timeouts_recycle_session_after_threshold() {
     set_modes(FsMode::BrowserTimeout, CfMode::Error);
 
     // 1st timeout (1/2): session kept.
-    assert!(fetch_async("https://slow.test/a", None, None, &[]).await.is_none());
-    assert_eq!(fs_calls(), vec!["sessions.create:crabindex-slow_test", "request.get:crabindex-slow_test"]);
+    assert!(fetch_async("https://slow.test/a", None, None, &[])
+        .await
+        .is_none());
+    assert_eq!(
+        fs_calls(),
+        vec![
+            "sessions.create:crabindex-slow_test",
+            "request.get:crabindex-slow_test"
+        ]
+    );
 
     // 2nd timeout (2/2): destroy + create + one more request.
-    assert!(fetch_async("https://slow.test/a", None, None, &[]).await.is_none());
+    assert!(fetch_async("https://slow.test/a", None, None, &[])
+        .await
+        .is_none());
     assert_eq!(
         fs_calls()[2..],
-        ["request.get:crabindex-slow_test", "sessions.destroy:crabindex-slow_test", "sessions.create:crabindex-slow_test", "request.get:crabindex-slow_test", "sessions.destroy:crabindex-slow_test"]
+        [
+            "request.get:crabindex-slow_test",
+            "sessions.destroy:crabindex-slow_test",
+            "sessions.create:crabindex-slow_test",
+            "request.get:crabindex-slow_test",
+            "sessions.destroy:crabindex-slow_test"
+        ]
     );
 }
 
@@ -207,11 +277,19 @@ async fn interstitial_solution_is_page_failure() {
     let (fs, cf) = start().await;
     configure(&fs, &cf, false, "");
     set_modes(FsMode::Challenge, CfMode::Error);
-    assert!(fetch_async("https://chl.test/a", None, None, &[]).await.is_none());
+    assert!(fetch_async("https://chl.test/a", None, None, &[])
+        .await
+        .is_none());
     // sessions.create + the request + 2 same-session retries (FlareSolverr keeps answering with
     // the interstitial), then the fetch fails.
     assert_eq!(fs_calls().len(), 5);
-    assert!(fs_calls()[1..4].iter().all(|c| c == "request.get:crabindex-chl_test"), "{:?}", fs_calls());
+    assert!(
+        fs_calls()[1..4]
+            .iter()
+            .all(|c| c == "request.get:crabindex-chl_test"),
+        "{:?}",
+        fs_calls()
+    );
     assert_eq!(fs_calls()[4], "sessions.destroy:crabindex-chl_test");
 }
 
@@ -222,7 +300,9 @@ async fn crashed_tab_on_login_post_is_recycled_and_retried() {
     configure(&fs, &cf, false, "");
     set_modes(FsMode::PostTabCrashed, CfMode::Error);
 
-    let r = crab_cloudflare::clearance::post_form_async("https://login.test/", "login=a&pass=b").await.expect("login page");
+    let r = crab_cloudflare::clearance::post_form_async("https://login.test/", "login=a&pass=b")
+        .await
+        .expect("login page");
     assert_eq!(r.body, "<html>logged in</html>");
     assert_eq!(r.cookies, vec![("PHPSESSID".to_string(), "s1".to_string())]);
     assert_eq!(
@@ -244,9 +324,13 @@ async fn crawl_lane_uses_crawl_url() {
     // main URL unreachable; the crawl lane must use crawlUrl.
     configure("http://127.0.0.1:9/v1", &cf, false, &fs);
     set_modes(FsMode::Ok, CfMode::Error);
-    let got = crab_core::net::cf::with_crawl_lane(fetch_async("https://lane.test/a", None, None, &[])).await;
+    let got =
+        crab_core::net::cf::with_crawl_lane(fetch_async("https://lane.test/a", None, None, &[]))
+            .await;
     assert_eq!(got.as_deref(), Some("<html>browser page</html>"));
-    assert!(fetch_async("https://lane.test/a", None, None, &[]).await.is_none());
+    assert!(fetch_async("https://lane.test/a", None, None, &[])
+        .await
+        .is_none());
 }
 
 #[tokio::test]
@@ -255,7 +339,9 @@ async fn disabled_flaresolverr_returns_none() {
     let mut c = AppOptions::default();
     c.flaresolverr.enable = false;
     set_current(c);
-    assert!(fetch_async("https://off.test/a", None, None, &[]).await.is_none());
+    assert!(fetch_async("https://off.test/a", None, None, &[])
+        .await
+        .is_none());
 }
 
 #[tokio::test]
@@ -273,5 +359,8 @@ async fn warmup_reports_result_json() {
 
     let bad = crab_cloudflare::controller::warmup("not a url").await;
     assert!(!bad.ok);
-    assert_eq!(serde_json::to_value(&bad).expect("json"), json!({"ok": false, "length": 0, "tookSeconds": 0.0}));
+    assert_eq!(
+        serde_json::to_value(&bad).expect("json"),
+        json!({"ok": false, "length": 0, "tookSeconds": 0.0})
+    );
 }

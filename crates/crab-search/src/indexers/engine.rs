@@ -44,8 +44,16 @@ pub async fn search_combined(req: &mut IndexerSearchRequest) -> Vec<Result> {
     if imdb_mode {
         let resolved = alloha::resolve(query.as_deref(), None).await;
         batches.push(
-            v1_search(resolved.Search.as_deref(), resolved.AltName.as_deref(), true, &settings.v1Sort, &req.trackers, req.season, req.rq_num)
-                .await,
+            v1_search(
+                resolved.Search.as_deref(),
+                resolved.AltName.as_deref(),
+                true,
+                &settings.v1Sort,
+                &req.trackers,
+                req.season,
+                req.rq_num,
+            )
+            .await,
         );
         if nb(resolved.AlternativeName.as_deref()) {
             batches.push(
@@ -95,23 +103,66 @@ pub async fn search_combined(req: &mut IndexerSearchRequest) -> Vec<Result> {
         let empty = card.is_empty();
         batches.push(card);
         if empty {
-            for variant in build_query_variants(query.as_deref(), title_ru.as_deref(), title_en.as_deref(), &settings) {
+            for variant in build_query_variants(
+                query.as_deref(),
+                title_ru.as_deref(),
+                title_en.as_deref(),
+                &settings,
+            ) {
                 batches.push(tokio::task::block_in_place(|| {
-                    jackett_service::search_results(req.api_key.as_deref(), Some(&variant), None, None, 0, None, is_serial, req.rq_num)
+                    jackett_service::search_results(
+                        req.api_key.as_deref(),
+                        Some(&variant),
+                        None,
+                        None,
+                        0,
+                        None,
+                        is_serial,
+                        req.rq_num,
+                    )
                 }));
             }
         }
     } else {
-        for variant in build_query_variants(query.as_deref(), title_ru.as_deref(), title_en.as_deref(), &settings) {
+        for variant in build_query_variants(
+            query.as_deref(),
+            title_ru.as_deref(),
+            title_en.as_deref(),
+            &settings,
+        ) {
             batches.push(tokio::task::block_in_place(|| {
-                jackett_service::search_results(req.api_key.as_deref(), Some(&variant), None, None, 0, None, is_serial, req.rq_num)
+                jackett_service::search_results(
+                    req.api_key.as_deref(),
+                    Some(&variant),
+                    None,
+                    None,
+                    0,
+                    None,
+                    is_serial,
+                    req.rq_num,
+                )
             }));
         }
     }
 
-    for (search, altname) in v1_pairs(query.as_deref(), title_ru.as_deref(), title_en.as_deref(), &settings, req.card_mode) {
+    for (search, altname) in v1_pairs(
+        query.as_deref(),
+        title_ru.as_deref(),
+        title_en.as_deref(),
+        &settings,
+        req.card_mode,
+    ) {
         batches.push(
-            v1_search(Some(&search), altname.as_deref(), false, &settings.v1Sort, &req.trackers, req.season, req.rq_num).await,
+            v1_search(
+                Some(&search),
+                altname.as_deref(),
+                false,
+                &settings.v1Sort,
+                &req.trackers,
+                req.season,
+                req.rq_num,
+            )
+            .await,
         );
     }
 
@@ -122,7 +173,13 @@ fn build_category_dict(categories: &[i32]) -> Option<IndexMap<String, String>> {
     if categories.is_empty() {
         return None;
     }
-    Some(categories.iter().enumerate().map(|(i, c)| (format!("Category[{i}]"), c.to_string())).collect())
+    Some(
+        categories
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (format!("Category[{i}]"), c.to_string()))
+            .collect(),
+    )
 }
 
 pub fn build_query_variants(
@@ -132,10 +189,15 @@ pub fn build_query_variants(
     settings: &SearchSettings,
 ) -> Vec<String> {
     let mut variants: Vec<String> = Vec::new();
-    let skip_combined = nb(query) && query.unwrap_or("").contains(" / ") && (nb(title_ru) || nb(title_en));
+    let skip_combined =
+        nb(query) && query.unwrap_or("").contains(" / ") && (nb(title_ru) || nb(title_en));
 
     if let Some(q) = query.filter(|q| !is_blank(q) && !skip_combined) {
-        let stripped_season = if settings.stripSeasonEpisode { params::strip_season_episode(Some(q)) } else { None };
+        let stripped_season = if settings.stripSeasonEpisode {
+            params::strip_season_episode(Some(q))
+        } else {
+            None
+        };
 
         if settings.stripTrailingYear {
             if let Some(y) = params::strip_trailing_year(Some(q)).filter(|s| !is_blank(s)) {
@@ -178,7 +240,11 @@ fn v1_pairs(
     settings: &SearchSettings,
     card_mode: bool,
 ) -> Vec<(String, Option<String>)> {
-    let mode = if settings.mergeV1.is_empty() { "auto".to_string() } else { settings.mergeV1.to_lowercase() };
+    let mode = if settings.mergeV1.is_empty() {
+        "auto".to_string()
+    } else {
+        settings.mergeV1.to_lowercase()
+    };
     if mode == "false" || mode == "0" {
         return Vec::new();
     }
@@ -189,7 +255,13 @@ fn v1_pairs(
     if mode == "true" || mode == "1" {
         return v1_search_pairs(query, title_ru, title_en, settings, None);
     }
-    v1_search_pairs(query, title_ru, title_en, settings, Some(settings.maxV1Pairs.max(1)))
+    v1_search_pairs(
+        query,
+        title_ru,
+        title_en,
+        settings,
+        Some(settings.maxV1Pairs.max(1)),
+    )
 }
 
 fn v1_search_pairs(
@@ -306,7 +378,9 @@ pub async fn v1_search(
             .iter()
             .filter(|e| {
                 let k = e.key();
-                sn.as_deref().map(|s| k.starts_with(&format!("{s}:")) || k.ends_with(&format!(":{s}"))).unwrap_or(false)
+                sn.as_deref()
+                    .map(|s| k.starts_with(&format!("{s}:")) || k.ends_with(&format!(":{s}")))
+                    .unwrap_or(false)
                     || alt_sn.as_deref().map(|a| k.contains(a)).unwrap_or(false)
             })
             .map(|e| e.key().clone())
@@ -318,7 +392,9 @@ pub async fn v1_search(
                 }
                 let n = row_sn(&t);
                 let o = row_so(&t);
-                if (sn.is_some() && (n == sn || o == sn)) || (alt_sn.is_some() && (n == alt_sn || o == alt_sn)) {
+                if (sn.is_some() && (n == sn || o == sn))
+                    || (alt_sn.is_some() && (n == alt_sn || o == alt_sn))
+                {
                     add(t);
                 }
             }
@@ -330,7 +406,8 @@ pub async fn v1_search(
             .iter()
             .filter(|e| {
                 let k = e.key();
-                sn.as_deref().map(|s| k.contains(s)).unwrap_or(false) || alt_sn.as_deref().map(|a| k.contains(a)).unwrap_or(false)
+                sn.as_deref().map(|s| k.contains(s)).unwrap_or(false)
+                    || alt_sn.as_deref().map(|a| k.contains(a)).unwrap_or(false)
             })
             .map(|e| e.key().clone())
             .collect();
@@ -349,7 +426,11 @@ pub async fn v1_search(
     let mut rows: Vec<TorrentDetails> = torrents.into_values().collect();
     match sort {
         "pir" => rows.sort_by(|a, b| b.pir.cmp(&a.pir)),
-        "size" => rows.sort_by(|a, b| b.size.partial_cmp(&a.size).unwrap_or(std::cmp::Ordering::Equal)),
+        "size" => rows.sort_by(|a, b| {
+            b.size
+                .partial_cmp(&a.size)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
         _ => rows.sort_by(|a, b| b.sid.cmp(&a.sid)),
     }
     if let Some(s) = season.filter(|&s| s > 0) {
@@ -382,7 +463,11 @@ fn map_v1(i: &TorrentDetails, rqnum: bool) -> Result {
 
     Result {
         Tracker: opt(&i.trackerName),
-        Details: if i.url.starts_with("http") { Some(i.url.clone()) } else { None },
+        Details: if i.url.starts_with("http") {
+            Some(i.url.clone())
+        } else {
+            None
+        },
         Title: opt(&i.title),
         Size: i.size,
         PublishDate: i.createTime,
@@ -391,8 +476,16 @@ fn map_v1(i: &TorrentDetails, rqnum: bool) -> Result {
         Seeders: i.sid,
         Peers: i.pir,
         MagnetUri: opt(&i.magnet),
-        ffprobe: if rqnum || !conf().tracks { None } else { i.ffprobe.clone() },
-        languages: if i.languages.is_empty() { None } else { Some(i.languages.clone()) },
+        ffprobe: if rqnum || !conf().tracks {
+            None
+        } else {
+            i.ffprobe.clone()
+        },
+        languages: if i.languages.is_empty() {
+            None
+        } else {
+            Some(i.languages.clone())
+        },
         info: if rqnum {
             None
         } else {
@@ -417,10 +510,21 @@ mod tests {
     #[test]
     fn query_variants() {
         let s = SearchSettings::default();
-        assert_eq!(build_query_variants(Some("укрытие 2023 S01"), None, None, &s), vec!["укрытие 2023", "укрытие", "укрытие 2023 S01"]);
-        assert_eq!(build_query_variants(Some("Fight Club 1999"), None, None, &s), vec!["Fight Club", "Fight Club 1999"]);
         assert_eq!(
-            build_query_variants(Some("Бойцовский клуб / Fight Club"), Some("Бойцовский клуб"), Some("Fight Club"), &s),
+            build_query_variants(Some("укрытие 2023 S01"), None, None, &s),
+            vec!["укрытие 2023", "укрытие", "укрытие 2023 S01"]
+        );
+        assert_eq!(
+            build_query_variants(Some("Fight Club 1999"), None, None, &s),
+            vec!["Fight Club", "Fight Club 1999"]
+        );
+        assert_eq!(
+            build_query_variants(
+                Some("Бойцовский клуб / Fight Club"),
+                Some("Бойцовский клуб"),
+                Some("Fight Club"),
+                &s
+            ),
             vec!["Бойцовский клуб", "Fight Club"]
         );
     }
@@ -429,9 +533,21 @@ mod tests {
     fn v1_pairs_modes() {
         let mut s = SearchSettings::default();
         assert!(v1_pairs(Some("x"), None, None, &s, true).is_empty());
-        let p = v1_pairs(Some("Fight Club"), Some("Бойцовский клуб"), Some("Fight Club"), &s, false);
+        let p = v1_pairs(
+            Some("Fight Club"),
+            Some("Бойцовский клуб"),
+            Some("Fight Club"),
+            &s,
+            false,
+        );
         assert_eq!(p.len(), 4);
-        assert_eq!(p[0], ("Fight Club".to_string(), Some("Бойцовский клуб".to_string())));
+        assert_eq!(
+            p[0],
+            (
+                "Fight Club".to_string(),
+                Some("Бойцовский клуб".to_string())
+            )
+        );
         s.mergeV1 = "false".into();
         assert!(v1_pairs(Some("x"), None, None, &s, false).is_empty());
     }

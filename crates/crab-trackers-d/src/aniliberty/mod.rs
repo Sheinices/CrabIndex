@@ -64,7 +64,8 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
             ],
         );
 
-        let (mut t_parsed, mut t_added, mut t_updated, mut t_skipped, mut t_failed) = (0, 0, 0, 0, 0);
+        let (mut t_parsed, mut t_added, mut t_updated, mut t_skipped, mut t_failed) =
+            (0, 0, 0, 0, 0);
         let mut last_page = i32::MAX;
 
         let mut page = start_page;
@@ -79,7 +80,13 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
             log_kv(
                 TRACKER,
                 "Parsing page",
-                &[("page", page.to_string()), ("url", format!("{base_url}/api/v1/anime/torrents?page={page}&limit=50"))],
+                &[
+                    ("page", page.to_string()),
+                    (
+                        "url",
+                        format!("{base_url}/api/v1/anime/torrents?page={page}&limit=50"),
+                    ),
+                ],
             );
 
             let r = parse_page(page).await;
@@ -116,21 +123,50 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
 
 async fn parse_page(page: i32) -> PageResult {
     let c = conf();
-    let url = format!("{}/api/v1/anime/torrents?page={page}&limit=50", c.Aniliberty.host);
-    let response: Option<AnilibertyApiResponse> =
-        net::get_json(&url, &Req::new().encoding(encoding_rs::UTF_8).useproxy(c.Aniliberty.useproxy)).await;
+    let url = format!(
+        "{}/api/v1/anime/torrents?page={page}&limit=50",
+        c.Aniliberty.host
+    );
+    let response: Option<AnilibertyApiResponse> = net::get_json(
+        &url,
+        &Req::new()
+            .encoding(encoding_rs::UTF_8)
+            .useproxy(c.Aniliberty.useproxy),
+    )
+    .await;
 
-    let empty = PageResult { parsed: 0, added: 0, updated: 0, skipped: 0, failed: 0, last_page: 0 };
+    let empty = PageResult {
+        parsed: 0,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        failed: 0,
+        last_page: 0,
+    };
+    crab_core::trackers::parse_status::record(
+        TRACKER,
+        response.as_ref().is_some_and(|r| r.data.is_some()),
+    );
     let reason = match &response {
         None => Some("null response"),
         Some(r) if r.data.as_ref().map(|d| d.is_empty()).unwrap_or(true) => Some("no data"),
         Some(_) => None,
     };
     if let Some(reason) = reason {
-        log_kv(TRACKER, "Page parse failed", &[("page", page.to_string()), ("url", url), ("reason", reason.to_string())]);
+        log_kv(
+            TRACKER,
+            "Page parse failed",
+            &[
+                ("page", page.to_string()),
+                ("url", url),
+                ("reason", reason.to_string()),
+            ],
+        );
         return empty;
     }
-    let Some(response) = response else { return empty };
+    let Some(response) = response else {
+        return empty;
+    };
 
     let last_page = response.meta.as_ref().map(|m| m.last_page).unwrap_or(0);
     let torrents = parser::map_page_torrents(&response, &c.Aniliberty.host);
@@ -139,7 +175,9 @@ async fn parse_page(page: i32) -> PageResult {
     let (mut added, mut updated, mut skipped) = (0, 0, 0);
 
     for (key, list) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for t in list {
             let cached = cached_row(&w, &t.url);
             if let Some(cached) = &cached {
@@ -174,7 +212,14 @@ async fn parse_page(page: i32) -> PageResult {
         );
     }
 
-    PageResult { parsed, added, updated, skipped, failed: 0, last_page }
+    PageResult {
+        parsed,
+        added,
+        updated,
+        skipped,
+        failed: 0,
+        last_page,
+    }
 }
 
 #[derive(Deserialize, Default)]

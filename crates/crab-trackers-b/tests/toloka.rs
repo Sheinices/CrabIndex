@@ -26,7 +26,11 @@ const ROW_HTML: &str = "<html lang=\"uk\"><table><tr></tr>\n\
 fn parse_torrents_from_page_fixture_yields_typed_torrents_with_size_and_peers() {
     let html = support::read("Toloka/browse_f96.html");
     let torrents = parser::parse_torrents_from_page(&html, "96");
-    assert!(torrents.len() >= 40, "expected >=40 torrents, got {}", torrents.len());
+    assert!(
+        torrents.len() >= 40,
+        "expected >=40 torrents, got {}",
+        torrents.len()
+    );
 
     let prefix = format!("{}/", host());
     for d in &torrents {
@@ -41,14 +45,21 @@ fn parse_torrents_from_page_fixture_yields_typed_torrents_with_size_and_peers() 
         assert!(!t.sizeName.trim().is_empty());
         assert!(!t.sizeName.contains('\u{00A0}'));
         assert!(!t.sizeName.to_lowercase().contains("&nbsp;"));
-        assert!(rx::is_match_i(&t.sizeName, r"[0-9][0-9\.,]* (MB|GB|TB|МБ|ГБ|ТБ)"), "{}", t.sizeName);
+        assert!(
+            rx::is_match_i(&t.sizeName, r"[0-9][0-9\.,]* (MB|GB|TB|МБ|ГБ|ТБ)"),
+            "{}",
+            t.sizeName
+        );
         assert_ne!(t.sizeName, "0 B");
         assert!(!t.sizeName.contains("Завантажити"));
         assert!(!time::is_min(&t.createTime));
         assert!(t.sid >= 0 && t.pir >= 0);
     }
 
-    let moana: Vec<_> = torrents.iter().filter(|d| d.t.url.ends_with(&format!("/{MOANA_TOPIC}"))).collect();
+    let moana: Vec<_> = torrents
+        .iter()
+        .filter(|d| d.t.url.ends_with(&format!("/{MOANA_TOPIC}")))
+        .collect();
     assert_eq!(moana.len(), 1);
     let m = moana[0];
     assert_eq!(m.download_id, "715016");
@@ -85,7 +96,10 @@ fn parse_torrents_from_page_cat140_hd_docs_yields_doc_types() {
 
 #[test]
 fn parse_torrents_from_page_unknown_category_returns_empty() {
-    assert!(parser::parse_torrents_from_page(&support::read("Toloka/browse_f96.html"), "999").is_empty());
+    assert!(
+        parser::parse_torrents_from_page(&support::read("Toloka/browse_f96.html"), "999")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -99,23 +113,39 @@ fn looks_like_forum_listing_uk_html_without_topics_is_listing() {
     let empty = "<html lang=\"uk\"></html>";
     assert!(parser::looks_like_forum_listing(empty));
     assert!(parser::parse_torrents_from_page(empty, "96").is_empty());
-    assert!(parser::looks_like_forum_listing(&support::read("Toloka/browse_f96.html")));
+    assert!(parser::looks_like_forum_listing(&support::read(
+        "Toloka/browse_f96.html"
+    )));
     assert!(!parser::looks_like_forum_listing(""));
     assert!(!parser::looks_like_forum_listing("<html></html>"));
 }
 
 #[test]
 fn last_page_from_html_browse_f96_is_293() {
-    assert_eq!(parser::last_page_from_html(&support::read("Toloka/browse_f96.html")), 293);
+    assert_eq!(
+        parser::last_page_from_html(&support::read("Toloka/browse_f96.html")),
+        293
+    );
     assert_eq!(parser::last_page_from_html(""), 0);
     assert_eq!(parser::last_page_from_html("<html>no pager</html>"), 0);
 }
 
 #[test]
 fn prune_pages_beyond_page_count_drops_exclusive_tail() {
-    let mut pages = vec![TaskParse::new(0), TaskParse::new(8), TaskParse::new(9), TaskParse::new(10)];
-    assert_eq!(parser::prune_pages_beyond_page_count(Some(&mut pages), 9), 2);
+    let mut pages = vec![
+        TaskParse::new(0),
+        TaskParse::new(8),
+        TaskParse::new(9),
+        TaskParse::new(10),
+    ];
+    assert_eq!(
+        parser::prune_pages_beyond_page_count(Some(&mut pages), 9),
+        2
+    );
     assert_eq!(pages.iter().map(|p| p.page).collect::<Vec<_>>(), vec![0, 8]);
-    assert_eq!(parser::prune_pages_beyond_page_count(Some(&mut pages), 9), 0);
+    assert_eq!(
+        parser::prune_pages_beyond_page_count(Some(&mut pages), 9),
+        0
+    );
     assert_eq!(parser::prune_pages_beyond_page_count(None, 9), 0);
 }

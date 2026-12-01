@@ -22,10 +22,12 @@ pub fn try_rebuild_fast_db() {
 }
 
 /// Move rows into their new buckets (after the source shard dropped them).
-pub(crate) fn migrate_all(list: Vec<(TorrentDetails, String)>) -> i64 {
-    let n = list.len() as i64;
-    for (t, nk) in list {
-        fdb::migrate_torrent_to_new_key(&t, &nk);
+pub(crate) fn migrate_all(source: &fdb::FileDb, list: Vec<(TorrentDetails, String)>) -> i64 {
+    let mut migrated = 0;
+    for (row, key) in list {
+        if source.migrate_or_restore(row, &key) {
+            migrated += 1;
+        }
     }
-    n
+    migrated
 }

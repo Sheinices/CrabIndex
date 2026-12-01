@@ -33,18 +33,30 @@ pub fn track_layout_path(tracks_dir: &str, infohash: &str, with_extension: bool)
     if !is_valid_infohash(&h) {
         return None;
     }
-    let file = if with_extension { format!("{}.json", &h[3..]) } else { h[3..].to_string() };
+    let file = if with_extension {
+        format!("{}.json", &h[3..])
+    } else {
+        h[3..].to_string()
+    };
     Some(join(tracks_dir, &[&h[..2], &h[2..3], &file]))
 }
 
 /// Legacy uppercase layout (read fallback only).
-pub fn uppercase_layout_path(tracks_dir: &str, infohash: &str, with_extension: bool) -> Option<String> {
+pub fn uppercase_layout_path(
+    tracks_dir: &str,
+    infohash: &str,
+    with_extension: bool,
+) -> Option<String> {
     let h = normalize_infohash(infohash);
     if !is_valid_infohash(&h) {
         return None;
     }
     let u = h.to_uppercase();
-    let file = if with_extension { format!("{}.json", &u[3..]) } else { u[3..].to_string() };
+    let file = if with_extension {
+        format!("{}.json", &u[3..])
+    } else {
+        u[3..].to_string()
+    };
     Some(join(tracks_dir, &[&u[..2], &u[2..3], &file]))
 }
 
@@ -64,11 +76,15 @@ pub fn is_legacy_track_file(filename: &str) -> bool {
 }
 
 fn ends_with_json(filename: &str) -> bool {
-    filename.len() >= 5 && filename.is_char_boundary(filename.len() - 5) && filename[filename.len() - 5..].eq_ignore_ascii_case(".json")
+    filename.len() >= 5
+        && filename.is_char_boundary(filename.len() - 5)
+        && filename[filename.len() - 5..].eq_ignore_ascii_case(".json")
 }
 
 fn file_name(p: &Path) -> String {
-    p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+    p.file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 /// A legacy (extension-less) file is skipped when a `.json` sibling or the canonical file exists.
@@ -111,18 +127,27 @@ pub fn resolve_legacy_track_path(infohash: &str, tracks_dir: &str) -> Option<Str
 
 /// Existing track file for a hash (canonical `.json`, uppercase, then legacy).
 pub fn resolve_track_path(infohash: &str) -> Option<String> {
-    resolve_track_json_path(infohash, TRACKS_DIR).or_else(|| resolve_legacy_track_path(infohash, TRACKS_DIR))
+    resolve_track_json_path(infohash, TRACKS_DIR)
+        .or_else(|| resolve_legacy_track_path(infohash, TRACKS_DIR))
 }
 
 pub fn infohash_from_track_rel_path(prefix2: &str, prefix1: &str, filename: &str) -> String {
-    let stem = if ends_with_json(filename) { &filename[..filename.len() - 5] } else { filename };
+    let stem = if ends_with_json(filename) {
+        &filename[..filename.len() - 5]
+    } else {
+        filename
+    };
     normalize_infohash(&format!("{prefix2}{prefix1}{stem}"))
 }
 
 /// Sorted subdirectories (errors → empty).
 pub fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).collect(),
+        Ok(rd) => rd
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.path())
+            .collect(),
         Err(_) => Vec::new(),
     };
     v.sort();
@@ -132,7 +157,11 @@ pub fn subdirs(dir: &Path) -> Vec<PathBuf> {
 /// Sorted regular files (errors → empty).
 pub fn files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd.flatten().filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false)).map(|e| e.path()).collect(),
+        Ok(rd) => rd
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+            .map(|e| e.path())
+            .collect(),
         Err(_) => Vec::new(),
     };
     v.sort();
@@ -162,7 +191,11 @@ pub fn walk_tracks_dir(tracks_dir: &str, mut f: impl FnMut(TrackEntry)) {
                 let name = file_name(&file);
                 let skip = should_skip_legacy_track_file(&folder2, &name, tracks_dir);
                 let infohash = infohash_from_track_rel_path(&f1, &f2, &name);
-                f(TrackEntry { path: file, infohash, skip });
+                f(TrackEntry {
+                    path: file,
+                    infohash,
+                    skip,
+                });
             }
         }
     }
@@ -183,7 +216,9 @@ pub fn migrate_track_layout_in_place(tracks_dir: &str, dry_run: bool) -> i32 {
         if !is_valid_infohash(&e.infohash) {
             continue;
         }
-        let Some(target) = track_layout_path(tracks_dir, &e.infohash, true) else { continue };
+        let Some(target) = track_layout_path(tracks_dir, &e.infohash, true) else {
+            continue;
+        };
         if e.path.to_string_lossy() == target {
             continue;
         }
@@ -224,7 +259,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// Lexically normalized absolute path (relative paths resolved against cwd).
 pub fn full_path(p: &str) -> Option<PathBuf> {
     let path = Path::new(p);
-    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().ok()?.join(path) };
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
     let mut out = PathBuf::new();
     for c in abs.components() {
         match c {
@@ -240,7 +279,9 @@ pub fn full_path(p: &str) -> Option<PathBuf> {
 
 /// `full_path` is `root` itself or inside it (case-insensitive).
 pub fn is_path_within_directory(root: &str, full: &str) -> bool {
-    let (Some(r), Some(p)) = (full_path(root), full_path(full)) else { return false };
+    let (Some(r), Some(p)) = (full_path(root), full_path(full)) else {
+        return false;
+    };
     let r = r.to_string_lossy().trim_end_matches('/').to_lowercase();
     let p = p.to_string_lossy().trim_end_matches('/').to_lowercase();
     p == r || p.starts_with(&format!("{r}/"))
@@ -248,8 +289,13 @@ pub fn is_path_within_directory(root: &str, full: &str) -> bool {
 
 /// True when the first `streams` property in the file is a non-empty array.
 pub fn track_file_has_streams(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else { return false };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { return false };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+    else {
+        return false;
+    };
     match find_streams(&v) {
         Some(serde_json::Value::Array(a)) => !a.is_empty(),
         _ => false,
@@ -282,10 +328,19 @@ mod tests {
 
     #[test]
     fn layout() {
-        assert_eq!(track_layout_path("Data/tracks", H, true).unwrap(), "Data/tracks/aa/b/bccddeeff00112233445566778899aabbccdd.json");
-        assert_eq!(uppercase_layout_path("x", H, false).unwrap(), "x/AA/B/BCCDDEEFF00112233445566778899AABBCCDD");
+        assert_eq!(
+            track_layout_path("Data/tracks", H, true).unwrap(),
+            "Data/tracks/aa/b/bccddeeff00112233445566778899aabbccdd.json"
+        );
+        assert_eq!(
+            uppercase_layout_path("x", H, false).unwrap(),
+            "x/AA/B/BCCDDEEFF00112233445566778899AABBCCDD"
+        );
         assert!(track_layout_path("x", "zz", true).is_none());
-        assert_eq!(infohash_from_track_rel_path("AA", "B", "BCCDDEEFF00112233445566778899AABBCCDD.JSON"), H);
+        assert_eq!(
+            infohash_from_track_rel_path("AA", "B", "BCCDDEEFF00112233445566778899AABBCCDD.JSON"),
+            H
+        );
     }
 
     #[test]

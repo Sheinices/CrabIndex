@@ -52,7 +52,7 @@ info:
     ParseAll cycle checkpoints live on disk (`Data/temp/{slug}_parseAllCycle.json` + `{slug}_taskParse.json`).
     After restart, incomplete cycles continue via `GET /cron/maintenance/ResumeParseAll` (startup worker ~45s
     and cron `*/15`). `GET /cron/maintenance/ParseAllStatus` reports pending vs running.
-    `GET /health/background-jobs` is in-process only (empty after restart until a job is started).
+    `GET /health/background-jobs` lists active jobs and the last recorded parser outcomes.
     Operator guide: [Cron API](/docs/api-reference/cron/).
 
     Полная матрица: [/docs/operations/access-matrix/](/docs/operations/access-matrix/).
@@ -103,11 +103,12 @@ paths:
   /health/background-jobs:
     get:
       tags: [System]
-      summary: In-process background ParseAll / UpdateTasks jobs
+      summary: Active ParseAll / UpdateTasks jobs and parser health
       description: |
         Local ops status for active tracker sync jobs started via `/cron/{slug}/…`.
         Public (no apikey). Empty `jobs` array when nothing is running (including right after
         process restart - disk pending is `GET /cron/maintenance/ParseAllStatus`, DevAdmin).
+        The parserStatus map is checkpointed to disk and restored after a restart.
       operationId: healthBackgroundJobs
       security: []
       responses:
@@ -1355,7 +1356,25 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/BackgroundJob"
-      required: [jobs]
+        parserStatus:
+          type: object
+          description: Last listing outcomes keyed by tracker slug
+          additionalProperties:
+            type: object
+            properties:
+              lastAttempt:
+                type: string
+                format: date-time
+                nullable: true
+              lastSuccess:
+                type: string
+                format: date-time
+                nullable: true
+              consecutiveFailures:
+                type: integer
+                minimum: 0
+            required: [lastAttempt, lastSuccess, consecutiveFailures]
+      required: [jobs, parserStatus]
 
     BackgroundJob:
       type: object
@@ -1386,8 +1405,14 @@ components:
           example: 940
         pagesCompleted:
           type: integer
-          description: Listing pages finished in this ParseAll cycle
+          description: Listing page attempts finished in this ParseAll cycle
           example: 6
+        pagesSucceeded:
+          type: integer
+          description: Successfully processed pages in a RuTracker ParseAll job
+        pagesFailed:
+          type: integer
+          description: Failed page attempts in a RuTracker ParseAll job
         pagesTotal:
           type: integer
           description: Listing pages queued for this ParseAll cycle

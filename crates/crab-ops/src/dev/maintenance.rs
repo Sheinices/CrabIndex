@@ -16,7 +16,9 @@ pub use crab_core::fdb::size_from_name;
 /// Walk every bucket in `order`, apply `f` to each row, always mark the shard dirty.
 fn rewrite_all(keys: Vec<String>, mut f: impl FnMut(&str, &mut TorrentDetails)) {
     for key in keys {
-        let (w, _) = nulls::open_write_clean(&key);
+        let Some((w, _)) = nulls::open_write_clean(&key) else {
+            continue;
+        };
         w.modify(|db| {
             for t in db.values_mut() {
                 f(&key, t);
@@ -28,7 +30,10 @@ fn rewrite_all(keys: Vec<String>, mut f: impl FnMut(&str, &mut TorrentDetails)) 
 }
 
 fn keys() -> Vec<String> {
-    fdb::master_db_snapshot().into_iter().map(|(k, _)| k).collect()
+    fdb::master_db_snapshot()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect()
 }
 
 pub fn update_size() -> Value {
@@ -83,7 +88,9 @@ pub fn update_details() -> Value {
 
 pub fn update_search_name() -> Value {
     for key in keys() {
-        let (w, _) = nulls::open_write_clean(&key);
+        let Some((w, _)) = nulls::open_write_clean(&key) else {
+            continue;
+        };
         let mut to_migrate: Vec<(TorrentDetails, String)> = Vec::new();
         w.modify(|db| {
             let mut remove = Vec::new();
@@ -92,7 +99,11 @@ pub fn update_search_name() -> Value {
                     t.name = t.title.clone();
                 }
                 if util::is_blank(&t.originalname) {
-                    t.originalname = if t.title.is_empty() { t.name.clone() } else { t.title.clone() };
+                    t.originalname = if t.title.is_empty() {
+                        t.name.clone()
+                    } else {
+                        t.title.clone()
+                    };
                 }
                 t._sn = util::search_name_or_empty(&t.name);
                 t._so = util::search_name_or_empty(&t.originalname);
@@ -106,7 +117,7 @@ pub fn update_search_name() -> Value {
             }
             true
         });
-        crate::dev::migrations::migrate_all(to_migrate);
+        crate::dev::migrations::migrate_all(&w, to_migrate);
         if w.is_empty() {
             fdb::remove_key_from_master_db(&key);
         }
@@ -122,9 +133,15 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(size_from_name("700 Mb"), 700 * 1_048_576);
-        assert_eq!(size_from_name("1,5 GB"), (1.5 * 1024.0 * 1_048_576.0) as i64);
+        assert_eq!(
+            size_from_name("1,5 GB"),
+            (1.5 * 1024.0 * 1_048_576.0) as i64
+        );
         assert_eq!(size_from_name("2 ТБ"), 2 * 1_048_576 * 1_048_576);
-        assert_eq!(size_from_name("1.5 гб"), (1.5 * 1024.0 * 1_048_576.0) as i64);
+        assert_eq!(
+            size_from_name("1.5 гб"),
+            (1.5 * 1024.0 * 1_048_576.0) as i64
+        );
         assert_eq!(size_from_name("0 GB"), 0);
         assert_eq!(size_from_name("big"), 0);
         assert_eq!(size_from_name(""), 0);

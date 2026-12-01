@@ -28,7 +28,9 @@ impl ParseAllStarter for FakeStarter {
 }
 
 fn slug() -> &'static str {
-    Box::leak(format!("resume-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]).into_boxed_str())
+    Box::leak(
+        format!("resume-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]).into_boxed_str(),
+    )
 }
 
 fn seed_pending_cycle(slug: &str) {
@@ -40,7 +42,10 @@ fn seed_pending_cycle(slug: &str) {
 }
 
 fn starter(name: &'static str) -> Arc<FakeStarter> {
-    Arc::new(FakeStarter { name, calls: AtomicUsize::new(0) })
+    Arc::new(FakeStarter {
+        name,
+        calls: AtomicUsize::new(0),
+    })
 }
 
 #[tokio::test]
@@ -64,7 +69,10 @@ async fn resume_starts_when_cycle_has_pending_pages() {
     assert_eq!(json["jobs"][0]["result"], trackers::OK_RESULT);
     assert_eq!(json["jobs"][0]["pending"], 1);
     assert_eq!(json["jobs"][0]["mapCount"], 1);
-    assert!(json["jobs"][0]["cycleId"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+    assert!(json["jobs"][0]["cycleId"]
+        .as_str()
+        .map(|s| !s.is_empty())
+        .unwrap_or(false));
     assert_eq!(s.calls.load(Ordering::SeqCst), 1);
 }
 
@@ -80,16 +88,20 @@ async fn resume_reports_work_when_parse_all_is_running() {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
     let hold = tokio_util::sync::CancellationToken::new();
     let hold2 = hold.clone();
-    let kick = trackers::run_parse_all_task_in_background(name, &FLAG, false, move |ct| async move {
-        let _ = entered_tx.send(());
-        tokio::select! {
-            _ = hold2.cancelled() => {}
-            _ = ct.cancelled() => {}
-        }
-        Ok(())
-    });
+    let kick =
+        trackers::run_parse_all_task_in_background(name, &FLAG, false, move |ct| async move {
+            let _ = entered_tx.send(());
+            tokio::select! {
+                _ = hold2.cancelled() => {}
+                _ = ct.cancelled() => {}
+            }
+            Ok(())
+        });
     assert_eq!(kick, trackers::OK_RESULT);
-    tokio::time::timeout(Duration::from_secs(5), entered_rx).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        .await
+        .unwrap()
+        .unwrap();
 
     let json = resume::resume_with(vec![s.clone()]).await;
     assert_eq!(json["started"], 0);
@@ -124,5 +136,8 @@ fn snapshot_omits_nulls() {
         pagesCompleted: None,
         pagesTotal: None,
     };
-    assert_eq!(serde_json::to_string(&snap).unwrap(), r#"{"tracker":"rutor","running":false,"pending":0,"mapCount":0}"#);
+    assert_eq!(
+        serde_json::to_string(&snap).unwrap(),
+        r#"{"tracker":"rutor","running":false,"pending":0,"mapCount":0}"#
+    );
 }

@@ -80,7 +80,10 @@ fn g1(text: &str, pattern: &str) -> Option<(String, String)> {
     if g[0].is_empty() {
         None
     } else {
-        Some((g[1].trim().to_string(), g.get(2).map(|s| s.trim().to_string()).unwrap_or_default()))
+        Some((
+            g[1].trim().to_string(),
+            g.get(2).map(|s| s.trim().to_string()).unwrap_or_default(),
+        ))
     }
 }
 
@@ -143,7 +146,10 @@ pub fn parse_listing_html(body: &str, cat: &str, canonical_host: &str) -> Vec<To
         let sid = try_int(&match1(ROW_SID_RE, &row)).unwrap_or(0);
         let pir = try_int(&match1(ROW_PIR_RE, &row)).unwrap_or(0);
 
-        let size_name = clean_text(&match1(ROW_SIZE_RE, &row)).replace('\u{00A0}', " ").trim().to_string();
+        let size_name = clean_text(&match1(ROW_SIZE_RE, &row))
+            .replace('\u{00A0}', " ")
+            .trim()
+            .to_string();
         let magnet = util::html_decode(&match1(ROW_MAGNET_RE, &row));
         if util::is_blank(&size_name) || util::is_blank(&magnet) {
             continue;

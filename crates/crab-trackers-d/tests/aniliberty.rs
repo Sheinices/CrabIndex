@@ -33,7 +33,10 @@ fn maps_api_page() {
     assert_eq!(rows.len(), 1);
     let t = &rows[0];
     assert_eq!(t.trackerName, "aniliberty");
-    assert_eq!(t.url, format!("{HOST}/anime/releases/release/show?hash=abc"));
+    assert_eq!(
+        t.url,
+        format!("{HOST}/anime/releases/release/show?hash=abc")
+    );
     assert_eq!(t.title, "Шоу / Show / 2024 / [WEBRip 1080p HEVC][01-12]");
     assert_eq!(t.types, vec!["anime".to_string(), "serial".to_string()]);
     assert_eq!(t.sizeName, "1.50 GB");

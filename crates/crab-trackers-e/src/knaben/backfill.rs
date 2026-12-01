@@ -17,8 +17,8 @@ use super::parser;
 
 /// Leaf TV/Movies subcategories crawled by the backfill (no parents 2000000 / 3000000).
 pub const BACKFILL_CATEGORIES: [i32; 16] = [
-    2001000, 2002000, 2003000, 2004000, 2005000, 2006000, 2007000, 2008000, 3001000, 3002000, 3003000, 3004000, 3005000, 3006000,
-    3007000, 3008000,
+    2001000, 2002000, 2003000, 2004000, 2005000, 2006000, 2007000, 2008000, 3001000, 3002000,
+    3003000, 3004000, 3005000, 3006000, 3007000, 3008000,
 ];
 
 pub const MAX_ATTEMPTS: i32 = 3;
@@ -57,10 +57,21 @@ impl KnabenFetchPage {
     }
 
     pub fn from_response(resp: Option<&KnabenApiResponse>) -> Self {
-        let Some(resp) = resp else { return Self::invalid() };
-        let Some(hits) = resp.hits.as_ref() else { return Self::invalid() };
-        let ids = hits.iter().map(|h| h.id.clone()).filter(|id| !id.trim().is_empty()).collect();
-        let torrents = hits.iter().filter_map(parser::map_to_torrent_details).collect();
+        let Some(resp) = resp else {
+            return Self::invalid();
+        };
+        let Some(hits) = resp.hits.as_ref() else {
+            return Self::invalid();
+        };
+        let ids = hits
+            .iter()
+            .map(|h| h.id.clone())
+            .filter(|id| !id.trim().is_empty())
+            .collect();
+        let torrents = hits
+            .iter()
+            .filter_map(parser::map_to_torrent_details)
+            .collect();
         KnabenFetchPage {
             is_valid: true,
             raw_hit_count: hits.len() as i32,
@@ -72,14 +83,24 @@ impl KnabenFetchPage {
     }
 }
 
-pub fn classify(is_valid: bool, raw_hits: i32, page_size: i32, from: i32, total_value: Option<i32>, total_relation: Option<&str>) -> KnabenPageOutcome {
+pub fn classify(
+    is_valid: bool,
+    raw_hits: i32,
+    page_size: i32,
+    from: i32,
+    total_value: Option<i32>,
+    total_relation: Option<&str>,
+) -> KnabenPageOutcome {
     if !is_valid {
         return KnabenPageOutcome::Retryable;
     }
     if raw_hits == page_size {
         return KnabenPageOutcome::Full;
     }
-    if total_relation.map(|r| r.eq_ignore_ascii_case("eq")).unwrap_or(false) {
+    if total_relation
+        .map(|r| r.eq_ignore_ascii_case("eq"))
+        .unwrap_or(false)
+    {
         if let Some(total) = total_value {
             if from + raw_hits >= total {
                 return KnabenPageOutcome::EndOfFeed;
@@ -89,10 +110,21 @@ pub fn classify(is_valid: bool, raw_hits: i32, page_size: i32, from: i32, total_
     KnabenPageOutcome::Retryable
 }
 
-pub fn classify_page(page: Option<&KnabenFetchPage>, page_size: i32, from: i32) -> KnabenPageOutcome {
+pub fn classify_page(
+    page: Option<&KnabenFetchPage>,
+    page_size: i32,
+    from: i32,
+) -> KnabenPageOutcome {
     match page {
         None => KnabenPageOutcome::Retryable,
-        Some(p) => classify(p.is_valid, p.raw_hit_count, page_size, from, p.total_value, p.total_relation.as_deref()),
+        Some(p) => classify(
+            p.is_valid,
+            p.raw_hit_count,
+            page_size,
+            from,
+            p.total_value,
+            p.total_relation.as_deref(),
+        ),
     }
 }
 
@@ -145,7 +177,11 @@ where
 
 /// Finish the current pass: asc end-of-feed completes the category, asc window-hit flips to
 /// desc; a finished desc pass is `complete` when it overlapped the asc edge, else `partial`.
-pub fn advance_backfill_pass(state: &mut KnabenBackfillState, last_page_ids: Option<&[String]>, early_end: bool) {
+pub fn advance_backfill_pass(
+    state: &mut KnabenBackfillState,
+    last_page_ids: Option<&[String]>,
+    early_end: bool,
+) {
     let is_asc = state.Direction == "asc";
     if is_asc {
         if early_end {
@@ -161,7 +197,10 @@ pub fn advance_backfill_pass(state: &mut KnabenBackfillState, last_page_ids: Opt
         return;
     }
 
-    let overlap = state.DescSawOverlap || last_page_ids.map(|ids| ids.iter().any(|id| state.AscEdgeIds.contains(id))).unwrap_or(false);
+    let overlap = state.DescSawOverlap
+        || last_page_ids
+            .map(|ids| ids.iter().any(|id| state.AscEdgeIds.contains(id)))
+            .unwrap_or(false);
     let id = state.CategoryId;
     set_category_status(state, id, if overlap { "complete" } else { "partial" });
     move_to_next_category(state);
@@ -181,11 +220,16 @@ fn move_to_next_category(state: &mut KnabenBackfillState) {
     }
     state.CategoryId = BACKFILL_CATEGORIES[state.CategoryIndex as usize];
     let key = state.CategoryId.to_string();
-    state.CategoryStatus.entry(key).or_insert_with(|| "pending".into());
+    state
+        .CategoryStatus
+        .entry(key)
+        .or_insert_with(|| "pending".into());
 }
 
 fn set_category_status(state: &mut KnabenBackfillState, category_id: i32, status: &str) {
-    state.CategoryStatus.insert(category_id.to_string(), status.to_string());
+    state
+        .CategoryStatus
+        .insert(category_id.to_string(), status.to_string());
 }
 
 pub fn create_fresh_state() -> KnabenBackfillState {
@@ -199,14 +243,24 @@ pub fn create_fresh_state() -> KnabenBackfillState {
         ..Default::default()
     };
     for cat in BACKFILL_CATEGORIES {
-        state.CategoryStatus.insert(cat.to_string(), "pending".into());
+        state
+            .CategoryStatus
+            .insert(cat.to_string(), "pending".into());
     }
     state
 }
 
 pub fn format_backfill_progress(state: &KnabenBackfillState) -> String {
-    let done = state.CategoryStatus.values().filter(|v| *v == "complete" || *v == "partial").count();
-    let partial = state.CategoryStatus.values().filter(|v| *v == "partial").count();
+    let done = state
+        .CategoryStatus
+        .values()
+        .filter(|v| *v == "complete" || *v == "partial")
+        .count();
+    let partial = state
+        .CategoryStatus
+        .values()
+        .filter(|v| *v == "partial")
+        .count();
     let mut s = format!("progress={done}/{}", BACKFILL_CATEGORIES.len());
     if partial > 0 {
         s.push_str(&format!(" partial={partial}"));

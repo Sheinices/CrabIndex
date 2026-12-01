@@ -28,8 +28,15 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
         ipad[i] ^= k[i];
         opad[i] ^= k[i];
     }
-    let inner = Sha256::new().chain_update(ipad).chain_update(msg).finalize();
-    Sha256::new().chain_update(opad).chain_update(inner).finalize().into()
+    let inner = Sha256::new()
+        .chain_update(ipad)
+        .chain_update(msg)
+        .finalize();
+    Sha256::new()
+        .chain_update(opad)
+        .chain_update(inner)
+        .finalize()
+        .into()
 }
 
 /// Constant-time byte comparison (length leak only).
@@ -39,7 +46,11 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// `[A-Za-z0-9]{len}` from the OS RNG.
 pub fn random_alnum(len: usize) -> String {
-    OsRng.sample_iter(&Alphanumeric).take(len).map(char::from).collect()
+    OsRng
+        .sample_iter(&Alphanumeric)
+        .take(len)
+        .map(char::from)
+        .collect()
 }
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
@@ -72,7 +83,10 @@ fn load_or_create_secret(path: &str) -> Vec<u8> {
         Ok(())
     };
     if let Err(e) = write() {
-        crab_core::log::warn("admin", format!("{path}: {e}; admin cookies will reset on restart"));
+        crab_core::log::warn(
+            "admin",
+            format!("{path}: {e}; admin cookies will reset on restart"),
+        );
     }
     fresh
 }
@@ -91,7 +105,10 @@ pub fn secret() -> &'static [u8] {
 
 /// Gate cookie value for an admin path + entry token.
 pub fn gate_value(path: &str, token: &str) -> String {
-    hex::encode(hmac_sha256(secret(), format!("gate\n{path}\n{token}").as_bytes()))
+    hex::encode(hmac_sha256(
+        secret(),
+        format!("gate\n{path}\n{token}").as_bytes(),
+    ))
 }
 
 /// Keyed fingerprint of the devkey (sessions die when the devkey changes).
@@ -111,7 +128,10 @@ mod tests {
         );
         // Test case 6: key longer than the block size.
         assert_eq!(
-            hex::encode(hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")),
+            hex::encode(hmac_sha256(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
             "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
         );
     }

@@ -43,7 +43,15 @@ pub enum Reason {
 const REASONS: usize = 7;
 
 impl Reason {
-    pub const ALL: [Reason; REASONS] = [Reason::Blacklist, Reason::Ban, Reason::Ua, Reason::Trap, Reason::Rate, Reason::Domain, Reason::Bot];
+    pub const ALL: [Reason; REASONS] = [
+        Reason::Blacklist,
+        Reason::Ban,
+        Reason::Ua,
+        Reason::Trap,
+        Reason::Rate,
+        Reason::Domain,
+        Reason::Bot,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,7 +66,9 @@ impl Reason {
     }
 
     pub fn parse(s: &str) -> Option<Reason> {
-        Reason::ALL.into_iter().find(|r| r.as_str().eq_ignore_ascii_case(s.trim()))
+        Reason::ALL
+            .into_iter()
+            .find(|r| r.as_str().eq_ignore_ascii_case(s.trim()))
     }
 
     fn index(self) -> usize {
@@ -166,24 +176,49 @@ impl RequestFilter {
             }
         }
         if let Some(p) = self.path.as_deref().filter(|s| !s.is_empty()) {
-            if !e.path.to_ascii_lowercase().contains(&p.to_ascii_lowercase()) {
+            if !e
+                .path
+                .to_ascii_lowercase()
+                .contains(&p.to_ascii_lowercase())
+            {
                 return false;
             }
         }
-        if let Some(o) = self.origin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if !e.origin.as_deref().map(|h| h.contains(&o.to_lowercase())).unwrap_or(false) {
+        if let Some(o) = self
+            .origin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !e
+                .origin
+                .as_deref()
+                .map(|h| h.contains(&o.to_lowercase()))
+                .unwrap_or(false)
+            {
                 return false;
             }
         }
-        if let Some(h) = self.host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(h) = self
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if !e.host.contains(&h.to_lowercase()) {
                 return false;
             }
         }
-        if let Some(s) = self.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(s) = self
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let lower = s.to_ascii_lowercase();
             let ok = if lower.len() == 3 && lower.ends_with("xx") {
-                lower.as_bytes()[0].is_ascii_digit() && (e.status / 100) as u8 == lower.as_bytes()[0] - b'0'
+                lower.as_bytes()[0].is_ascii_digit()
+                    && (e.status / 100) as u8 == lower.as_bytes()[0] - b'0'
             } else {
                 s.parse::<u16>().map(|c| c == e.status).unwrap_or(false)
             };
@@ -191,11 +226,18 @@ impl RequestFilter {
                 return false;
             }
         }
-        if let Some(b) = self.blocked.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(b) = self
+            .blocked
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let ok = match b.to_ascii_lowercase().as_str() {
                 "true" | "1" | "yes" | "any" => e.blocked.is_some(),
                 "false" | "0" | "no" | "none" => e.blocked.is_none(),
-                other => Reason::parse(other).map(|r| e.blocked == Some(r)).unwrap_or(false),
+                other => Reason::parse(other)
+                    .map(|r| e.blocked == Some(r))
+                    .unwrap_or(false),
             };
             if !ok {
                 return false;
@@ -248,7 +290,10 @@ fn minute_of(t: DateTime<Utc>) -> i64 {
 }
 
 fn minute_iso(minute: i64) -> String {
-    Utc.timestamp_opt(minute * 60, 0).single().map(|t| iso(&t)).unwrap_or_default()
+    Utc.timestamp_opt(minute * 60, 0)
+        .single()
+        .map(|t| iso(&t))
+        .unwrap_or_default()
 }
 
 impl Stats {
@@ -264,7 +309,10 @@ impl Stats {
         self.origins.clear();
         self.hosts.clear();
         self.bots.reset();
-        self.timeline.lock().iter_mut().for_each(|s| *s = Slot::default());
+        self.timeline
+            .lock()
+            .iter_mut()
+            .for_each(|s| *s = Slot::default());
         *self.since.lock() = Utc::now();
     }
 
@@ -276,7 +324,10 @@ impl Stats {
             let mut tl = self.timeline.lock();
             let slot = &mut tl[minute.rem_euclid(TIMELINE_MINUTES) as usize];
             if slot.minute != minute {
-                *slot = Slot { minute, ..Slot::default() };
+                *slot = Slot {
+                    minute,
+                    ..Slot::default()
+                };
             }
             slot.requests += 1;
             if let Some(r) = e.blocked {
@@ -307,25 +358,41 @@ impl Stats {
             }
         }
         {
-            let mut p = self.paths.entry(e.path.clone()).or_insert_with(|| PathAgg { requests: 0, errors: 0, last_seen: e.time });
+            let mut p = self.paths.entry(e.path.clone()).or_insert_with(|| PathAgg {
+                requests: 0,
+                errors: 0,
+                last_seen: e.time,
+            });
             p.requests += 1;
             p.errors += error as u64;
             p.last_seen = p.last_seen.max(e.time);
         }
         if let Some(o) = &e.origin {
-            let mut a = self.origins.entry(o.clone()).or_insert_with(|| OriginAgg { requests: 0, blocked: 0, last_seen: e.time });
+            let mut a = self.origins.entry(o.clone()).or_insert_with(|| OriginAgg {
+                requests: 0,
+                blocked: 0,
+                last_seen: e.time,
+            });
             a.requests += 1;
             a.blocked += blocked as u64;
             a.last_seen = a.last_seen.max(e.time);
         }
         {
-            let mut a = self.hosts.entry(e.host.clone()).or_insert_with(|| OriginAgg { requests: 0, blocked: 0, last_seen: e.time });
+            let mut a = self
+                .hosts
+                .entry(e.host.clone())
+                .or_insert_with(|| OriginAgg {
+                    requests: 0,
+                    blocked: 0,
+                    last_seen: e.time,
+                });
             a.requests += 1;
             a.blocked += blocked as u64;
             a.last_seen = a.last_seen.max(e.time);
         }
         if let Some(hit) = &e.bot {
-            self.bots.record(hit, &e.ip, &e.path, &e.ua, blocked, e.time);
+            self.bots
+                .record(hit, &e.ip, &e.path, &e.ua, blocked, e.time);
         }
         if self.ips.len() > MAX_IPS + EVICT_SLACK
             || self.paths.len() > MAX_PATHS + EVICT_SLACK
@@ -351,7 +418,11 @@ impl Stats {
             return;
         }
         if self.ips.len() > MAX_IPS {
-            let mut v: Vec<(DateTime<Utc>, String)> = self.ips.iter().map(|r| (r.value().last_seen, r.key().clone())).collect();
+            let mut v: Vec<(DateTime<Utc>, String)> = self
+                .ips
+                .iter()
+                .map(|r| (r.value().last_seen, r.key().clone()))
+                .collect();
             v.sort();
             let excess = v.len().saturating_sub(MAX_IPS);
             for (_, k) in v.into_iter().take(excess) {
@@ -359,7 +430,11 @@ impl Stats {
             }
         }
         if self.paths.len() > MAX_PATHS {
-            let mut v: Vec<(DateTime<Utc>, String)> = self.paths.iter().map(|r| (r.value().last_seen, r.key().clone())).collect();
+            let mut v: Vec<(DateTime<Utc>, String)> = self
+                .paths
+                .iter()
+                .map(|r| (r.value().last_seen, r.key().clone()))
+                .collect();
             v.sort();
             let excess = v.len().saturating_sub(MAX_PATHS);
             for (_, k) in v.into_iter().take(excess) {
@@ -368,7 +443,10 @@ impl Stats {
         }
         for (map, cap) in [(&self.origins, MAX_ORIGINS), (&self.hosts, MAX_HOSTS)] {
             if map.len() > cap {
-                let mut v: Vec<(DateTime<Utc>, String)> = map.iter().map(|r| (r.value().last_seen, r.key().clone())).collect();
+                let mut v: Vec<(DateTime<Utc>, String)> = map
+                    .iter()
+                    .map(|r| (r.value().last_seen, r.key().clone()))
+                    .collect();
                 v.sort();
                 let excess = v.len().saturating_sub(cap);
                 for (_, k) in v.into_iter().take(excess) {
@@ -382,11 +460,19 @@ impl Stats {
     /// Newest first.
     pub fn requests(&self, f: &RequestFilter) -> Vec<Value> {
         let log = self.log.lock();
-        log.iter().rev().filter(|e| f.matches(e)).take(f.limit).map(LogEntry::to_json).collect()
+        log.iter()
+            .rev()
+            .filter(|e| f.matches(e))
+            .take(f.limit)
+            .map(LogEntry::to_json)
+            .collect()
     }
 
     pub fn ip_aggregates(&self) -> Vec<(String, IpAgg)> {
-        self.ips.iter().map(|r| (r.key().clone(), r.value().clone())).collect()
+        self.ips
+            .iter()
+            .map(|r| (r.key().clone(), r.value().clone()))
+            .collect()
     }
 
     /// Banned or rate-limited addresses that had looked like real search clients before the
@@ -396,7 +482,8 @@ impl Stats {
     pub fn affected_clients(&self, now: DateTime<Utc>, window_minutes: i64) -> Vec<Value> {
         let start = now - chrono::Duration::minutes(window_minutes.max(1));
         let log = self.log.lock();
-        let mut searches: std::collections::HashMap<String, (u64, String, String)> = std::collections::HashMap::new();
+        let mut searches: std::collections::HashMap<String, (u64, String, String)> =
+            std::collections::HashMap::new();
         let mut blocked: Vec<(String, DateTime<Utc>, Reason, String)> = Vec::new();
         for e in log.iter() {
             if e.time < start {
@@ -405,10 +492,14 @@ impl Stats {
             let client_ua = is_client_ua(&e.ua);
             match e.blocked {
                 None if client_ua && is_search_path(&e.path) => {
-                    let v = searches.entry(e.ip.clone()).or_insert_with(|| (0, e.ua.clone(), e.host.clone()));
+                    let v = searches
+                        .entry(e.ip.clone())
+                        .or_insert_with(|| (0, e.ua.clone(), e.host.clone()));
                     v.0 += 1;
                 }
-                Some(r @ (Reason::Ban | Reason::Rate | Reason::Trap | Reason::Ua)) if client_ua || is_search_path(&e.path) => {
+                Some(r @ (Reason::Ban | Reason::Rate | Reason::Trap | Reason::Ua))
+                    if client_ua || is_search_path(&e.path) =>
+                {
                     blocked.push((e.ip.clone(), e.time, r, e.host.clone()));
                 }
                 _ => {}
@@ -417,7 +508,9 @@ impl Stats {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for (ip, at, reason, host) in blocked {
-            let Some((n, ua, _)) = searches.get(&ip) else { continue };
+            let Some((n, ua, _)) = searches.get(&ip) else {
+                continue;
+            };
             if *n == 0 || !seen.insert(ip.clone()) {
                 continue;
             }
@@ -432,7 +525,10 @@ impl Stats {
         let since = self.since();
         let now_min = minute_of(now);
         let first_min = now_min - window_minutes + 1;
-        let start = Utc.timestamp_opt(first_min * 60, 0).single().unwrap_or(since);
+        let start = Utc
+            .timestamp_opt(first_min * 60, 0)
+            .single()
+            .unwrap_or(since);
         let step: i64 = if window_minutes > 60 { 10 } else { 1 };
 
         let mut requests = 0u64;
@@ -441,7 +537,9 @@ impl Stats {
         let mut reasons = [0u64; REASONS];
         let buckets = ((window_minutes + step - 1) / step) as usize;
         let bucket0 = (now_min.div_euclid(step) - buckets as i64 + 1) * step;
-        let mut timeline: Vec<(i64, u64, u64)> = (0..buckets).map(|i| (bucket0 + i as i64 * step, 0, 0)).collect();
+        let mut timeline: Vec<(i64, u64, u64)> = (0..buckets)
+            .map(|i| (bucket0 + i as i64 * step, 0, 0))
+            .collect();
         {
             let tl = self.timeline.lock();
             for m in bucket0.min(first_min)..=now_min {
@@ -468,17 +566,41 @@ impl Stats {
             }
         }
 
-        let mut top_ips: Vec<(String, IpAgg)> = self.ips.iter().filter(|r| r.value().last_seen >= start).map(|r| (r.key().clone(), r.value().clone())).collect();
+        let mut top_ips: Vec<(String, IpAgg)> = self
+            .ips
+            .iter()
+            .filter(|r| r.value().last_seen >= start)
+            .map(|r| (r.key().clone(), r.value().clone()))
+            .collect();
         let unique_ips = top_ips.len();
-        top_ips.sort_by(|a, b| b.1.requests.cmp(&a.1.requests).then_with(|| b.1.last_seen.cmp(&a.1.last_seen)));
+        top_ips.sort_by(|a, b| {
+            b.1.requests
+                .cmp(&a.1.requests)
+                .then_with(|| b.1.last_seen.cmp(&a.1.last_seen))
+        });
         top_ips.truncate(TOP_N);
-        let mut top_paths: Vec<(String, PathAgg)> = self.paths.iter().filter(|r| r.value().last_seen >= start).map(|r| (r.key().clone(), r.value().clone())).collect();
+        let mut top_paths: Vec<(String, PathAgg)> = self
+            .paths
+            .iter()
+            .filter(|r| r.value().last_seen >= start)
+            .map(|r| (r.key().clone(), r.value().clone()))
+            .collect();
         top_paths.sort_by(|a, b| b.1.requests.cmp(&a.1.requests).then_with(|| a.0.cmp(&b.0)));
         top_paths.truncate(TOP_N);
-        let mut top_origins: Vec<(String, OriginAgg)> = self.origins.iter().filter(|r| r.value().last_seen >= start).map(|r| (r.key().clone(), r.value().clone())).collect();
+        let mut top_origins: Vec<(String, OriginAgg)> = self
+            .origins
+            .iter()
+            .filter(|r| r.value().last_seen >= start)
+            .map(|r| (r.key().clone(), r.value().clone()))
+            .collect();
         top_origins.sort_by(|a, b| b.1.requests.cmp(&a.1.requests).then_with(|| a.0.cmp(&b.0)));
         top_origins.truncate(TOP_N);
-        let mut top_hosts: Vec<(String, OriginAgg)> = self.hosts.iter().filter(|r| r.value().last_seen >= start).map(|r| (r.key().clone(), r.value().clone())).collect();
+        let mut top_hosts: Vec<(String, OriginAgg)> = self
+            .hosts
+            .iter()
+            .filter(|r| r.value().last_seen >= start)
+            .map(|r| (r.key().clone(), r.value().clone()))
+            .collect();
         top_hosts.sort_by(|a, b| b.1.requests.cmp(&a.1.requests).then_with(|| a.0.cmp(&b.0)));
         top_hosts.truncate(TOP_N);
 
@@ -512,20 +634,45 @@ impl Stats {
 /// on their own: a plain browser UA is ambiguous, so it only counts on a search path).
 pub fn is_client_ua(ua: &str) -> bool {
     let u = ua.to_ascii_lowercase();
-    u.contains("lampa") || u.contains("prisma") || u.contains("okhttp") || u.contains("dalvik") || u.contains("axios") || u.contains("torrserver")
+    u.contains("lampa")
+        || u.contains("prisma")
+        || u.contains("okhttp")
+        || u.contains("dalvik")
+        || u.contains("axios")
+        || u.contains("torrserver")
 }
 
 pub fn is_search_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    p.starts_with("/api/v2.0/indexers") || p.starts_with("/api/v1.0/torrents") || p.starts_with("/api/v2.0/torznab")
+    p.starts_with("/api/v2.0/indexers")
+        || p.starts_with("/api/v1.0/torrents")
+        || p.starts_with("/api/v2.0/torznab")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn entry(t: DateTime<Utc>, ip: &str, path: &str, status: u16, blocked: Option<Reason>) -> LogEntry {
-        LogEntry { time: t, ip: ip.into(), method: "GET".into(), path: path.into(), status, ms: 1, ua: "ua".into(), blocked, origin: None, host: "-".into(), bot: None }
+    fn entry(
+        t: DateTime<Utc>,
+        ip: &str,
+        path: &str,
+        status: u16,
+        blocked: Option<Reason>,
+    ) -> LogEntry {
+        LogEntry {
+            time: t,
+            ip: ip.into(),
+            method: "GET".into(),
+            path: path.into(),
+            status,
+            ms: 1,
+            ua: "ua".into(),
+            blocked,
+            origin: None,
+            host: "-".into(),
+            bot: None,
+        }
     }
 
     #[test]
@@ -533,26 +680,42 @@ mod tests {
         let s = Stats::default();
         let now = Utc::now();
         for i in 0..10u16 {
-            s.record(entry(now, &format!("192.0.2.{i}"), &format!("/p{i}"), 200 + i * 30, None), 5);
+            s.record(
+                entry(
+                    now,
+                    &format!("192.0.2.{i}"),
+                    &format!("/p{i}"),
+                    200 + i * 30,
+                    None,
+                ),
+                5,
+            );
         }
-        s.record(entry(now, "2001:db8::1", "/.env", 404, Some(Reason::Trap)), 5);
+        s.record(
+            entry(now, "2001:db8::1", "/.env", 404, Some(Reason::Trap)),
+            5,
+        );
         assert_eq!(s.tracked().2, 5);
-        let all = s.requests(&RequestFilter { limit: 100, ..Default::default() });
+        let all = s.requests(&RequestFilter {
+            limit: 100,
+            ..Default::default()
+        });
         assert_eq!(all.len(), 5);
         assert_eq!(all[0]["path"], "/.env");
         assert_eq!(all[0]["blocked"], "trap");
-        let f = |ip: Option<&str>, path: Option<&str>, status: Option<&str>, blocked: Option<&str>| {
-            s.requests(&RequestFilter {
-                ip: ip.map(Into::into),
-                path: path.map(Into::into),
-                origin: None,
-                host: None,
-                status: status.map(Into::into),
-                blocked: blocked.map(Into::into),
-                limit: 100,
-            })
-            .len()
-        };
+        let f =
+            |ip: Option<&str>, path: Option<&str>, status: Option<&str>, blocked: Option<&str>| {
+                s.requests(&RequestFilter {
+                    ip: ip.map(Into::into),
+                    path: path.map(Into::into),
+                    origin: None,
+                    host: None,
+                    status: status.map(Into::into),
+                    blocked: blocked.map(Into::into),
+                    limit: 100,
+                })
+                .len()
+            };
         assert_eq!(f(Some("2001:db8::/32"), None, None, None), 1);
         assert_eq!(f(Some("192.0.2"), None, None, None), 4);
         assert_eq!(f(None, Some("P9"), None, None), 1);
@@ -561,24 +724,45 @@ mod tests {
         assert_eq!(f(None, None, None, Some("true")), 1);
         assert_eq!(f(None, None, None, Some("false")), 4);
         assert_eq!(f(None, None, None, Some("rate")), 0);
-        assert_eq!(s.requests(&RequestFilter { limit: 2, ..Default::default() }).len(), 2);
+        assert_eq!(
+            s.requests(&RequestFilter {
+                limit: 2,
+                ..Default::default()
+            })
+            .len(),
+            2
+        );
     }
 
     #[test]
     fn origins_filter_and_top() {
         let s = Stats::default();
         let now = Utc::now();
-        let with = |host: Option<&str>, blocked| LogEntry { origin: host.map(Into::into), ..entry(now, "192.0.2.5", "/api", 200, blocked) };
+        let with = |host: Option<&str>, blocked| LogEntry {
+            origin: host.map(Into::into),
+            ..entry(now, "192.0.2.5", "/api", 200, blocked)
+        };
         s.record(with(Some("app.ndst.pw"), Some(Reason::Domain)), 100);
         s.record(with(Some("app.ndst.pw"), Some(Reason::Domain)), 100);
         s.record(with(Some("lampa.mx"), None), 100);
         s.record(with(None, None), 100);
-        let f = |o: &str, b: Option<&str>| s.requests(&RequestFilter { origin: Some(o.into()), blocked: b.map(Into::into), limit: 100, ..Default::default() });
+        let f = |o: &str, b: Option<&str>| {
+            s.requests(&RequestFilter {
+                origin: Some(o.into()),
+                blocked: b.map(Into::into),
+                limit: 100,
+                ..Default::default()
+            })
+        };
         assert_eq!(f("NDST", None).len(), 2);
         assert_eq!(f("", None).len(), 4);
         assert_eq!(f("lampa", Some("domain")).len(), 0);
         assert_eq!(f("ndst", Some("domain"))[0]["origin"], "app.ndst.pw");
-        assert!(s.requests(&RequestFilter { limit: 1, ..Default::default() })[0]["origin"].is_null());
+        assert!(s.requests(&RequestFilter {
+            limit: 1,
+            ..Default::default()
+        })[0]["origin"]
+            .is_null());
         let o = s.overview(60, now);
         assert_eq!(o["blockedByReason"]["domain"], 2);
         assert_eq!(o["topOrigins"][0]["origin"], "app.ndst.pw");
@@ -592,12 +776,21 @@ mod tests {
     fn hosts_filter_and_top() {
         let s = Stats::default();
         let now = Utc::now();
-        let with = |host: &str, blocked| LogEntry { host: host.into(), ..entry(now, "192.0.2.6", "/api", 200, blocked) };
+        let with = |host: &str, blocked| LogEntry {
+            host: host.into(),
+            ..entry(now, "192.0.2.6", "/api", 200, blocked)
+        };
         s.record(with("sync.crab.rip", None), 100);
         s.record(with("sync.crab.rip", None), 100);
         s.record(with("203.0.113.10", Some(Reason::Bot)), 100);
         s.record(with("-", None), 100);
-        let f = |h: &str| s.requests(&RequestFilter { host: Some(h.into()), limit: 100, ..Default::default() });
+        let f = |h: &str| {
+            s.requests(&RequestFilter {
+                host: Some(h.into()),
+                limit: 100,
+                ..Default::default()
+            })
+        };
         assert_eq!(f("CRAB").len(), 2);
         assert_eq!(f("203.0.113").len(), 1);
         assert_eq!(f("203.0.113")[0]["host"], "203.0.113.10");
@@ -606,12 +799,21 @@ mod tests {
         assert_eq!(o["topHosts"][0]["host"], "sync.crab.rip");
         assert_eq!(o["topHosts"][0]["requests"], 2);
         assert_eq!(o["topHosts"][0]["blocked"], 0);
-        let ip_row = o["topHosts"].as_array().unwrap().iter().find(|r| r["host"] == "203.0.113.10").unwrap().clone();
+        let ip_row = o["topHosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["host"] == "203.0.113.10")
+            .unwrap()
+            .clone();
         assert_eq!(ip_row["blocked"], 1);
         assert_eq!(o["topHosts"].as_array().unwrap().len(), 3);
         assert_eq!(o["blockedByReason"]["bot"], 1);
         s.reset();
-        assert!(s.overview(60, now)["topHosts"].as_array().unwrap().is_empty());
+        assert!(s.overview(60, now)["topHosts"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -619,10 +821,27 @@ mod tests {
         let s = Stats::default();
         let now = Utc::now();
         let hit = super::super::bots::classify("AhrefsBot/7.0");
-        s.record(LogEntry { ua: "AhrefsBot/7.0".into(), bot: hit.clone(), ..entry(now, "192.0.2.7", "/a", 403, Some(Reason::Bot)) }, 100);
-        s.record(LogEntry { ua: "AhrefsBot/7.0".into(), bot: hit, ..entry(now, "192.0.2.8", "/a", 200, None) }, 100);
+        s.record(
+            LogEntry {
+                ua: "AhrefsBot/7.0".into(),
+                bot: hit.clone(),
+                ..entry(now, "192.0.2.7", "/a", 403, Some(Reason::Bot))
+            },
+            100,
+        );
+        s.record(
+            LogEntry {
+                ua: "AhrefsBot/7.0".into(),
+                bot: hit,
+                ..entry(now, "192.0.2.8", "/a", 200, None)
+            },
+            100,
+        );
         let b = &s.bots.aggregates()[0];
-        assert_eq!((b.name.as_str(), b.requests, b.blocked, b.ips.len()), ("AhrefsBot", 2, 1, 2));
+        assert_eq!(
+            (b.name.as_str(), b.requests, b.blocked, b.ips.len()),
+            ("AhrefsBot", 2, 1, 2)
+        );
         s.reset();
         assert!(s.bots.aggregates().is_empty());
     }
@@ -633,9 +852,30 @@ mod tests {
         let now = Utc::now();
         s.record(entry(now, "192.0.2.1", "/a", 200, None), 100);
         s.record(entry(now, "192.0.2.1", "/a", 500, None), 100);
-        s.record(entry(now, "192.0.2.2", "/.env", 404, Some(Reason::Trap)), 100);
-        s.record(entry(now - chrono::Duration::minutes(90), "192.0.2.3", "/old", 200, None), 100);
-        s.record(entry(now - chrono::Duration::hours(30), "192.0.2.4", "/ancient", 200, None), 100);
+        s.record(
+            entry(now, "192.0.2.2", "/.env", 404, Some(Reason::Trap)),
+            100,
+        );
+        s.record(
+            entry(
+                now - chrono::Duration::minutes(90),
+                "192.0.2.3",
+                "/old",
+                200,
+                None,
+            ),
+            100,
+        );
+        s.record(
+            entry(
+                now - chrono::Duration::hours(30),
+                "192.0.2.4",
+                "/ancient",
+                200,
+                None,
+            ),
+            100,
+        );
 
         let o = s.overview(60, now);
         assert_eq!(o["totals"]["requests"], 3);
@@ -656,7 +896,12 @@ mod tests {
         assert_eq!(o["totals"]["requests"], 4);
         let tl = o["timeline"].as_array().unwrap();
         assert_eq!(tl.len(), 144);
-        assert_eq!(tl.iter().map(|b| b["requests"].as_u64().unwrap()).sum::<u64>(), 4);
+        assert_eq!(
+            tl.iter()
+                .map(|b| b["requests"].as_u64().unwrap())
+                .sum::<u64>(),
+            4
+        );
         assert!(tl[143]["t"].as_str().unwrap().ends_with('Z'));
 
         s.reset();
@@ -670,14 +915,19 @@ mod tests {
         let now = Utc::now();
         for i in 0..(MAX_IPS + EVICT_SLACK + 10) {
             let t = now + chrono::Duration::milliseconds(i as i64);
-            s.record(entry(t, &format!("ip{i}"), &format!("/x/{i}"), 200, None), 10);
+            s.record(
+                entry(t, &format!("ip{i}"), &format!("/x/{i}"), 200, None),
+                10,
+            );
         }
         let (ips, paths, log) = s.tracked();
         assert!(ips <= MAX_IPS + EVICT_SLACK, "{ips}");
         assert!(paths <= MAX_PATHS + EVICT_SLACK, "{paths}");
         assert_eq!(log, 10);
         // the most recent survives, the oldest is gone
-        assert!(s.ips.contains_key(&format!("ip{}", MAX_IPS + EVICT_SLACK + 9)));
+        assert!(s
+            .ips
+            .contains_key(&format!("ip{}", MAX_IPS + EVICT_SLACK + 9)));
         assert!(!s.ips.contains_key("ip0"));
     }
 }
@@ -688,7 +938,9 @@ mod affected_tests {
 
     #[test]
     fn client_ua_and_search_path() {
-        assert!(is_client_ua("Mozilla/5.0 (Linux; Android 9) Chrome/53 lampa_client"));
+        assert!(is_client_ua(
+            "Mozilla/5.0 (Linux; Android 9) Chrome/53 lampa_client"
+        ));
         assert!(is_client_ua("okhttp/4.12.0"));
         assert!(!is_client_ua("Mozilla/5.0 (compatible; PanguBot/1.0)"));
         assert!(is_search_path("/api/v2.0/indexers/all/results?title=x"));

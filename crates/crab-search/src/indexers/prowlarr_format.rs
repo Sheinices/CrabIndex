@@ -27,7 +27,10 @@ fn category_name(id: i32) -> Option<&'static str> {
 }
 
 pub fn map_releases(results: &[Result], enrich_titles: bool) -> Vec<Value> {
-    results.iter().map(|r| map_release(r, enrich_titles)).collect()
+    results
+        .iter()
+        .map(|r| map_release(r, enrich_titles))
+        .collect()
 }
 
 fn put(map: &mut Map<String, Value>, key: &str, v: Value) {
@@ -41,21 +44,41 @@ pub fn map_release(torrent: &Result, enrich_titles: bool) -> Value {
     let magnet = torrent.MagnetUri.clone().unwrap_or_default();
     let details = torrent.Details.clone();
     let info_hash = torznab_xml::extract_info_hash(&magnet);
-    let guid = info_hash.clone().unwrap_or_else(|| torznab_xml::stable_guid(&display));
+    let guid = info_hash
+        .clone()
+        .unwrap_or_else(|| torznab_xml::stable_guid(&display));
     let size_bytes = torznab_xml::resolve_size_bytes(torrent);
 
     let now = Utc::now();
-    let publish = if time::is_min(&torrent.PublishDate) || torrent.PublishDate.year() < 2000 { now } else { torrent.PublishDate };
+    let publish = if time::is_min(&torrent.PublishDate) || torrent.PublishDate.year() < 2000 {
+        now
+    } else {
+        torrent.PublishDate
+    };
     let age = now - publish;
     let age_ms = age.num_milliseconds() as f64;
 
-    let magnet_url = if magnet.len() >= 7 && magnet[..7].eq_ignore_ascii_case("magnet:") { Some(magnet.clone()) } else { None };
-    let download_url = if !is_blank(&magnet) { Some(magnet.clone()) } else { details.clone() };
-    let info_url = details.clone().filter(|d| !is_blank(d) && d.len() >= 4 && d[..4].eq_ignore_ascii_case("http"));
+    let magnet_url = if magnet.len() >= 7 && magnet[..7].eq_ignore_ascii_case("magnet:") {
+        Some(magnet.clone())
+    } else {
+        None
+    };
+    let download_url = if !is_blank(&magnet) {
+        Some(magnet.clone())
+    } else {
+        details.clone()
+    };
+    let info_url = details
+        .clone()
+        .filter(|d| !is_blank(d) && d.len() >= 4 && d[..4].eq_ignore_ascii_case("http"));
 
     let mut m = Map::new();
     put(&mut m, "guid", json!(guid));
-    put(&mut m, "age", json!(((age_ms / 86_400_000.0) as i64).max(0)));
+    put(
+        &mut m,
+        "age",
+        json!(((age_ms / 86_400_000.0) as i64).max(0)),
+    );
     put(&mut m, "ageHours", json!((age_ms / 3_600_000.0).max(0.0)));
     put(&mut m, "ageMinutes", json!((age_ms / 60_000.0).max(0.0)));
     put(&mut m, "size", json!(size_bytes));
@@ -63,7 +86,11 @@ pub fn map_release(torrent: &Result, enrich_titles: bool) -> Value {
     put(
         &mut m,
         "indexer",
-        json!(torrent.Tracker.clone().filter(|t| !is_blank(t)).unwrap_or_else(|| AGGREGATE_INDEXER_NAME.to_string())),
+        json!(torrent
+            .Tracker
+            .clone()
+            .filter(|t| !is_blank(t))
+            .unwrap_or_else(|| AGGREGATE_INDEXER_NAME.to_string())),
     );
     put(&mut m, "title", json!(display));
     put(&mut m, "sortTitle", json!(display));
@@ -72,14 +99,30 @@ pub fn map_release(torrent: &Result, enrich_titles: bool) -> Value {
     put(&mut m, "magnetUrl", json!(magnet_url));
     put(&mut m, "infoUrl", json!(info_url));
     put(&mut m, "commentUrl", json!(info_url));
-    put(&mut m, "categories", Value::Array(build_categories(torrent)));
+    put(
+        &mut m,
+        "categories",
+        Value::Array(build_categories(torrent)),
+    );
     put(&mut m, "protocol", json!("torrent"));
     put(&mut m, "infoHash", json!(info_hash));
     put(&mut m, "seeders", json!(torrent.Seeders));
     put(&mut m, "leechers", json!(torrent.Peers));
-    put(&mut m, "ffprobe", serde_json::to_value(&torrent.ffprobe).unwrap_or(Value::Null));
-    put(&mut m, "languages", serde_json::to_value(&torrent.languages).unwrap_or(Value::Null));
-    put(&mut m, "info", serde_json::to_value(&torrent.info).unwrap_or(Value::Null));
+    put(
+        &mut m,
+        "ffprobe",
+        serde_json::to_value(&torrent.ffprobe).unwrap_or(Value::Null),
+    );
+    put(
+        &mut m,
+        "languages",
+        serde_json::to_value(&torrent.languages).unwrap_or(Value::Null),
+    );
+    put(
+        &mut m,
+        "info",
+        serde_json::to_value(&torrent.info).unwrap_or(Value::Null),
+    );
     Value::Object(m)
 }
 
@@ -90,7 +133,9 @@ fn build_categories(torrent: &Result) -> Vec<Value> {
         for &id in ids {
             let name = match (&desc, ids.len() == 1) {
                 (Some(d), true) => d.clone(),
-                _ => category_name(id).map(str::to_string).unwrap_or_else(|| id.to_string()),
+                _ => category_name(id)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| id.to_string()),
             };
             cats.push(json!({ "id": id, "name": name, "subCategories": [] }));
         }
@@ -127,8 +172,24 @@ mod tests {
         assert_eq!(
             keys,
             vec![
-                "guid", "age", "ageHours", "ageMinutes", "size", "indexerId", "indexer", "title", "sortTitle", "publishDate",
-                "downloadUrl", "magnetUrl", "infoUrl", "commentUrl", "categories", "protocol", "infoHash", "seeders",
+                "guid",
+                "age",
+                "ageHours",
+                "ageMinutes",
+                "size",
+                "indexerId",
+                "indexer",
+                "title",
+                "sortTitle",
+                "publishDate",
+                "downloadUrl",
+                "magnetUrl",
+                "infoUrl",
+                "commentUrl",
+                "categories",
+                "protocol",
+                "infoHash",
+                "seeders",
                 "leechers"
             ]
         );

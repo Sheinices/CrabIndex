@@ -67,7 +67,12 @@ pub enum Hit {
 /// Cloudflare), then the socket peer.
 pub fn client_ip(headers: &HeaderMap, peer: Option<&ConnectInfo<SocketAddr>>) -> String {
     for name in ["cf-connecting-ip", "x-real-ip"] {
-        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty()) {
+        if let Some(v) = headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
             return v.to_string();
         }
     }
@@ -98,7 +103,10 @@ pub fn client_status(headers: &HeaderMap) -> Option<serde_json::Value> {
         let mut c = serde_json::Map::new();
         for k in ["at", "ok", "remaining", "missing", "mismatched", "extra"] {
             if let Some(x) = chk.get(k) {
-                if x.is_number() || x.is_boolean() || (x.is_string() && x.as_str().map(|s| s.len() <= 40).unwrap_or(false)) {
+                if x.is_number()
+                    || x.is_boolean()
+                    || (x.is_string() && x.as_str().map(|s| s.len() <= 40).unwrap_or(false))
+                {
                     c.insert(k.into(), x.clone());
                 }
             }
@@ -109,7 +117,11 @@ pub fn client_status(headers: &HeaderMap) -> Option<serde_json::Value> {
 }
 
 pub fn client_version(headers: &HeaderMap) -> String {
-    headers.get(VERSION_HEADER).and_then(|v| v.to_str().ok()).map(|s| s.trim().chars().take(40).collect()).unwrap_or_default()
+    headers
+        .get(VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().chars().take(40).collect())
+        .unwrap_or_default()
 }
 
 pub fn record(ip: &str, version: &str, hit: Hit) {
@@ -173,7 +185,20 @@ pub fn note_name(ip: &str, name: &str) {
         let now = Utc::now();
         g.insert(
             ip.to_string(),
-            Peer { ip: ip.to_string(), version: String::new(), firstSeen: now, lastSeen: now, requests: 0, lastCursor: 0, lastSpidr: None, lastCheck: None, lastRefetch: None, status: None, statusAt: None, name: name.to_string() },
+            Peer {
+                ip: ip.to_string(),
+                version: String::new(),
+                firstSeen: now,
+                lastSeen: now,
+                requests: 0,
+                lastCursor: 0,
+                lastSpidr: None,
+                lastCheck: None,
+                lastRefetch: None,
+                status: None,
+                statusAt: None,
+                name: name.to_string(),
+            },
         );
         DIRTY.store(true, Ordering::SeqCst);
     }
@@ -186,8 +211,12 @@ pub fn list() -> Vec<Peer> {
 }
 
 pub fn load() {
-    let Ok(s) = std::fs::read_to_string(PEERS_PATH) else { return };
-    let Ok(list) = serde_json::from_str::<Vec<Peer>>(&s) else { return };
+    let Ok(s) = std::fs::read_to_string(PEERS_PATH) else {
+        return;
+    };
+    let Ok(list) = serde_json::from_str::<Vec<Peer>>(&s) else {
+        return;
+    };
     let mut g = PEERS.write();
     for p in list {
         g.insert(p.ip.clone(), p);
@@ -223,7 +252,10 @@ mod tests {
         let mut h = HeaderMap::new();
         let peer = ConnectInfo("10.0.0.5:4444".parse::<SocketAddr>().unwrap());
         assert_eq!(client_ip(&h, Some(&peer)), "10.0.0.5");
-        h.insert("x-forwarded-for", HeaderValue::from_static(" 203.0.113.9 , 10.0.0.1"));
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static(" 203.0.113.9 , 10.0.0.1"),
+        );
         assert_eq!(client_ip(&h, Some(&peer)), "203.0.113.9");
         h.insert("cf-connecting-ip", HeaderValue::from_static("198.51.100.2"));
         assert_eq!(client_ip(&h, Some(&peer)), "198.51.100.2");
@@ -233,11 +265,31 @@ mod tests {
     #[test]
     fn record_tracks_cursor_spidr_and_version() {
         record("198.51.100.7", "", Hit::Conf { status: None });
-        record("198.51.100.7", "1.2.3", Hit::Torrents { cursor: 42, spidr: false });
-        record("198.51.100.7", "", Hit::Torrents { cursor: 0, spidr: true });
+        record(
+            "198.51.100.7",
+            "1.2.3",
+            Hit::Torrents {
+                cursor: 42,
+                spidr: false,
+            },
+        );
+        record(
+            "198.51.100.7",
+            "",
+            Hit::Torrents {
+                cursor: 0,
+                spidr: true,
+            },
+        );
         record("198.51.100.7", "", Hit::Digest);
-        let p = list().into_iter().find(|p| p.ip == "198.51.100.7").expect("peer");
-        assert_eq!((p.requests, p.version.as_str(), p.lastCursor), (4, "1.2.3", 42));
+        let p = list()
+            .into_iter()
+            .find(|p| p.ip == "198.51.100.7")
+            .expect("peer");
+        assert_eq!(
+            (p.requests, p.version.as_str(), p.lastCursor),
+            (4, "1.2.3", 42)
+        );
         assert!(p.lastSpidr.is_some() && p.lastCheck.is_some() && p.lastRefetch.is_none());
         record("", "x", Hit::Conf { status: None });
         assert!(list().iter().all(|p| !p.ip.is_empty()));
@@ -253,9 +305,21 @@ mod tests {
         assert!(st.get("evil").is_none() && st["check"].get("junk").is_none());
         h.insert(STATUS_HEADER, HeaderValue::from_static("not json"));
         assert!(client_status(&h).is_none());
-        record("198.51.100.9", "1.2.3", Hit::Conf { status: Some(st.clone()) });
-        let p = list().into_iter().find(|p| p.ip == "198.51.100.9").expect("peer");
-        assert_eq!(p.status.as_ref().map(|s| s["issues"].as_i64()), Some(Some(2)));
+        record(
+            "198.51.100.9",
+            "1.2.3",
+            Hit::Conf {
+                status: Some(st.clone()),
+            },
+        );
+        let p = list()
+            .into_iter()
+            .find(|p| p.ip == "198.51.100.9")
+            .expect("peer");
+        assert_eq!(
+            p.status.as_ref().map(|s| s["issues"].as_i64()),
+            Some(Some(2))
+        );
         assert!(p.statusAt.is_some());
     }
 }

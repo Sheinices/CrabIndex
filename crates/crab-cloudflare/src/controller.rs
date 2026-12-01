@@ -39,7 +39,9 @@ pub struct WarmupResult {
 /// tracker search (reliably triggers "Just a moment…").
 pub async fn warmup(url: &str) -> WarmupResult {
     let started = Instant::now();
-    let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.to_string()));
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()));
 
     let html = clearance::fetch_async(url, None, None, &[]).await;
     let ok = html.as_ref().map(|h| !h.trim().is_empty()).unwrap_or(false);
@@ -56,13 +58,19 @@ pub async fn warmup(url: &str) -> WarmupResult {
     WarmupResult {
         ok,
         host,
-        length: html.as_deref().map(|h| h.encode_utf16().count()).unwrap_or(0),
+        length: html
+            .as_deref()
+            .map(|h| h.encode_utf16().count())
+            .unwrap_or(0),
         tookSeconds: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
     }
 }
 
 async fn warmup_handler(Query(q): Query<WarmupQuery>) -> Json<WarmupResult> {
-    let url = q.url.filter(|u| !u.is_empty()).unwrap_or_else(|| DEFAULT_WARMUP_URL.to_string());
+    let url = q
+        .url
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| DEFAULT_WARMUP_URL.to_string());
     Json(warmup(&url).await)
 }
 
@@ -72,8 +80,15 @@ async fn status_handler() -> Json<Value> {
     let fs = c.flaresolverr.clone();
     let cff = c.cffetch.clone();
     let solver = clearance::solver_info(&fs.url).await;
-    let crawl = if !fs.crawlUrl.trim().is_empty() && fs.crawlUrl != fs.url { Some(clearance::solver_info(&fs.crawlUrl).await) } else { None };
-    let guarded: Vec<Value> = cf::guarded_hosts().into_iter().map(|(host, since)| json!({ "host": host, "since": since })).collect();
+    let crawl = if !fs.crawlUrl.trim().is_empty() && fs.crawlUrl != fs.url {
+        Some(clearance::solver_info(&fs.crawlUrl).await)
+    } else {
+        None
+    };
+    let guarded: Vec<Value> = cf::guarded_hosts()
+        .into_iter()
+        .map(|(host, since)| json!({ "host": host, "since": since }))
+        .collect();
     Json(json!({
         "enabled": fs.enable,
         "paused": cf::is_paused(),
@@ -136,8 +151,19 @@ struct PauseQuery {
 async fn pause_handler(Query(q): Query<PauseQuery>) -> Json<Value> {
     let pause = q.value.unwrap_or(true);
     cf::set_paused(pause);
-    let (closed, busy) = if pause { clearance::close_sessions(None).await } else { (0, 0) };
-    log::warn(cat::HOST, if pause { "FlareSolverr приостановлен из админ-панели" } else { "FlareSolverr снова включён из админ-панели" });
+    let (closed, busy) = if pause {
+        clearance::close_sessions(None).await
+    } else {
+        (0, 0)
+    };
+    log::warn(
+        cat::HOST,
+        if pause {
+            "FlareSolverr приостановлен из админ-панели"
+        } else {
+            "FlareSolverr снова включён из админ-панели"
+        },
+    );
     Json(json!({ "ok": true, "paused": pause, "closed": closed, "busy": busy }))
 }
 
@@ -146,7 +172,10 @@ async fn backoff_clear_handler(Query(q): Query<HostQuery>) -> Json<Value> {
     let host = q.host.clone().unwrap_or_default();
     let ok = crate::backoff::clear(&host);
     if ok {
-        log::info(cat::HOST, format!("{host}: пауза браузера снята из админ-панели"));
+        log::info(
+            cat::HOST,
+            format!("{host}: пауза браузера снята из админ-панели"),
+        );
     }
     Json(json!({ "ok": ok, "host": host }))
 }
@@ -159,10 +188,19 @@ async fn reset_stats_handler() -> Json<Value> {
 
 pub fn router() -> Router {
     Router::new()
-        .route("/cron/cloudflare/warmup", get(warmup_handler).post(warmup_handler))
+        .route(
+            "/cron/cloudflare/warmup",
+            get(warmup_handler).post(warmup_handler),
+        )
         .route("/cron/cloudflare/status", get(status_handler))
-        .route("/cron/cloudflare/sessions/close", post(close_sessions_handler))
+        .route(
+            "/cron/cloudflare/sessions/close",
+            post(close_sessions_handler),
+        )
         .route("/cron/cloudflare/pause", post(pause_handler))
         .route("/cron/cloudflare/stats/reset", post(reset_stats_handler))
-        .route("/cron/cloudflare/backoff/clear", post(backoff_clear_handler))
+        .route(
+            "/cron/cloudflare/backoff/clear",
+            post(backoff_clear_handler),
+        )
 }

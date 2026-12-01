@@ -6,7 +6,15 @@
 pub const REQUEST_CATEGORIES: [&str; 3] = ["movie", "serial", "video"];
 
 /// Categories intentionally not requested or mapped.
-pub const NON_VIDEO_IDS: [&str; 7] = ["music", "game", "soft", "literature", "audiobook", "image", "xxx"];
+pub const NON_VIDEO_IDS: [&str; 7] = [
+    "music",
+    "game",
+    "soft",
+    "literature",
+    "audiobook",
+    "image",
+    "xxx",
+];
 
 const DOCUMOVIE_SUBSECTIONS: [&str; 4] = ["Документальный", "Научный", "Исторический", "Биография"];
 const SPORT_SUBSECTIONS: [&str; 1] = ["Спорт"];
@@ -16,7 +24,10 @@ fn eq_ci(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-pub fn try_get_types(category: Option<&str>, subsections: Option<&[String]>) -> Option<&'static [&'static str]> {
+pub fn try_get_types(
+    category: Option<&str>,
+    subsections: Option<&[String]>,
+) -> Option<&'static [&'static str]> {
     let cat = category.unwrap_or("").trim().to_lowercase();
     if cat.is_empty() || NON_VIDEO_IDS.contains(&cat.as_str()) {
         return None;

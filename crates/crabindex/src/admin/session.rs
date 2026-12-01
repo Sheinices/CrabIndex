@@ -23,7 +23,8 @@ struct Session {
 
 /// Keyed by SHA-256 of the cookie value, so the map never holds usable tokens.
 static SESSIONS: Lazy<Mutex<HashMap<[u8; 32], Session>>> = Lazy::new(|| Mutex::new(HashMap::new()));
-static FAILURES: Lazy<Mutex<HashMap<String, Vec<Instant>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static FAILURES: Lazy<Mutex<HashMap<String, Vec<Instant>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn session_key(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
@@ -41,7 +42,13 @@ pub fn create(devkey: &str, hours: i32) -> String {
             m.remove(&oldest);
         }
     }
-    m.insert(session_key(&token), Session { expires: now + ttl, devkey_fp: devkey_fingerprint(devkey) });
+    m.insert(
+        session_key(&token),
+        Session {
+            expires: now + ttl,
+            devkey_fp: devkey_fingerprint(devkey),
+        },
+    );
     token
 }
 
@@ -53,7 +60,11 @@ pub fn is_valid(token: &str, devkey: &str) -> bool {
     let key = session_key(token);
     let mut m = SESSIONS.lock();
     match m.get(&key) {
-        Some(s) if s.expires > Instant::now() && ct_eq(&s.devkey_fp, &devkey_fingerprint(devkey)) => true,
+        Some(s)
+            if s.expires > Instant::now() && ct_eq(&s.devkey_fp, &devkey_fingerprint(devkey)) =>
+        {
+            true
+        }
         Some(_) => {
             m.remove(&key);
             false

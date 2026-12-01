@@ -20,7 +20,15 @@ fn temp_dir(name: &str) -> PathBuf {
 
 fn model(n: usize) -> FfprobeModel {
     FfprobeModel {
-        streams: Some((0..n).map(|i| FfStream { index: i as i32, codec_type: Some("audio".into()), ..Default::default() }).collect()),
+        streams: Some(
+            (0..n)
+                .map(|i| FfStream {
+                    index: i as i32,
+                    codec_type: Some("audio".into()),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -42,10 +50,24 @@ fn stats_json_shape_and_order() {
     stats::accumulate_tracker(&mut scan, &mk("rutor", old, "", &["movie"]), today);
     stats::accumulate_tracker(&mut scan, &mk("kinozal", old, "", &["movie"]), today);
     stats::accumulate_tracker(&mut scan, &mk("Kinozal", new, "", &["movie"]), today);
-    let mut with_ff = mk("kinozal", old, &format!("magnet:?xt=urn:btih:{H}"), &["movie"]);
+    let mut with_ff = mk(
+        "kinozal",
+        old,
+        &format!("magnet:?xt=urn:btih:{H}"),
+        &["movie"],
+    );
     with_ff.ffprobe = Some(vec![FfStream::default()]);
     stats::accumulate_tracker(&mut scan, &with_ff, today);
-    stats::accumulate_tracker(&mut scan, &mk("kinozal", old, &format!("magnet:?xt=urn:btih:{H}"), &["sport"]), today);
+    stats::accumulate_tracker(
+        &mut scan,
+        &mk(
+            "kinozal",
+            old,
+            &format!("magnet:?xt=urn:btih:{H}"),
+            &["sport"],
+        ),
+        today,
+    );
 
     let v = stats::tracker_stats_json(&scan.trackers);
     let arr = v.as_array().unwrap();
@@ -60,8 +82,24 @@ fn stats_json_shape_and_order() {
     assert_eq!(arr[0]["tracks"]["wait"], 0);
     assert_eq!(arr[0]["tracks"]["skip"], 0);
     assert_eq!(arr[1]["trackerName"], "rutor");
-    let keys: Vec<&str> = arr[0].as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["trackerName", "lastnewtor", "newtor", "update", "check", "alltorrents", "tracks"]);
+    let keys: Vec<&str> = arr[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "trackerName",
+            "lastnewtor",
+            "newtor",
+            "update",
+            "check",
+            "alltorrents",
+            "tracks"
+        ]
+    );
 }
 
 #[test]
@@ -88,9 +126,13 @@ fn track_file_written_with_bom_and_detected() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[..3], b"\xEF\xBB\xBF");
     assert!(paths::track_file_has_streams(Path::new(&path)));
-    assert_eq!(paths::resolve_track_json_path(H, &dir).as_deref(), Some(path.as_str()));
+    assert_eq!(
+        paths::resolve_track_json_path(H, &dir).as_deref(),
+        Some(path.as_str())
+    );
 
-    let empty = paths::track_layout_path(&dir, "00bbccddeeff00112233445566778899aabbccdd", true).unwrap();
+    let empty =
+        paths::track_layout_path(&dir, "00bbccddeeff00112233445566778899aabbccdd", true).unwrap();
     std::fs::create_dir_all(Path::new(&empty).parent().unwrap()).unwrap();
     std::fs::write(&empty, r#"{"streams":[]}"#).unwrap();
     assert!(!paths::track_file_has_streams(Path::new(&empty)));
@@ -130,7 +172,14 @@ fn migrate_legacy_and_uppercase_layouts() {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
-    assert_eq!(listed, vec![Path::new(&canonical2).file_name().unwrap().to_string_lossy().to_string()]);
+    assert_eq!(
+        listed,
+        vec![Path::new(&canonical2)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string()]
+    );
 
     // nothing left to do
     assert_eq!(paths::migrate_track_layout_in_place(&dir, false), 0);
@@ -145,17 +194,26 @@ fn languages_merge_torrent_and_audio_streams() {
     let streams = vec![
         FfStream {
             codec_type: Some("audio".into()),
-            tags: Some(crab_core::models::FfTags { language: Some("rus".into()), ..Default::default() }),
+            tags: Some(crab_core::models::FfTags {
+                language: Some("rus".into()),
+                ..Default::default()
+            }),
             ..Default::default()
         },
         FfStream {
             codec_type: Some("subtitle".into()),
-            tags: Some(crab_core::models::FfTags { language: Some("eng".into()), ..Default::default() }),
+            tags: Some(crab_core::models::FfTags {
+                language: Some("eng".into()),
+                ..Default::default()
+            }),
             ..Default::default()
         },
     ];
     let langs = db::languages(&t, Some(&streams)).unwrap();
-    assert_eq!(langs.into_iter().collect::<Vec<_>>(), vec!["ukr".to_string(), "rus".to_string()]);
+    assert_eq!(
+        langs.into_iter().collect::<Vec<_>>(),
+        vec!["ukr".to_string(), "rus".to_string()]
+    );
     assert!(db::languages(&TorrentDetails::default(), None).is_none());
 }
 

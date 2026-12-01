@@ -12,16 +12,16 @@ mod app;
 mod config_api;
 mod controllers;
 mod health;
-mod resources;
 mod normalize;
 mod openapi;
+mod resources;
 mod security;
 mod static_files;
+#[cfg(test)]
+mod test_support;
 mod update;
 mod version;
 mod waf;
-#[cfg(test)]
-mod test_support;
 mod workers;
 
 use crab_core::log::{self, cat};
@@ -39,10 +39,18 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(|a| a.eq_ignore_ascii_case("maintain")).unwrap_or(false) {
+    if args
+        .first()
+        .map(|a| a.eq_ignore_ascii_case("maintain"))
+        .unwrap_or(false)
+    {
         std::process::exit(crab_ops::maintain_cli(&args));
     }
-    if args.first().map(|a| a.eq_ignore_ascii_case("admin")).unwrap_or(false) {
+    if args
+        .first()
+        .map(|a| a.eq_ignore_ascii_case("admin"))
+        .unwrap_or(false)
+    {
         std::process::exit(admin::bootstrap::print_cli());
     }
 
@@ -75,13 +83,19 @@ fn main() {
     let addr = match listen_addr(&conf.listenip, conf.listenport) {
         Ok(a) => a,
         Err(e) => {
-            log::error(cat::HOST, format!("[fatal] invalid listenip '{}': {e}", conf.listenip));
+            log::error(
+                cat::HOST,
+                format!("[fatal] invalid listenip '{}': {e}", conf.listenip),
+            );
             std::process::exit(1);
         }
     };
     drop(conf);
 
-    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             log::error(cat::HOST, format!("[fatal] tokio runtime: {e}"));
@@ -105,7 +119,13 @@ fn listen_addr(listenip: &str, port: u16) -> Result<SocketAddr, std::net::AddrPa
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let thread = std::thread::current();
-        log::error(cat::HOST, format!("[fatal] panic in thread '{}': {info}", thread.name().unwrap_or("<unnamed>")));
+        log::error(
+            cat::HOST,
+            format!(
+                "[fatal] panic in thread '{}': {info}",
+                thread.name().unwrap_or("<unnamed>")
+            ),
+        );
     }));
 }
 
@@ -178,6 +198,7 @@ async fn run(addr: SocketAddr) -> i32 {
     init_modules();
 
     let ct = crab_core::trackers::app_stopping();
+    crab_ops::trackers_cron::prepare_export();
     spawn_workers(&ct);
 
     let app = app::build_app(app::api_router());
@@ -200,7 +221,11 @@ async fn run(addr: SocketAddr) -> i32 {
         });
     }
 
-    let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown({
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown({
         let ct = ct.clone();
         async move { ct.cancelled().await }
     });
@@ -218,6 +243,8 @@ async fn run(addr: SocketAddr) -> i32 {
         }
     }
     ct.cancel();
+
+    crab_core::trackers::parse_status::flush();
 
     // Persist dirty FileDB shards and masterDb.
     if let Err(e) = tokio::task::spawn_blocking(crab_core::fdb::flush_all).await {
@@ -237,8 +264,14 @@ mod tests {
 
     #[test]
     fn listen_address() {
-        assert_eq!(listen_addr("any", 9117).unwrap().to_string(), "0.0.0.0:9117");
-        assert_eq!(listen_addr("127.0.0.1", 1).unwrap().to_string(), "127.0.0.1:1");
+        assert_eq!(
+            listen_addr("any", 9117).unwrap().to_string(),
+            "0.0.0.0:9117"
+        );
+        assert_eq!(
+            listen_addr("127.0.0.1", 1).unwrap().to_string(),
+            "127.0.0.1:1"
+        );
         assert_eq!(listen_addr("::1", 80).unwrap().to_string(), "[::1]:80");
         assert!(listen_addr("nope", 80).is_err());
     }

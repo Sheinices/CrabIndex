@@ -26,7 +26,10 @@ pub struct ParseAllResumeSnapshot {
     pub cycleId: Option<String>,
     pub pending: i64,
     pub mapCount: i64,
-    #[serde(with = "crab_core::time::net_opt", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        with = "crab_core::time::net_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cycleStartedAtUtc: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pagesCompleted: Option<i64>,
@@ -41,9 +44,9 @@ fn sorted(mut starters: Vec<Arc<dyn ParseAllStarter>>) -> Vec<Arc<dyn ParseAllSt
 
 pub fn describe(tracker: &str) -> ParseAllResumeSnapshot {
     let (c, pending, map_count) = cycle::read_cycle_progress(tracker);
-    let job = trackers::get_active_jobs()
-        .into_iter()
-        .find(|j| j.tracker.eq_ignore_ascii_case(tracker) && j.job_label.eq_ignore_ascii_case("ParseAllTask"));
+    let job = trackers::get_active_jobs().into_iter().find(|j| {
+        j.tracker.eq_ignore_ascii_case(tracker) && j.job_label.eq_ignore_ascii_case("ParseAllTask")
+    });
     ParseAllResumeSnapshot {
         tracker: tracker.to_string(),
         running: job.is_some(),
@@ -58,7 +61,10 @@ pub fn describe(tracker: &str) -> ParseAllResumeSnapshot {
 }
 
 pub fn status_with(starters: Vec<Arc<dyn ParseAllStarter>>) -> Vec<ParseAllResumeSnapshot> {
-    sorted(starters).iter().map(|s| describe(s.tracker_name())).collect()
+    sorted(starters)
+        .iter()
+        .map(|s| describe(s.tracker_name()))
+        .collect()
 }
 
 /// Cycle pending vs running ParseAll for every registered starter.
@@ -77,16 +83,27 @@ pub async fn resume_with(starters: Vec<Arc<dyn ParseAllStarter>>) -> Value {
             items.push(snap);
             continue;
         }
-        if snap.cycleId.as_deref().map(|s| s.is_empty()).unwrap_or(true) || snap.pending <= 0 {
+        if snap
+            .cycleId
+            .as_deref()
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+            || snap.pending <= 0
+        {
             snap.result = Some(trackers::IDLE_RESULT.into());
             items.push(snap);
             continue;
         }
-        let res = std::panic::AssertUnwindSafe(starter.parse_all_task()).catch_unwind().await;
+        let res = std::panic::AssertUnwindSafe(starter.parse_all_task())
+            .catch_unwind()
+            .await;
         snap.result = Some(match res {
             Ok(r) => r,
             Err(_) => {
-                log::error(cat::TRACKERS, format!("{name}: ResumeParseAll error: panic"));
+                log::error(
+                    cat::TRACKERS,
+                    format!("{name}: ResumeParseAll error: panic"),
+                );
                 "error".into()
             }
         });
@@ -95,7 +112,10 @@ pub async fn resume_with(starters: Vec<Arc<dyn ParseAllStarter>>) -> Value {
         }
         items.push(snap);
     }
-    log::info(cat::TRACKERS, format!("ResumeParseAll started={started} trackers={}", items.len()));
+    log::info(
+        cat::TRACKERS,
+        format!("ResumeParseAll started={started} trackers={}", items.len()),
+    );
     json!({ "started": started, "jobs": items })
 }
 

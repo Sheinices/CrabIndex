@@ -25,7 +25,17 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 /// Trackers that need an account to parse (see the tracker pages in the docs).
-pub const AUTH_TRACKERS: [&str; 9] = ["kinozal", "selezen", "anifilm", "mazepa", "toloka", "baibako", "animelayer", "korsars", "rudub"];
+pub const AUTH_TRACKERS: [&str; 9] = [
+    "kinozal",
+    "selezen",
+    "anifilm",
+    "mazepa",
+    "toloka",
+    "baibako",
+    "animelayer",
+    "korsars",
+    "rudub",
+];
 /// A tracker this host parses itself with no new torrent for this long is stale.
 const STALE_TRACKER_DAYS: i64 = 14;
 /// FlareSolverr: minimum browser requests before the failure share counts.
@@ -52,8 +62,21 @@ pub struct Issue {
 }
 
 impl Issue {
-    fn new(id: &'static str, key: impl Into<String>, severity: &'static str, link: &'static str, params: Value) -> Self {
-        Issue { id, key: key.into(), severity, link, params, muted: false }
+    fn new(
+        id: &'static str,
+        key: impl Into<String>,
+        severity: &'static str,
+        link: &'static str,
+        params: Value,
+    ) -> Self {
+        Issue {
+            id,
+            key: key.into(),
+            severity,
+            link,
+            params,
+            muted: false,
+        }
     }
     pub fn uid(&self) -> String {
         if self.key.is_empty() {
@@ -91,27 +114,55 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
     // --- sync ---------------------------------------------------------------------
     let syncapi = c.syncapi.as_deref().unwrap_or("").trim();
     if !syncapi.is_empty() {
-        let last = read_checkpoint(crab_ops::sync::cron::LAST_SYNC_PATH).map(crab_core::time::from_file_time_utc);
+        let last = read_checkpoint(crab_ops::sync::cron::LAST_SYNC_PATH)
+            .map(crab_core::time::from_file_time_utc);
         let limit_min = (c.timeSync.max(20) as i64 * 2).max(c.timeSync.max(20) as i64 + 30);
         match last {
             Some(t) if !crab_core::time::is_min(&t) => {
                 let age = (now - t).num_minutes();
                 if age > limit_min {
-                    out.push(Issue::new("sync_stale", "", "error", "/", json!({ "minutes": age, "limit": limit_min })));
+                    out.push(Issue::new(
+                        "sync_stale",
+                        "",
+                        "error",
+                        "/",
+                        json!({ "minutes": age, "limit": limit_min }),
+                    ));
                 }
             }
             _ => {
                 // never synced: a fresh install still filling up is fine for a while
-                if crab_ops::sync::cron::REMOTE_TORRENTS.load(std::sync::atomic::Ordering::Relaxed) < 0 && uptime_minutes() > 30 {
-                    out.push(Issue::new("sync_unreachable", "", "error", "/", json!({ "syncapi": syncapi })));
+                if crab_ops::sync::cron::REMOTE_TORRENTS.load(std::sync::atomic::Ordering::Relaxed)
+                    < 0
+                    && uptime_minutes() > 30
+                {
+                    out.push(Issue::new(
+                        "sync_unreachable",
+                        "",
+                        "error",
+                        "/",
+                        json!({ "syncapi": syncapi }),
+                    ));
                 }
             }
         }
         if let Some(r) = crab_ops::sync::check::last_report() {
             if r["ok"].as_bool() == Some(false) {
-                out.push(Issue::new("sync_check_failed", "", "warn", "/", json!({ "error": r["error"].as_str().unwrap_or("") })));
+                out.push(Issue::new(
+                    "sync_check_failed",
+                    "",
+                    "warn",
+                    "/",
+                    json!({ "error": r["error"].as_str().unwrap_or("") }),
+                ));
             } else if r["remaining"].as_i64().unwrap_or(0) > 0 {
-                out.push(Issue::new("sync_check_backlog", "", "warn", "/", json!({ "remaining": r["remaining"] })));
+                out.push(Issue::new(
+                    "sync_check_backlog",
+                    "",
+                    "warn",
+                    "/",
+                    json!({ "remaining": r["remaining"] }),
+                ));
             }
         }
     }
@@ -126,7 +177,11 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
             }
             let silent = now - p.lastSeen;
             if silent > limit {
-                let who = if p.name.is_empty() { p.ip.clone() } else { p.name.clone() };
+                let who = if p.name.is_empty() {
+                    p.ip.clone()
+                } else {
+                    p.name.clone()
+                };
                 out.push(Issue::new("client_stale", &who, "warn", "/clients", json!({ "client": who, "ip": p.ip, "hours": silent.num_hours(), "limit": c.syncClientStaleHours })));
             }
         }
@@ -138,40 +193,92 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
             continue;
         }
         let Some(ts) = c.tracker(slug) else { continue };
-        let configured = !util::is_blank(ts.cookie.as_deref().unwrap_or("")) || !util::is_blank(ts.login_u());
+        let configured =
+            !util::is_blank(ts.cookie.as_deref().unwrap_or("")) || !util::is_blank(ts.login_u());
         if !configured {
-            out.push(Issue::new("login_missing", slug, "warn", "/settings", json!({ "tracker": slug })));
+            out.push(Issue::new(
+                "login_missing",
+                slug,
+                "warn",
+                "/settings",
+                json!({ "tracker": slug }),
+            ));
             continue;
         }
         if let Some(st) = login_status::get(slug) {
             if !st.ok {
-                out.push(Issue::new("login_failed", slug, "error", "/trackers", json!({ "tracker": slug, "error": st.error, "at": st.at })));
+                out.push(Issue::new(
+                    "login_failed",
+                    slug,
+                    "error",
+                    "/trackers",
+                    json!({ "tracker": slug, "error": st.error, "at": st.at }),
+                ));
             }
+        }
+    }
+
+    for (slug, status) in crab_core::trackers::parse_status::snapshot() {
+        if parsed_here(c, &slug)
+            && status.consecutive_failures
+                >= crab_core::trackers::parse_status::ALERT_AFTER_FAILURES
+        {
+            out.push(Issue::new(
+                "parser_pages_failed",
+                &slug,
+                "error",
+                "/trackers",
+                json!({
+                    "tracker": slug,
+                    "failures": status.consecutive_failures,
+                    "lastSuccess": status.last_success,
+                }),
+            ));
         }
     }
 
     // --- trackers: no new torrents for a long time --------------------------------------
     if let Ok(rows) = serde_json::from_str::<Vec<Value>>(&crab_tracks::stats::read_all_json()) {
         for r in rows {
-            let Some(slug) = r["trackerName"].as_str() else { continue };
+            let Some(slug) = r["trackerName"].as_str() else {
+                continue;
+            };
             if !parsed_here(c, slug) || r["alltorrents"].as_i64().unwrap_or(0) == 0 {
                 continue;
             }
-            let Some(d) = r["lastnewtor"].as_str().and_then(parse_stats_date) else { continue };
+            let Some(d) = r["lastnewtor"].as_str().and_then(parse_stats_date) else {
+                continue;
+            };
             let days = (now.date_naive() - d).num_days();
             if days > STALE_TRACKER_DAYS {
-                out.push(Issue::new("tracker_stale", slug, "warn", "/trackers", json!({ "tracker": slug, "days": days })));
+                out.push(Issue::new(
+                    "tracker_stale",
+                    slug,
+                    "warn",
+                    "/trackers",
+                    json!({ "tracker": slug, "days": days }),
+                ));
             }
         }
     }
 
     // --- containers (Docker socket mounted, see resources.rs) ------------------------------
     if let Some(r) = crate::resources::last() {
-        for ct in r["docker"]["containers"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        for ct in r["docker"]["containers"]
+            .as_array()
+            .map(|a| a.as_slice())
+            .unwrap_or(&[])
+        {
             if let (Some(u), Some(l)) = (ct["memUsage"].as_u64(), ct["memLimit"].as_u64()) {
                 if l > 0 && u * 100 / l >= CONTAINER_MEM_PERCENT {
                     let name = ct["name"].as_str().unwrap_or("");
-                    out.push(Issue::new("container_memory", name, "warn", "/", json!({ "name": name, "percent": u * 100 / l, "limitMb": l / 1024 / 1024 })));
+                    out.push(Issue::new(
+                        "container_memory",
+                        name,
+                        "warn",
+                        "/",
+                        json!({ "name": name, "percent": u * 100 / l, "limitMb": l / 1024 / 1024 }),
+                    ));
                 }
             }
         }
@@ -184,8 +291,17 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
         }
         for h in crab_cloudflare::stats::hosts() {
             if h.tab_crashed >= FS_TAB_CRASH_LIMIT {
-                out.push(Issue::new("fs_tab_crashes", &h.host, "warn", "/cloudflare", json!({ "host": h.host, "crashes": h.tab_crashed })));
-            } else if h.browser_requests >= FS_MIN_REQUESTS && h.browser_failed * 2 > h.browser_requests && h.fast_ok * 4 < h.fast_ok + h.fast_failed + h.browser_requests {
+                out.push(Issue::new(
+                    "fs_tab_crashes",
+                    &h.host,
+                    "warn",
+                    "/cloudflare",
+                    json!({ "host": h.host, "crashes": h.tab_crashed }),
+                ));
+            } else if h.browser_requests >= FS_MIN_REQUESTS
+                && h.browser_failed * 2 > h.browser_requests
+                && h.fast_ok * 4 < h.fast_ok + h.fast_failed + h.browser_requests
+            {
                 // browser failing and the fast path not carrying the load either
                 out.push(Issue::new("fs_failing", &h.host, "warn", "/cloudflare", json!({ "host": h.host, "failed": h.browser_failed, "requests": h.browser_requests })));
             }
@@ -196,8 +312,18 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
     if c.waf.enable {
         let hit = crate::waf::WAF.stats.affected_clients(now, 24 * 60);
         if !hit.is_empty() {
-            let sample: Vec<String> = hit.iter().take(3).filter_map(|v| v["ip"].as_str().map(str::to_string)).collect();
-            out.push(Issue::new("waf_users_hit", "", "warn", "/waf/ips", json!({ "count": hit.len(), "sample": sample.join(", ") })));
+            let sample: Vec<String> = hit
+                .iter()
+                .take(3)
+                .filter_map(|v| v["ip"].as_str().map(str::to_string))
+                .collect();
+            out.push(Issue::new(
+                "waf_users_hit",
+                "",
+                "warn",
+                "/waf/ips",
+                json!({ "count": hit.len(), "sample": sample.join(", ") }),
+            ));
         }
     }
 
@@ -205,7 +331,13 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
     if let Some(r) = crab_ops::dev::datacheck::last_report() {
         let issues = r["total"]["issues"].as_i64().unwrap_or(0);
         if issues > 0 {
-            out.push(Issue::new("data_issues", "", "warn", "/maintenance", json!({ "count": issues, "at": r["at"] })));
+            out.push(Issue::new(
+                "data_issues",
+                "",
+                "warn",
+                "/maintenance",
+                json!({ "count": issues, "at": r["at"] }),
+            ));
         }
     }
 
@@ -218,13 +350,16 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
 
 pub const MUTED_PATH: &str = "Data/temp/health_muted.json";
 
-static MUTED: Lazy<Mutex<Option<std::collections::HashSet<String>>>> = Lazy::new(|| Mutex::new(None));
+static MUTED: Lazy<Mutex<Option<std::collections::HashSet<String>>>> =
+    Lazy::new(|| Mutex::new(None));
 
 fn muted_set() -> std::collections::HashSet<String> {
     let mut g = MUTED.lock();
     if g.is_none() {
-        let loaded: std::collections::HashSet<String> =
-            std::fs::read_to_string(MUTED_PATH).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let loaded: std::collections::HashSet<String> = std::fs::read_to_string(MUTED_PATH)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         *g = Some(loaded);
     }
     g.as_ref().cloned().unwrap_or_default()
@@ -266,7 +401,11 @@ fn apply_mutes(issues: &mut [Issue]) {
     for i in issues.iter_mut() {
         i.muted = set.contains(&i.uid());
     }
-    let alive: std::collections::HashSet<String> = set.iter().filter(|u| present.contains(*u)).cloned().collect();
+    let alive: std::collections::HashSet<String> = set
+        .iter()
+        .filter(|u| present.contains(*u))
+        .cloned()
+        .collect();
     if alive.len() != set.len() {
         save_muted(&alive);
         *MUTED.lock() = Some(alive);
@@ -274,7 +413,12 @@ fn apply_mutes(issues: &mut [Issue]) {
 }
 
 fn read_checkpoint(path: &str) -> Option<i64> {
-    std::fs::read_to_string(path).ok()?.trim_start_matches('\u{feff}').trim().parse().ok()
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .parse()
+        .ok()
 }
 
 static STARTED: Lazy<std::time::Instant> = Lazy::new(std::time::Instant::now);
@@ -315,13 +459,19 @@ static HISTORY: Lazy<HistoryStore> = Lazy::new(|| HistoryStore::new(HISTORY_PATH
 
 impl HistoryStore {
     pub fn new(path: impl Into<String>) -> Self {
-        HistoryStore { path: path.into(), cache: Mutex::new(None) }
+        HistoryStore {
+            path: path.into(),
+            cache: Mutex::new(None),
+        }
     }
 
     fn all(&self) -> Vec<Event> {
         let mut g = self.cache.lock();
         if g.is_none() {
-            let loaded: Vec<Event> = std::fs::read_to_string(&self.path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let loaded: Vec<Event> = std::fs::read_to_string(&self.path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
             *g = Some(loaded);
         }
         g.clone().unwrap_or_default()
@@ -354,18 +504,37 @@ impl HistoryStore {
     /// Append `appeared` rows for `new`, `resolved` rows for `resolved` (with the active duration
     /// taken from the matching `appeared` row) and `muted` / `unmuted` rows for signals the
     /// operator hid or showed again while they stayed active; then trim to 90 days / 1000 rows.
-    pub fn record_all(&self, new: &[Issue], resolved: &[Issue], muted: &[Issue], unmuted: &[Issue], now: DateTime<Utc>) {
+    pub fn record_all(
+        &self,
+        new: &[Issue],
+        resolved: &[Issue],
+        muted: &[Issue],
+        unmuted: &[Issue],
+        now: DateTime<Utc>,
+    ) {
         if new.is_empty() && resolved.is_empty() && muted.is_empty() && unmuted.is_empty() {
             return;
         }
         let mut list = self.all();
         for (event, items) in [("muted", muted), ("unmuted", unmuted)] {
             for i in items {
-                list.push(Event { at: now, event: event.into(), id: i.id.into(), key: i.key.clone(), severity: i.severity.into(), params: i.params.clone(), minutes: None });
+                list.push(Event {
+                    at: now,
+                    event: event.into(),
+                    id: i.id.into(),
+                    key: i.key.clone(),
+                    severity: i.severity.into(),
+                    params: i.params.clone(),
+                    minutes: None,
+                });
             }
         }
         for i in resolved {
-            let since = list.iter().rev().find(|e| e.event == "appeared" && e.id == i.id && e.key == i.key).map(|e| e.at);
+            let since = list
+                .iter()
+                .rev()
+                .find(|e| e.event == "appeared" && e.id == i.id && e.key == i.key)
+                .map(|e| e.at);
             list.push(Event {
                 at: now,
                 event: "resolved".into(),
@@ -377,7 +546,15 @@ impl HistoryStore {
             });
         }
         for i in new {
-            list.push(Event { at: now, event: "appeared".into(), id: i.id.into(), key: i.key.clone(), severity: i.severity.into(), params: i.params.clone(), minutes: None });
+            list.push(Event {
+                at: now,
+                event: "appeared".into(),
+                id: i.id.into(),
+                key: i.key.clone(),
+                severity: i.severity.into(),
+                params: i.params.clone(),
+                minutes: None,
+            });
         }
         let cutoff = now - chrono::Duration::days(HISTORY_DAYS);
         list.retain(|e| e.at >= cutoff);
@@ -394,7 +571,13 @@ pub fn history(limit: usize) -> Vec<Event> {
     HISTORY.history(limit)
 }
 
-pub fn record_history(new: &[Issue], resolved: &[Issue], muted: &[Issue], unmuted: &[Issue], now: DateTime<Utc>) {
+pub fn record_history(
+    new: &[Issue],
+    resolved: &[Issue],
+    muted: &[Issue],
+    unmuted: &[Issue],
+    now: DateTime<Utc>,
+) {
     HISTORY.record_all(new, resolved, muted, unmuted, now)
 }
 
@@ -409,12 +592,24 @@ struct NotifyState {
     seen: HashMap<String, (Issue, bool)>,
 }
 
-static STATE: Lazy<Mutex<NotifyState>> = Lazy::new(|| Mutex::new(NotifyState { active: HashMap::new(), sent_at: HashMap::new(), seen: HashMap::new() }));
+static STATE: Lazy<Mutex<NotifyState>> = Lazy::new(|| {
+    Mutex::new(NotifyState {
+        active: HashMap::new(),
+        sent_at: HashMap::new(),
+        seen: HashMap::new(),
+    })
+});
 
 /// History diff over all signals: `(appeared, resolved, muted, unmuted)`. A signal hidden by
 /// the operator stays "active" here, so hiding is not mistaken for the problem going away.
-fn diff_all(state: &mut NotifyState, all: &[Issue]) -> (Vec<Issue>, Vec<Issue>, Vec<Issue>, Vec<Issue>) {
-    let cur: HashMap<String, (Issue, bool)> = all.iter().map(|i| (i.uid(), (i.clone(), i.muted))).collect();
+fn diff_all(
+    state: &mut NotifyState,
+    all: &[Issue],
+) -> (Vec<Issue>, Vec<Issue>, Vec<Issue>, Vec<Issue>) {
+    let cur: HashMap<String, (Issue, bool)> = all
+        .iter()
+        .map(|i| (i.uid(), (i.clone(), i.muted)))
+        .collect();
     let (mut appeared, mut muted, mut unmuted) = (Vec::new(), Vec::new(), Vec::new());
     for (uid, (i, m)) in &cur {
         match state.seen.get(uid) {
@@ -429,7 +624,12 @@ fn diff_all(state: &mut NotifyState, all: &[Issue]) -> (Vec<Issue>, Vec<Issue>, 
             _ => {}
         }
     }
-    let resolved: Vec<Issue> = state.seen.iter().filter(|(uid, _)| !cur.contains_key(*uid)).map(|(_, (i, _))| i.clone()).collect();
+    let resolved: Vec<Issue> = state
+        .seen
+        .iter()
+        .filter(|(uid, _)| !cur.contains_key(*uid))
+        .map(|(_, (i, _))| i.clone())
+        .collect();
     state.seen = cur;
     (appeared, resolved, muted, unmuted)
 }
@@ -438,20 +638,79 @@ fn diff_all(state: &mut NotifyState, all: &[Issue]) -> (Vec<Issue>, Vec<Issue>, 
 pub fn describe(i: &Issue) -> String {
     let p = &i.params;
     match i.id {
-        "sync_stale" => format!("Синхронизация не проходила {} мин (порог {} мин)", p["minutes"], p["limit"]),
-        "sync_unreachable" => format!("Сервер синхронизации {} не отвечает", p["syncapi"].as_str().unwrap_or("")),
-        "sync_check_failed" => format!("Сверка с сервером не удалась: {}", p["error"].as_str().unwrap_or("")),
-        "sync_check_backlog" => format!("Сверка не завершена, осталось бакетов: {}", p["remaining"]),
-        "login_missing" => format!("{}: нужен логин или cookie, иначе раздачи не парсятся", p["tracker"].as_str().unwrap_or("")),
-        "login_failed" => format!("{}: вход не удался ({})", p["tracker"].as_str().unwrap_or(""), p["error"].as_str().unwrap_or("")),
-        "tracker_stale" => format!("{}: нет новых раздач {} дней", p["tracker"].as_str().unwrap_or(""), p["days"]),
-        "fs_tab_crashes" => format!("FlareSolverr: у {} упало вкладок: {}", p["host"].as_str().unwrap_or(""), p["crashes"]),
-        "fs_failing" => format!("FlareSolverr: {} не проходит проверку ({} из {} запросов)", p["host"].as_str().unwrap_or(""), p["failed"], p["requests"]),
-        "waf_users_hit" => format!("WAF: под бан попали клиенты поиска: {} ({})", p["count"], p["sample"].as_str().unwrap_or("")),
-        "data_issues" => format!("Проверка данных нашла записей к исправлению: {}", p["count"]),
-        "container_memory" => format!("Контейнер {} занял {}% лимита памяти ({} МБ)", p["name"].as_str().unwrap_or(""), p["percent"], p["limitMb"]),
-        "client_stale" => format!("Клиент sync {} не приходил {} ч (порог {} ч)", p["client"].as_str().unwrap_or(""), p["hours"], p["limit"]),
-        "fs_backoff" => format!("FlareSolverr: {} на паузе до {} (успешных {}% из {})", p["host"].as_str().unwrap_or(""), p["until"].as_str().map(|u| &u[11..16]).unwrap_or(""), p["okPercent"], p["requests"]),
+        "sync_stale" => format!(
+            "Синхронизация не проходила {} мин (порог {} мин)",
+            p["minutes"], p["limit"]
+        ),
+        "sync_unreachable" => format!(
+            "Сервер синхронизации {} не отвечает",
+            p["syncapi"].as_str().unwrap_or("")
+        ),
+        "sync_check_failed" => format!(
+            "Сверка с сервером не удалась: {}",
+            p["error"].as_str().unwrap_or("")
+        ),
+        "sync_check_backlog" => {
+            format!("Сверка не завершена, осталось бакетов: {}", p["remaining"])
+        }
+        "login_missing" => format!(
+            "{}: нужен логин или cookie, иначе раздачи не парсятся",
+            p["tracker"].as_str().unwrap_or("")
+        ),
+        "login_failed" => format!(
+            "{}: вход не удался ({})",
+            p["tracker"].as_str().unwrap_or(""),
+            p["error"].as_str().unwrap_or("")
+        ),
+        "parser_pages_failed" => format!(
+            "{}: ошибок чтения страниц подряд — {}",
+            p["tracker"].as_str().unwrap_or(""),
+            p["failures"]
+        ),
+        "tracker_stale" => format!(
+            "{}: нет новых раздач {} дней",
+            p["tracker"].as_str().unwrap_or(""),
+            p["days"]
+        ),
+        "fs_tab_crashes" => format!(
+            "FlareSolverr: у {} упало вкладок: {}",
+            p["host"].as_str().unwrap_or(""),
+            p["crashes"]
+        ),
+        "fs_failing" => format!(
+            "FlareSolverr: {} не проходит проверку ({} из {} запросов)",
+            p["host"].as_str().unwrap_or(""),
+            p["failed"],
+            p["requests"]
+        ),
+        "waf_users_hit" => format!(
+            "WAF: под бан попали клиенты поиска: {} ({})",
+            p["count"],
+            p["sample"].as_str().unwrap_or("")
+        ),
+        "data_issues" => format!(
+            "Проверка данных нашла записей к исправлению: {}",
+            p["count"]
+        ),
+        "container_memory" => format!(
+            "Контейнер {} занял {}% лимита памяти ({} МБ)",
+            p["name"].as_str().unwrap_or(""),
+            p["percent"],
+            p["limitMb"]
+        ),
+        "client_stale" => format!(
+            "Клиент sync {} не приходил {} ч (порог {} ч)",
+            p["client"].as_str().unwrap_or(""),
+            p["hours"],
+            p["limit"]
+        ),
+        "fs_backoff" => format!(
+            "FlareSolverr: {} на паузе до {} (успешных {}% из {})",
+            p["host"].as_str().unwrap_or(""),
+            p["until"].as_str().map(|u| &u[11..16]).unwrap_or(""),
+            p["okPercent"],
+            p["requests"]
+        ),
         "test_message" => "Тестовое уведомление CrabIndex".to_string(),
         other => format!("{other}: {p}"),
     }
@@ -459,7 +718,12 @@ pub fn describe(i: &Issue) -> String {
 
 /// Diff against the previous evaluation: `(appeared, notify, resolved)`. `appeared` is every
 /// signal not active last time (history); `notify` is the subset outside the cooldown.
-fn diff(state: &mut NotifyState, current: &[Issue], now: DateTime<Utc>, cooldown_min: i64) -> (Vec<Issue>, Vec<Issue>, Vec<Issue>) {
+fn diff(
+    state: &mut NotifyState,
+    current: &[Issue],
+    now: DateTime<Utc>,
+    cooldown_min: i64,
+) -> (Vec<Issue>, Vec<Issue>, Vec<Issue>) {
     let cur: HashMap<String, Issue> = current.iter().map(|i| (i.uid(), i.clone())).collect();
     let mut appeared = Vec::new();
     let mut notify = Vec::new();
@@ -468,13 +732,22 @@ fn diff(state: &mut NotifyState, current: &[Issue], now: DateTime<Utc>, cooldown
             continue;
         }
         appeared.push(i.clone());
-        let recently = state.sent_at.get(uid).map(|t| (now - *t).num_minutes() < cooldown_min).unwrap_or(false);
+        let recently = state
+            .sent_at
+            .get(uid)
+            .map(|t| (now - *t).num_minutes() < cooldown_min)
+            .unwrap_or(false);
         if !recently {
             notify.push(i.clone());
             state.sent_at.insert(uid.clone(), now);
         }
     }
-    let resolved: Vec<Issue> = state.active.iter().filter(|(uid, _)| !cur.contains_key(*uid)).map(|(_, i)| i.clone()).collect();
+    let resolved: Vec<Issue> = state
+        .active
+        .iter()
+        .filter(|(uid, _)| !cur.contains_key(*uid))
+        .map(|(_, i)| i.clone())
+        .collect();
     state.active = cur;
     (appeared, notify, resolved)
 }
@@ -490,8 +763,16 @@ fn host_label(c: &AppOptions) -> String {
 
 async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(), String> {
     let url = format!("https://api.telegram.org/bot{token}/sendMessage");
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
-    let r = client.post(&url).json(&json!({ "chat_id": chat_id, "text": text, "disable_web_page_preview": true })).send().await.map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let r = client
+        .post(&url)
+        .json(&json!({ "chat_id": chat_id, "text": text, "disable_web_page_preview": true }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if r.status().is_success() {
         Ok(())
     } else {
@@ -500,8 +781,16 @@ async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(), Str
 }
 
 async fn send_webhook(url: &str, body: &Value) -> Result<(), String> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
-    let r = client.post(url).json(body).send().await.map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let r = client
+        .post(url)
+        .json(body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if r.status().is_success() {
         Ok(())
     } else {
@@ -510,19 +799,35 @@ async fn send_webhook(url: &str, body: &Value) -> Result<(), String> {
 }
 
 /// Send one message about `new` / `resolved` to every configured channel. Returns per-channel errors.
-pub async fn notify(c: &AppOptions, new: &[Issue], resolved: &[Issue], active: &[Issue]) -> Vec<String> {
+pub async fn notify(
+    c: &AppOptions,
+    new: &[Issue],
+    resolved: &[Issue],
+    active: &[Issue],
+) -> Vec<String> {
     let n = &c.notify;
     let mut errors = Vec::new();
     let host = host_label(c);
     let telegram = !util::is_blank(&n.telegramToken) && !util::is_blank(&n.telegramChatId);
     let webhook = !util::is_blank(&n.webhookUrl);
     if !telegram && !webhook {
-        return vec!["no channel configured (notify.telegramToken + telegramChatId or notify.webhookUrl)".into()];
+        return vec![
+            "no channel configured (notify.telegramToken + telegramChatId or notify.webhookUrl)"
+                .into(),
+        ];
     }
     if telegram {
         let mut text = format!("CrabIndex · {host}\n");
         for i in new {
-            text.push_str(&format!("{} {}\n", if i.severity == "error" { "🔴" } else { "🟡" }, describe(i)));
+            text.push_str(&format!(
+                "{} {}\n",
+                if i.severity == "error" {
+                    "🔴"
+                } else {
+                    "🟡"
+                },
+                describe(i)
+            ));
         }
         for i in resolved {
             text.push_str(&format!("✅ Закрыто: {}\n", describe(i)));
@@ -554,7 +859,10 @@ pub async fn send_test(c: &AppOptions) -> Vec<String> {
         return errs;
     }
     errs.clear();
-    let text_issue = Issue { id: "test_message", ..probe };
+    let text_issue = Issue {
+        id: "test_message",
+        ..probe
+    };
     errs.extend(notify(c, &[text_issue], &[], &[]).await);
     errs
 }
@@ -563,15 +871,34 @@ pub async fn send_test(c: &AppOptions) -> Vec<String> {
 pub fn counts() -> (usize, usize) {
     let c = conf();
     let list = issues(&c);
-    let errors = list.iter().filter(|i| !i.muted && i.severity == "error").count();
-    let warns = list.iter().filter(|i| !i.muted && i.severity != "error").count();
+    let errors = list
+        .iter()
+        .filter(|i| !i.muted && i.severity == "error")
+        .count();
+    let warns = list
+        .iter()
+        .filter(|i| !i.muted && i.severity != "error")
+        .count();
     (errors, warns)
 }
 
 /// Every signal id the checks can produce; history rows are mapped back to these.
-const ISSUE_IDS: [&str; 14] = [
-    "sync_stale", "sync_unreachable", "sync_check_failed", "sync_check_backlog", "login_missing", "login_failed", "tracker_stale",
-    "fs_tab_crashes", "fs_failing", "waf_users_hit", "data_issues", "container_memory", "client_stale", "fs_backoff",
+const ISSUE_IDS: [&str; 15] = [
+    "sync_stale",
+    "sync_unreachable",
+    "sync_check_failed",
+    "sync_check_backlog",
+    "login_missing",
+    "login_failed",
+    "tracker_stale",
+    "parser_pages_failed",
+    "fs_tab_crashes",
+    "fs_failing",
+    "waf_users_hit",
+    "data_issues",
+    "container_memory",
+    "client_stale",
+    "fs_backoff",
 ];
 
 /// Signals whose last history row is `appeared`: still active when the process stopped. Seeding
@@ -582,14 +909,22 @@ fn open_from_history() -> HashMap<String, (Issue, bool)> {
     // open and only set the flag
     let mut last: HashMap<String, Event> = HashMap::new();
     for e in HISTORY.history(HISTORY_MAX) {
-        let uid = if e.key.is_empty() { e.id.clone() } else { format!("{}:{}", e.id, e.key) };
+        let uid = if e.key.is_empty() {
+            e.id.clone()
+        } else {
+            format!("{}:{}", e.id, e.key)
+        };
         last.entry(uid).or_insert(e);
     }
     last.into_iter()
         .filter(|(_, e)| e.event != "resolved")
         .filter_map(|(uid, e)| {
             let id = ISSUE_IDS.iter().find(|x| **x == e.id)?;
-            let severity = if e.severity == "error" { "error" } else { "warn" };
+            let severity = if e.severity == "error" {
+                "error"
+            } else {
+                "warn"
+            };
             let muted = e.event == "muted";
             let mut issue = Issue::new(id, e.key, severity, "/", e.params);
             issue.muted = muted;
@@ -605,7 +940,11 @@ pub fn spawn_notifier(ct: CancellationToken) {
         if let Ok(open) = tokio::task::spawn_blocking(open_from_history).await {
             let mut st = STATE.lock();
             if st.seen.is_empty() {
-                st.active = open.iter().filter(|(_, (_, m))| !m).map(|(u, (i, _))| (u.clone(), i.clone())).collect();
+                st.active = open
+                    .iter()
+                    .filter(|(_, (_, m))| !m)
+                    .map(|(u, (i, _))| (u.clone(), i.clone()))
+                    .collect();
                 st.seen = open;
             }
         }
@@ -614,6 +953,7 @@ pub fn spawn_notifier(ct: CancellationToken) {
             _ = tokio::time::sleep(Duration::from_secs(120)) => {}
         }
         loop {
+            let _ = tokio::task::spawn_blocking(crab_core::trackers::parse_status::flush).await;
             let c = conf();
             let all = issues(&c);
             let current: Vec<Issue> = all.iter().filter(|i| !i.muted).cloned().collect();
@@ -621,12 +961,18 @@ pub fn spawn_notifier(ct: CancellationToken) {
             // notifications: non-muted signals with the cooldown; history: every signal
             let (new, resolved, h) = {
                 let mut st = STATE.lock();
-                let (_, new, resolved) = diff(&mut st, &current, now, c.notify.cooldownMinutes.max(0) as i64);
+                let (_, new, resolved) = diff(
+                    &mut st,
+                    &current,
+                    now,
+                    c.notify.cooldownMinutes.max(0) as i64,
+                );
                 let h = diff_all(&mut st, &all);
                 (new, resolved, h)
             };
             let (appeared, gone, muted, unmuted) = h;
-            if !appeared.is_empty() || !gone.is_empty() || !muted.is_empty() || !unmuted.is_empty() {
+            if !appeared.is_empty() || !gone.is_empty() || !muted.is_empty() || !unmuted.is_empty()
+            {
                 for i in &appeared {
                     log::warn(cat::HOST, format!("health: {}", describe(i)));
                 }
@@ -639,10 +985,15 @@ pub fn spawn_notifier(ct: CancellationToken) {
                 for i in &unmuted {
                     log::info(cat::HOST, format!("health: shown again - {}", describe(i)));
                 }
-                let _ = tokio::task::spawn_blocking(move || record_history(&appeared, &gone, &muted, &unmuted, now)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    record_history(&appeared, &gone, &muted, &unmuted, now)
+                })
+                .await;
             }
             if c.notify.enable && (!new.is_empty() || !resolved.is_empty()) {
-                let has_channel = !util::is_blank(&c.notify.webhookUrl) || (!util::is_blank(&c.notify.telegramToken) && !util::is_blank(&c.notify.telegramChatId));
+                let has_channel = !util::is_blank(&c.notify.webhookUrl)
+                    || (!util::is_blank(&c.notify.telegramToken)
+                        && !util::is_blank(&c.notify.telegramChatId));
                 if has_channel {
                     for e in notify(&c, &new, &resolved, &current).await {
                         log::warn(cat::HOST, format!("health: notification failed: {e}"));
@@ -668,7 +1019,11 @@ mod tests {
     #[test]
     fn diff_reports_new_and_resolved_with_cooldown() {
         let t0 = Utc::now();
-        let mut st = NotifyState { active: HashMap::new(), sent_at: HashMap::new(), seen: HashMap::new() };
+        let mut st = NotifyState {
+            active: HashMap::new(),
+            sent_at: HashMap::new(),
+            seen: HashMap::new(),
+        };
         let (a, n, r) = diff(&mut st, &[issue("a", ""), issue("b", "x")], t0, 60);
         assert_eq!((a.len(), n.len(), r.len()), (2, 2, 0));
         let (a, n, r) = diff(&mut st, &[issue("a", ""), issue("b", "x")], t0, 60);
@@ -677,16 +1032,35 @@ mod tests {
         assert_eq!((a.len(), n.len()), (0, 0));
         assert_eq!(r[0].uid(), "b:x");
         // Flapping inside the cooldown: shown in history (appeared) but not notified.
-        let (a, n, _) = diff(&mut st, &[issue("a", ""), issue("b", "x")], t0 + chrono::Duration::minutes(10), 60);
+        let (a, n, _) = diff(
+            &mut st,
+            &[issue("a", ""), issue("b", "x")],
+            t0 + chrono::Duration::minutes(10),
+            60,
+        );
         assert_eq!((a.len(), n.len()), (1, 0));
-        let (_, _, _) = diff(&mut st, &[issue("a", "")], t0 + chrono::Duration::minutes(20), 60);
-        let (a, n, _) = diff(&mut st, &[issue("a", ""), issue("b", "x")], t0 + chrono::Duration::minutes(90), 60);
+        let (_, _, _) = diff(
+            &mut st,
+            &[issue("a", "")],
+            t0 + chrono::Duration::minutes(20),
+            60,
+        );
+        let (a, n, _) = diff(
+            &mut st,
+            &[issue("a", ""), issue("b", "x")],
+            t0 + chrono::Duration::minutes(90),
+            60,
+        );
         assert_eq!((a.len(), n.len()), (1, 1));
     }
 
     #[test]
     fn history_diff_tells_muting_from_resolving() {
-        let mut st = NotifyState { active: HashMap::new(), sent_at: HashMap::new(), seen: HashMap::new() };
+        let mut st = NotifyState {
+            active: HashMap::new(),
+            sent_at: HashMap::new(),
+            seen: HashMap::new(),
+        };
         let (a, r, m, u) = diff_all(&mut st, &[issue("a", ""), issue("b", "x")]);
         assert_eq!((a.len(), r.len(), m.len(), u.len()), (2, 0, 0, 0));
         let mut hidden = issue("b", "x");
@@ -708,29 +1082,60 @@ mod tests {
 
     #[test]
     fn open_signals_come_back_from_history() {
-        let path = std::env::temp_dir().join(format!("crab_health_open_{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("crab_health_open_{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let store = HistoryStore::new(path.to_string_lossy().to_string());
         let t0 = Utc::now() - chrono::Duration::minutes(10);
-        store.record(&[issue("login_missing", "mazepa"), issue("data_issues", ""), issue("unknown_id", "")], &[], t0);
-        store.record(&[], &[issue("data_issues", "")], t0 + chrono::Duration::minutes(5));
+        store.record(
+            &[
+                issue("login_missing", "mazepa"),
+                issue("data_issues", ""),
+                issue("unknown_id", ""),
+            ],
+            &[],
+            t0,
+        );
+        store.record(
+            &[],
+            &[issue("data_issues", "")],
+            t0 + chrono::Duration::minutes(5),
+        );
         let mut last: HashMap<String, Event> = HashMap::new();
         for e in store.history(HISTORY_MAX) {
-            let uid = if e.key.is_empty() { e.id.clone() } else { format!("{}:{}", e.id, e.key) };
+            let uid = if e.key.is_empty() {
+                e.id.clone()
+            } else {
+                format!("{}:{}", e.id, e.key)
+            };
             last.entry(uid).or_insert(e);
         }
-        let open: Vec<String> = last.iter().filter(|(_, e)| e.event != "resolved" && ISSUE_IDS.contains(&e.id.as_str())).map(|(u, _)| u.clone()).collect();
+        let open: Vec<String> = last
+            .iter()
+            .filter(|(_, e)| e.event != "resolved" && ISSUE_IDS.contains(&e.id.as_str()))
+            .map(|(u, _)| u.clone())
+            .collect();
         assert_eq!(open, vec!["login_missing:mazepa".to_string()]);
         // a muted row keeps the signal open with the flag set
-        store.record_all(&[], &[], &[issue("login_missing", "mazepa")], &[], t0 + chrono::Duration::minutes(6));
+        store.record_all(
+            &[],
+            &[],
+            &[issue("login_missing", "mazepa")],
+            &[],
+            t0 + chrono::Duration::minutes(6),
+        );
         let newest = store.history(1).remove(0);
-        assert_eq!((newest.event.as_str(), newest.key.as_str()), ("muted", "mazepa"));
+        assert_eq!(
+            (newest.event.as_str(), newest.key.as_str()),
+            ("muted", "mazepa")
+        );
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn history_records_duration_and_trims() {
-        let path = std::env::temp_dir().join(format!("crab_health_history_{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("crab_health_history_{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let store = HistoryStore::new(path.to_string_lossy().to_string());
         let t0 = Utc::now() - chrono::Duration::minutes(45);
@@ -738,7 +1143,10 @@ mod tests {
         store.record(&[], &[issue("b", "x")], t0 + chrono::Duration::minutes(30));
         let h = store.history(10);
         assert_eq!(h.len(), 3);
-        assert_eq!((h[0].event.as_str(), h[0].id.as_str(), h[0].minutes), ("resolved", "b", Some(30)));
+        assert_eq!(
+            (h[0].event.as_str(), h[0].id.as_str(), h[0].minutes),
+            ("resolved", "b", Some(30))
+        );
         assert_eq!(h[2].event, "appeared");
         // Reload from disk.
         let again = HistoryStore::new(path.to_string_lossy().to_string());
@@ -761,7 +1169,10 @@ mod tests {
         MUTED.lock().as_mut().unwrap().insert("b:x".into());
         MUTED.lock().as_mut().unwrap().insert("gone:z".into());
         apply_mutes(&mut list);
-        assert_eq!(list.iter().map(|i| i.muted).collect::<Vec<_>>(), vec![false, true]);
+        assert_eq!(
+            list.iter().map(|i| i.muted).collect::<Vec<_>>(),
+            vec![false, true]
+        );
         // the mute of a signal that is not present any more is forgotten
         assert_eq!(muted_set().len(), 1);
         assert!(muted_set().contains("b:x"));
@@ -782,10 +1193,35 @@ mod tests {
 
     #[test]
     fn describe_covers_every_id() {
-        for id in ["sync_stale", "sync_unreachable", "sync_check_failed", "sync_check_backlog", "login_missing", "login_failed", "tracker_stale", "fs_tab_crashes", "fs_failing", "waf_users_hit", "data_issues", "container_memory", "client_stale", "fs_backoff"] {
-            let i = Issue::new(id, "k", "warn", "/", json!({ "minutes": 1, "limit": 2, "syncapi": "s", "error": "e", "remaining": 3, "tracker": "t", "days": 4, "host": "h", "crashes": 5, "failed": 6, "requests": 7 }));
+        for id in [
+            "sync_stale",
+            "sync_unreachable",
+            "sync_check_failed",
+            "sync_check_backlog",
+            "login_missing",
+            "login_failed",
+            "tracker_stale",
+            "parser_pages_failed",
+            "fs_tab_crashes",
+            "fs_failing",
+            "waf_users_hit",
+            "data_issues",
+            "container_memory",
+            "client_stale",
+            "fs_backoff",
+        ] {
+            let i = Issue::new(
+                id,
+                "k",
+                "warn",
+                "/",
+                json!({ "minutes": 1, "limit": 2, "syncapi": "s", "error": "e", "remaining": 3, "tracker": "t", "days": 4, "host": "h", "crashes": 5, "failed": 6, "requests": 7 }),
+            );
             assert!(!describe(&i).contains(id), "{id} should read as text");
         }
-        assert_eq!(parse_stats_date("27.09.2026"), NaiveDate::from_ymd_opt(2026, 9, 27));
+        assert_eq!(
+            parse_stats_date("27.09.2026"),
+            NaiveDate::from_ymd_opt(2026, 9, 27)
+        );
     }
 }

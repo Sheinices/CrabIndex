@@ -17,10 +17,18 @@ pub struct AccessResult {
 }
 
 impl AccessResult {
-    pub const ALLOW: AccessResult = AccessResult { is_allowed: true, deny_status_code: 0, set_private_network_header_on_deny: false };
+    pub const ALLOW: AccessResult = AccessResult {
+        is_allowed: true,
+        deny_status_code: 0,
+        set_private_network_header_on_deny: false,
+    };
 
     pub fn deny(status: u16, set_private_network_header: bool) -> Self {
-        AccessResult { is_allowed: false, deny_status_code: status, set_private_network_header_on_deny: set_private_network_header }
+        AccessResult {
+            is_allowed: false,
+            deny_status_code: status,
+            set_private_network_header_on_deny: set_private_network_header,
+        }
     }
 }
 
@@ -62,30 +70,47 @@ pub fn evaluate_path(path: &str, req: &RequestView<'_>, keys: KeyConfig<'_>) -> 
         AccessPolicy::ConfigApi => AccessResult::deny(404, false),
         AccessPolicy::DevAdmin => evaluate_dev_admin(&network, req, keys),
         AccessPolicy::ApiKeyWhenConfigured => {
-            let v = ApiKeyValidator { configured: keys.apikey };
+            let v = ApiKeyValidator {
+                configured: keys.apikey,
+            };
             if !v.is_configured() || v.validate(req.headers, req.raw_query) {
                 return AccessResult::ALLOW;
             }
-            AccessResult::deny(deny_status(true, req.method), should_set_private_network_header(&network, path))
+            AccessResult::deny(
+                deny_status(true, req.method),
+                should_set_private_network_header(&network, path),
+            )
         }
         AccessPolicy::Public => AccessResult::ALLOW,
     }
 }
 
-fn evaluate_dev_admin(network: &ClientNetworkContext, req: &RequestView<'_>, keys: KeyConfig<'_>) -> AccessResult {
+fn evaluate_dev_admin(
+    network: &ClientNetworkContext,
+    req: &RequestView<'_>,
+    keys: KeyConfig<'_>,
+) -> AccessResult {
     if is_dev_endpoint_access_allowed(network, req, keys) {
         return AccessResult::ALLOW;
     }
-    let dev = DevKeyValidator { configured: keys.devkey };
+    let dev = DevKeyValidator {
+        configured: keys.devkey,
+    };
     AccessResult::deny(deny_status(dev.is_configured(), req.method), true)
 }
 
-fn is_dev_endpoint_access_allowed(network: &ClientNetworkContext, req: &RequestView<'_>, keys: KeyConfig<'_>) -> bool {
+fn is_dev_endpoint_access_allowed(
+    network: &ClientNetworkContext,
+    req: &RequestView<'_>,
+    keys: KeyConfig<'_>,
+) -> bool {
     if is_trusted_lan_client(network, req.headers) {
         return true;
     }
     // Empty/missing devkey = LAN-only; never world-open.
-    let dev = DevKeyValidator { configured: keys.devkey };
+    let dev = DevKeyValidator {
+        configured: keys.devkey,
+    };
     dev.is_configured() && dev.validate(req.headers, req.raw_query)
 }
 
@@ -112,20 +137,42 @@ mod tests {
     fn eval(path: &str, peer: &str, pairs: &[(&str, &str)], devkey: Option<&str>) -> AccessResult {
         let h = headers(pairs);
         let net = RequestNetwork::direct(Some(peer.parse().unwrap()));
-        let req = RequestView { method: &Method::GET, headers: &h, raw_query: None, network: &net };
-        evaluate_path(path, &req, KeyConfig { apikey: None, devkey })
+        let req = RequestView {
+            method: &Method::GET,
+            headers: &h,
+            raw_query: None,
+            network: &net,
+        };
+        evaluate_path(
+            path,
+            &req,
+            KeyConfig {
+                apikey: None,
+                devkey,
+            },
+        )
     }
 
     #[test]
     fn spoofed_cf_connecting_ip_from_public_peer_is_denied_without_devkey() {
-        let r = eval(CONFIG_PATH, "203.0.113.10", &[("CF-Connecting-IP", "127.0.0.1")], None);
+        let r = eval(
+            CONFIG_PATH,
+            "203.0.113.10",
+            &[("CF-Connecting-IP", "127.0.0.1")],
+            None,
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
     }
 
     #[test]
     fn loopback_peer_with_public_cf_ip_requires_devkey() {
-        let r = eval(CONFIG_PATH, "127.0.0.1", &[("CF-Connecting-IP", "8.8.8.8")], None);
+        let r = eval(
+            CONFIG_PATH,
+            "127.0.0.1",
+            &[("CF-Connecting-IP", "8.8.8.8")],
+            None,
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
     }
@@ -157,34 +204,55 @@ mod tests {
 
     #[test]
     fn invalid_x_dev_key_denies_public_peer_with_401() {
-        let r = eval(CONFIG_PATH, "203.0.113.10", &[("X-Dev-Key", "wrong")], Some("secret-dev-key"));
+        let r = eval(
+            CONFIG_PATH,
+            "203.0.113.10",
+            &[("X-Dev-Key", "wrong")],
+            Some("secret-dev-key"),
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 401);
     }
 
     #[test]
     fn loopback_proxy_with_valid_devkey_allows_public_client() {
-        let pairs = [("CF-Connecting-IP", "8.8.8.8"), ("X-Dev-Key", "secret-dev-key")];
+        let pairs = [
+            ("CF-Connecting-IP", "8.8.8.8"),
+            ("X-Dev-Key", "secret-dev-key"),
+        ];
         assert!(eval(CONFIG_PATH, "127.0.0.1", &pairs, Some("secret-dev-key")).is_allowed);
     }
 
     #[test]
     fn docker_proxy_peer_with_xff_requires_devkey() {
-        let r = eval(CONFIG_PATH, "172.18.0.2", &[("X-Forwarded-For", "203.0.113.50")], None);
+        let r = eval(
+            CONFIG_PATH,
+            "172.18.0.2",
+            &[("X-Forwarded-For", "203.0.113.50")],
+            None,
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
     }
 
     #[test]
     fn docker_proxy_peer_with_x_real_ip_requires_devkey() {
-        let r = eval(CONFIG_PATH, "172.18.0.2", &[("X-Real-IP", "203.0.113.50")], None);
+        let r = eval(
+            CONFIG_PATH,
+            "172.18.0.2",
+            &[("X-Real-IP", "203.0.113.50")],
+            None,
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
     }
 
     #[test]
     fn docker_proxy_peer_with_xff_and_valid_devkey_allows() {
-        let pairs = [("X-Forwarded-For", "203.0.113.50"), ("X-Dev-Key", "secret-dev-key")];
+        let pairs = [
+            ("X-Forwarded-For", "203.0.113.50"),
+            ("X-Dev-Key", "secret-dev-key"),
+        ];
         assert!(eval(CONFIG_PATH, "172.18.0.2", &pairs, Some("secret-dev-key")).is_allowed);
         assert!(eval(DEV_PATH, "172.18.0.2", &pairs, Some("secret-dev-key")).is_allowed);
     }
@@ -197,21 +265,36 @@ mod tests {
 
     #[test]
     fn docker_proxy_peer_with_x_forwarded_host_requires_devkey() {
-        let r = eval(CONFIG_PATH, "172.18.0.2", &[("X-Forwarded-Host", "crabindex.example.com")], None);
+        let r = eval(
+            CONFIG_PATH,
+            "172.18.0.2",
+            &[("X-Forwarded-Host", "crabindex.example.com")],
+            None,
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
     }
 
     #[test]
     fn docker_proxy_peer_with_forwarded_header_requires_devkey() {
-        let r = eval(CONFIG_PATH, "172.18.0.2", &[("Forwarded", "for=203.0.113.50;proto=https")], None);
+        let r = eval(
+            CONFIG_PATH,
+            "172.18.0.2",
+            &[("Forwarded", "for=203.0.113.50;proto=https")],
+            None,
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
     }
 
     #[test]
     fn docker_proxy_peer_with_x_forwarded_proto_requires_devkey() {
-        let r = eval(CONFIG_PATH, "172.18.0.2", &[("X-Forwarded-Proto", "http")], None);
+        let r = eval(
+            CONFIG_PATH,
+            "172.18.0.2",
+            &[("X-Forwarded-Proto", "http")],
+            None,
+        );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
     }
@@ -220,7 +303,14 @@ mod tests {
     fn config_api_is_not_public() {
         for peer in ["127.0.0.1", "10.0.0.5", "203.0.113.10"] {
             let r = eval("/api/v1.0/config", peer, &[("X-Dev-Key", "k")], Some("k"));
-            assert_eq!((r.is_allowed, r.deny_status_code, r.set_private_network_header_on_deny), (false, 404, false));
+            assert_eq!(
+                (
+                    r.is_allowed,
+                    r.deny_status_code,
+                    r.set_private_network_header_on_deny
+                ),
+                (false, 404, false)
+            );
         }
     }
 
@@ -228,14 +318,42 @@ mod tests {
     fn apikey_policy() {
         let h = headers(&[]);
         let net = RequestNetwork::direct(Some("203.0.113.10".parse().unwrap()));
-        let keys = KeyConfig { apikey: Some("k"), devkey: None };
-        let ok = RequestView { method: &Method::GET, headers: &h, raw_query: Some("apikey=k"), network: &net };
+        let keys = KeyConfig {
+            apikey: Some("k"),
+            devkey: None,
+        };
+        let ok = RequestView {
+            method: &Method::GET,
+            headers: &h,
+            raw_query: Some("apikey=k"),
+            network: &net,
+        };
         assert!(evaluate_path("/api/v1.0/torrents", &ok, keys).is_allowed);
-        let bad = RequestView { method: &Method::GET, headers: &h, raw_query: None, network: &net };
+        let bad = RequestView {
+            method: &Method::GET,
+            headers: &h,
+            raw_query: None,
+            network: &net,
+        };
         let r = evaluate_path("/api/v1.0/torrents", &bad, keys);
-        assert_eq!((r.is_allowed, r.deny_status_code, r.set_private_network_header_on_deny), (false, 401, true));
-        let opt = RequestView { method: &Method::OPTIONS, headers: &h, raw_query: None, network: &net };
-        assert_eq!(evaluate_path("/api/v1.0/torrents", &opt, keys).deny_status_code, 204);
+        assert_eq!(
+            (
+                r.is_allowed,
+                r.deny_status_code,
+                r.set_private_network_header_on_deny
+            ),
+            (false, 401, true)
+        );
+        let opt = RequestView {
+            method: &Method::OPTIONS,
+            headers: &h,
+            raw_query: None,
+            network: &net,
+        };
+        assert_eq!(
+            evaluate_path("/api/v1.0/torrents", &opt, keys).deny_status_code,
+            204
+        );
         assert!(evaluate_path("/health", &bad, keys).is_allowed);
     }
 }

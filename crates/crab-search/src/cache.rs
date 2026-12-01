@@ -18,7 +18,9 @@ impl<T: Clone> Default for MemCache<T> {
 
 impl<T: Clone> MemCache<T> {
     pub fn new() -> Self {
-        MemCache { map: DashMap::new() }
+        MemCache {
+            map: DashMap::new(),
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<T> {

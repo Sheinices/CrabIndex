@@ -24,7 +24,11 @@ pub struct RutorCategory {
 }
 
 const fn c(types: &'static [&'static str], title_kind: RutorTitleKind) -> RutorCategory {
-    RutorCategory { types, title_kind, require_ukr_in_title: false }
+    RutorCategory {
+        types,
+        title_kind,
+        require_ukr_in_title: false,
+    }
 }
 
 /// Browse id → category (insertion order is the crawl order).
@@ -48,7 +52,14 @@ pub static MAP: Lazy<IndexMap<&'static str, RutorCategory>> = Lazy::new(|| {
     // 10 - Аниме
     m.insert("10", c(&["anime"], ShowLike));
     // 17 - Иностранные релизы (UKR filter)
-    m.insert("17", RutorCategory { types: &["movie"], title_kind: ForeignMovie, require_ukr_in_title: true });
+    m.insert(
+        "17",
+        RutorCategory {
+            types: &["movie"],
+            title_kind: ForeignMovie,
+            require_ukr_in_title: true,
+        },
+    );
     // 13 - Спорт и Здоровье
     m.insert("13", c(&["sport"], ShowLike));
     // 15 - Юмор

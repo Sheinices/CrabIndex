@@ -77,7 +77,11 @@ impl CiSet {
 /// Pick the row to keep: first on the canonical host, else best (magnet, sid, updateTime),
 /// earliest on ties.
 fn pick_keep(urls: &[String], db: &fdb::ShardMap, canonical_host: &str) -> Option<String> {
-    if let Some(u) = urls.iter().find(|u| host_of(u).map(|h| h.eq_ignore_ascii_case(canonical_host)).unwrap_or(false)) {
+    if let Some(u) = urls.iter().find(|u| {
+        host_of(u)
+            .map(|h| h.eq_ignore_ascii_case(canonical_host))
+            .unwrap_or(false)
+    }) {
         return Some(u.clone());
     }
     let rank = |u: &String| {
@@ -111,7 +115,11 @@ fn process_shard(db: &mut fdb::ShardMap, spec: &Spec, c: &mut Counts) -> bool {
             continue;
         }
         let Some(gk) = (spec.group_key)(url) else {
-            if spec.rehost_base.is_some() && host_of(url).map(|h| h != spec.canonical_host).unwrap_or(false) {
+            if spec.rehost_base.is_some()
+                && host_of(url)
+                    .map(|h| h != spec.canonical_host)
+                    .unwrap_or(false)
+            {
                 loose.push(url.clone());
             }
             continue;
@@ -123,8 +131,13 @@ fn process_shard(db: &mut fdb::ShardMap, spec: &Spec, c: &mut Counts) -> bool {
     // Foreign-host rows without a group key: same path on the configured host, no merge.
     if let Some(base) = &spec.rehost_base {
         for url in loose {
-            let Some(canonical) = path_on_host(base, &url) else { continue };
-            if canonical.eq_ignore_ascii_case(&url) || db.contains_key(&canonical) || to_write.contains_key(&canonical.to_lowercase()) {
+            let Some(canonical) = path_on_host(base, &url) else {
+                continue;
+            };
+            if canonical.eq_ignore_ascii_case(&url)
+                || db.contains_key(&canonical)
+                || to_write.contains_key(&canonical.to_lowercase())
+            {
                 continue;
             }
             let mut t = db[&url].clone();
@@ -136,8 +149,12 @@ fn process_shard(db: &mut fdb::ShardMap, spec: &Spec, c: &mut Counts) -> bool {
         }
     }
     for (gk, urls) in &groups {
-        let Some(keep_url) = pick_keep(urls, db, &spec.canonical_host) else { continue };
-        let Some(canonical) = (spec.canonical_url)(gk, &keep_url) else { continue };
+        let Some(keep_url) = pick_keep(urls, db, &spec.canonical_host) else {
+            continue;
+        };
+        let Some(canonical) = (spec.canonical_url)(gk, &keep_url) else {
+            continue;
+        };
         let mut keep = db[&keep_url].clone();
         if keep.size <= 0.0 && !util::is_blank(&keep.sizeName) {
             // rows written before the size label parser accepted non-breaking spaces
@@ -194,7 +211,9 @@ fn run(spec: Spec) -> Value {
     let mut c = Counts::default();
     let _pace = fdb::pace::scan();
     for (key, _) in fdb::master_db_snapshot() {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         w.modify(|db| process_shard(db, &spec, &mut c));
     }
     fdb::save_changes_to_file();
@@ -209,17 +228,25 @@ fn run(spec: Spec) -> Value {
 }
 
 fn base_or(host: &str, default: &str) -> String {
-    if host.is_empty() { default } else { host }.trim_end_matches('/').to_string()
+    if host.is_empty() { default } else { host }
+        .trim_end_matches('/')
+        .to_string()
 }
 
 fn kinozal_spec_parts() -> (String, String) {
     let host = conf().Kinozal.host.clone();
-    (host_of(&host).unwrap_or_else(|| "kinozal.guru".into()), base_or(&host, "https://kinozal.guru"))
+    (
+        host_of(&host).unwrap_or_else(|| "kinozal.guru".into()),
+        base_or(&host, "https://kinozal.guru"),
+    )
 }
 
 fn kinozal_group_key(url: &str) -> Option<String> {
     let id = rx::group(url, r"(?i)/details\.php\?id=(\d+)", 1);
-    id.parse::<i32>().ok().filter(|i| *i > 0).map(|i| i.to_string())
+    id.parse::<i32>()
+        .ok()
+        .filter(|i| *i > 0)
+        .map(|i| i.to_string())
 }
 
 pub fn fix_kinozal() -> Value {
@@ -237,7 +264,10 @@ pub fn fix_kinozal() -> Value {
 
 fn rutracker_group_key(url: &str) -> Option<String> {
     let id = rx::group(url, r"(?i)/viewtopic\.php\?t=(\d+)", 1);
-    id.parse::<i32>().ok().filter(|i| *i > 0).map(|i| i.to_string())
+    id.parse::<i32>()
+        .ok()
+        .filter(|i| *i > 0)
+        .map(|i| i.to_string())
 }
 
 pub fn fix_rutracker() -> Value {
@@ -258,7 +288,10 @@ pub fn fix_rutracker() -> Value {
 fn selezen_group_key(url: &str) -> Option<String> {
     // same DLE news id as fdb::torrent_id_from_url: any section, old domains included
     let id = rx::group(url, r"/(\d+)-[^/?#]*\.html", 1);
-    id.parse::<i32>().ok().filter(|i| *i > 0).map(|i| i.to_string())
+    id.parse::<i32>()
+        .ok()
+        .filter(|i| *i > 0)
+        .map(|i| i.to_string())
 }
 
 /// Same path on the configured host (the slug is part of the URL, so it is taken from the kept row).
@@ -312,11 +345,24 @@ mod tests {
     use chrono::{Duration, Utc};
 
     fn row(url: &str, magnet: &str, sid: i32) -> TorrentDetails {
-        TorrentDetails { trackerName: "kinozal".into(), url: url.into(), magnet: magnet.into(), sid, ..Default::default() }
+        TorrentDetails {
+            trackerName: "kinozal".into(),
+            url: url.into(),
+            magnet: magnet.into(),
+            sid,
+            ..Default::default()
+        }
     }
 
     fn kinozal_spec<'a>(cu: &'a dyn Fn(&str, &str) -> Option<String>) -> Spec<'a> {
-        Spec { tracker: "kinozal", canonical_host: "kinozal.guru".into(), drop_userdetails: true, group_key: &kinozal_group_key, canonical_url: cu, rehost_base: None }
+        Spec {
+            tracker: "kinozal",
+            canonical_host: "kinozal.guru".into(),
+            drop_userdetails: true,
+            group_key: &kinozal_group_key,
+            canonical_url: cu,
+            rehost_base: None,
+        }
     }
 
     #[test]
@@ -328,8 +374,14 @@ mod tests {
         a.updateTime = Utc::now() + Duration::hours(1);
         db.insert(old.into(), a);
         db.insert(new.into(), row(new, "", 3));
-        db.insert("https://kinozal.tv/userdetails.php?id=1".into(), row("https://kinozal.tv/userdetails.php?id=1", "", 0));
-        db.insert("https://kinozal.tv/details.php?id=7".into(), row("https://kinozal.tv/details.php?id=7", "m", 1));
+        db.insert(
+            "https://kinozal.tv/userdetails.php?id=1".into(),
+            row("https://kinozal.tv/userdetails.php?id=1", "", 0),
+        );
+        db.insert(
+            "https://kinozal.tv/details.php?id=7".into(),
+            row("https://kinozal.tv/details.php?id=7", "m", 1),
+        );
 
         let cu = |id: &str, _: &str| Some(format!("https://kinozal.guru/details.php?id={id}"));
         let mut c = Counts::default();
@@ -359,8 +411,16 @@ mod tests {
         b.sizeName = "4.24\u{a0}GB".into();
         db.insert(new.into(), b);
 
-        let cu = |id: &str, _: &str| Some(format!("https://rutracker.org/forum/viewtopic.php?t={id}"));
-        let spec = Spec { tracker: "rutracker", canonical_host: "rutracker.org".into(), drop_userdetails: false, group_key: &rutracker_group_key, canonical_url: &cu, rehost_base: None };
+        let cu =
+            |id: &str, _: &str| Some(format!("https://rutracker.org/forum/viewtopic.php?t={id}"));
+        let spec = Spec {
+            tracker: "rutracker",
+            canonical_host: "rutracker.org".into(),
+            drop_userdetails: false,
+            group_key: &rutracker_group_key,
+            canonical_url: &cu,
+            rehost_base: None,
+        };
         let mut c = Counts::default();
         assert!(process_shard(&mut db, &spec, &mut c));
         assert_eq!((c.scanned, c.rewritten, c.merged, c.removed), (2, 0, 1, 1));
@@ -368,8 +428,14 @@ mod tests {
         let kept = &db[new];
         assert_eq!(kept.sid, 21);
         assert_eq!(kept.size, 4552665333.0);
-        assert_eq!(rutracker_group_key("https://rutracker.org/forum/viewtopic.php?t=42"), Some("42".into()));
-        assert_eq!(rutracker_group_key("https://rutracker.org/forum/viewforum.php?f=42"), None);
+        assert_eq!(
+            rutracker_group_key("https://rutracker.org/forum/viewtopic.php?t=42"),
+            Some("42".into())
+        );
+        assert_eq!(
+            rutracker_group_key("https://rutracker.org/forum/viewforum.php?f=42"),
+            None
+        );
     }
 
     #[test]
@@ -384,7 +450,14 @@ mod tests {
             db.insert(u.into(), r);
         }
         let cu = |_: &str, keep: &str| path_on_host("https://open.selezen.org", keep);
-        let spec = Spec { tracker: "selezen", canonical_host: "open.selezen.org".into(), drop_userdetails: false, group_key: &selezen_group_key, canonical_url: &cu, rehost_base: Some("https://open.selezen.org".into()) };
+        let spec = Spec {
+            tracker: "selezen",
+            canonical_host: "open.selezen.org".into(),
+            drop_userdetails: false,
+            group_key: &selezen_group_key,
+            canonical_url: &cu,
+            rehost_base: Some("https://open.selezen.org".into()),
+        };
         // no release id in the path: cannot be grouped, but the foreign host is still rewritten
         let loose = "https://use.selezen.club/serialy/ostavshiesya-v-zhivyh.html";
         let mut r = row(loose, "magnet:?xt=urn:btih:bb", 2);
@@ -404,9 +477,21 @@ mod tests {
 
     #[test]
     fn selezen_ids_in_other_sections_merge_across_domains() {
-        assert_eq!(selezen_group_key("https://selezen.org/blu-ray/1280-pervomu-igroku.html").as_deref(), Some("1280"));
-        assert_eq!(selezen_group_key("https://selezen.org/relizy-ot-selezen/komedija/5054-golubye-gavaji.html").as_deref(), Some("5054"));
-        assert_eq!(selezen_group_key("https://open.selezen.org/relizy-ot-selezen/page/2/"), None);
+        assert_eq!(
+            selezen_group_key("https://selezen.org/blu-ray/1280-pervomu-igroku.html").as_deref(),
+            Some("1280")
+        );
+        assert_eq!(
+            selezen_group_key(
+                "https://selezen.org/relizy-ot-selezen/komedija/5054-golubye-gavaji.html"
+            )
+            .as_deref(),
+            Some("5054")
+        );
+        assert_eq!(
+            selezen_group_key("https://open.selezen.org/relizy-ot-selezen/page/2/"),
+            None
+        );
         let mut db = fdb::ShardMap::new();
         let old = "https://selezen.org/relizy-ot-selezen/komedija/5054-golubye-gavaji.html";
         let new = "https://open.selezen.org/relizy-ot-selezen/5054-golubye-gavaji.html";
@@ -416,7 +501,14 @@ mod tests {
             db.insert(u.into(), r);
         }
         let cu = |_: &str, keep: &str| path_on_host("https://open.selezen.org", keep);
-        let spec = Spec { tracker: "selezen", canonical_host: "open.selezen.org".into(), drop_userdetails: false, group_key: &selezen_group_key, canonical_url: &cu, rehost_base: Some("https://open.selezen.org".into()) };
+        let spec = Spec {
+            tracker: "selezen",
+            canonical_host: "open.selezen.org".into(),
+            drop_userdetails: false,
+            group_key: &selezen_group_key,
+            canonical_url: &cu,
+            rehost_base: Some("https://open.selezen.org".into()),
+        };
         let mut c = Counts::default();
         assert!(process_shard(&mut db, &spec, &mut c));
         assert_eq!((c.merged, c.removed), (1, 1));

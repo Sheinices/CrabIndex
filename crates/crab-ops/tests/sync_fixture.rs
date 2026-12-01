@@ -14,7 +14,8 @@ fn remote_page_fixture_parses_and_filters() {
     let cols = root.collections.as_ref().unwrap();
     assert_eq!(cols.len(), 2);
     assert_eq!(cols[1].Value.as_ref().unwrap().fileTime, 133591752000000000);
-    let kz = &cols[0].Value.as_ref().unwrap().torrents.as_ref().unwrap()["https://kinozal.tv/details.php?id=1"];
+    let kz = &cols[0].Value.as_ref().unwrap().torrents.as_ref().unwrap()
+        ["https://kinozal.tv/details.php?id=1"];
     assert_eq!(kz.sid, 5);
     assert_eq!(kz.pir, 0);
 
@@ -30,5 +31,11 @@ fn remote_page_fixture_parses_and_filters() {
     let (rows, t, s) = filter_incoming(&root, &c);
     assert_eq!((t, s), (1, 1));
     let urls: Vec<&str> = rows.iter().map(|r| r.url.as_str()).collect();
-    assert_eq!(urls, vec!["http://rutor.info/torrent/100", "http://rutor.info/torrent/201"]);
+    assert_eq!(
+        urls,
+        vec![
+            "http://rutor.info/torrent/100",
+            "http://rutor.info/torrent/201"
+        ]
+    );
 }

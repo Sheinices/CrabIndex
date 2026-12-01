@@ -28,24 +28,49 @@ pub fn remove_null_values() -> Value {
 }
 
 /// Delete a bucket, or move all its rows under `migrate_name:migrate_originalname`.
-pub fn remove_bucket(key: Option<&str>, migrate_name: Option<&str>, migrate_originalname: Option<&str>) -> Value {
+pub fn remove_bucket(
+    key: Option<&str>,
+    migrate_name: Option<&str>,
+    migrate_originalname: Option<&str>,
+) -> Value {
     let key = match key {
         Some(k) if !util::is_blank(k) && k.contains(':') => k.trim().to_string(),
-        _ => return json!({ "error": "key required, format: name:originalname (e.g. ponies:ponies)" }),
+        _ => {
+            return json!({ "error": "key required, format: name:originalname (e.g. ponies:ponies)" })
+        }
     };
     if !fdb::MASTER_DB.contains_key(&key) {
         return json!({ "error": "key not found", "key": key });
     }
-    let mname = migrate_name.filter(|s| !util::is_blank(s)).map(|s| s.to_string());
-    let moname = migrate_originalname.filter(|s| !util::is_blank(s)).map(|s| s.to_string());
+    let mname = migrate_name
+        .filter(|s| !util::is_blank(s))
+        .map(|s| s.to_string());
+    let moname = migrate_originalname
+        .filter(|s| !util::is_blank(s))
+        .map(|s| s.to_string());
     let do_migrate = mname.is_some() && moname.is_some();
     let new_key = if do_migrate {
-        fdb::key_for_torrent(mname.as_deref().unwrap_or(""), moname.as_deref().unwrap_or(""))
+        fdb::key_for_torrent(
+            mname.as_deref().unwrap_or(""),
+            moname.as_deref().unwrap_or(""),
+        )
     } else {
         String::new()
     };
 
-    let (w, nulls_removed) = nulls::open_write_clean(&key);
+    // Keep the destination open for the full migration before changing any source rows.
+    let _destination = if do_migrate && new_key != key {
+        let Some(guard) = fdb::open_write(&new_key) else {
+            return json!({ "error": "unreadable destination shard", "key": new_key });
+        };
+        Some(guard)
+    } else {
+        None
+    };
+
+    let Some((w, nulls_removed)) = nulls::open_write_clean(&key) else {
+        return json!({ "error": "unreadable shard", "key": key });
+    };
     let mut to_migrate: Vec<(TorrentDetails, String)> = Vec::new();
     let mut removed = nulls_removed as i64;
     w.modify(|db| {
@@ -53,7 +78,10 @@ pub fn remove_bucket(key: Option<&str>, migrate_name: Option<&str>, migrate_orig
         for url in urls {
             if do_migrate {
                 if let Some(t) = db.get_mut(&url) {
-                    let (n, o) = (mname.clone().unwrap_or_default(), moname.clone().unwrap_or_default());
+                    let (n, o) = (
+                        mname.clone().unwrap_or_default(),
+                        moname.clone().unwrap_or_default(),
+                    );
                     t._sn = util::search_name_or_empty(&n);
                     t._so = util::search_name_or_empty(&o);
                     t.name = n;
@@ -67,7 +95,7 @@ pub fn remove_bucket(key: Option<&str>, migrate_name: Option<&str>, migrate_orig
         }
         true
     });
-    let migrated = migrate_all(to_migrate);
+    let migrated = migrate_all(&w, to_migrate);
     if w.is_empty() {
         fdb::remove_key_from_master_db(&key);
     }
@@ -84,9 +112,12 @@ pub fn remove_bucket(key: Option<&str>, migrate_name: Option<&str>, migrate_orig
 
 /// Fill empty `_sn/_so` and migrate rows whose bucket key changed.
 pub fn fix_empty_search_fields() -> Value {
-    let (mut total_fixed, mut sn_fixed, mut so_fixed, mut migrated, mut affected) = (0i64, 0i64, 0i64, 0i64, 0i64);
+    let (mut total_fixed, mut sn_fixed, mut so_fixed, mut migrated, mut affected) =
+        (0i64, 0i64, 0i64, 0i64, 0i64);
     for (key, _) in fdb::master_db_snapshot() {
-        let (w, nulls_removed) = nulls::open_write_clean(&key);
+        let Some((w, nulls_removed)) = nulls::open_write_clean(&key) else {
+            continue;
+        };
         let mut to_migrate: Vec<(TorrentDetails, String)> = Vec::new();
         let mut bucket_changed = false;
         w.modify(|db| {
@@ -114,7 +145,7 @@ pub fn fix_empty_search_fields() -> Value {
             false
         });
         let had_migrations = !to_migrate.is_empty();
-        migrated += migrate_all(to_migrate);
+        migrated += migrate_all(&w, to_migrate);
         if w.is_empty() {
             fdb::remove_key_from_master_db(&key);
             bucket_changed = true;

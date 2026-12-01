@@ -20,7 +20,10 @@ use axum::Router;
 use crab_core::config;
 use serde_json::{json, Value};
 
-use validator::{options_to_value, parse_content_to_value, parse_options, validate_config_model, validate_config_object};
+use validator::{
+    options_to_value, parse_content_to_value, parse_options, validate_config_model,
+    validate_config_object,
+};
 
 pub fn router() -> Router {
     Router::new()
@@ -34,8 +37,13 @@ pub fn router() -> Router {
 }
 
 fn config_json(payload: Value) -> Response {
-    let mut r = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()).into_response();
-    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    let mut r = serde_json::to_string(&payload)
+        .unwrap_or_else(|_| "{}".into())
+        .into_response();
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
     r
 }
 
@@ -61,7 +69,9 @@ pub fn parse_request_body(text: &str) -> Result<Option<ConfigSaveRequest>, Strin
         return Ok(None);
     }
     let root: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let Value::Object(obj) = root else { return Ok(None) };
+    let Value::Object(obj) = root else {
+        return Ok(None);
+    };
     let content = match obj.get("content") {
         Some(Value::String(s)) => Some(s.clone()),
         _ => None,
@@ -76,7 +86,12 @@ pub fn parse_request_body(text: &str) -> Result<Option<ConfigSaveRequest>, Strin
         _ => None,
     };
     let merge = matches!(obj.get("merge"), Some(Value::Bool(true)));
-    Ok(Some(ConfigSaveRequest { content, format, data, merge }))
+    Ok(Some(ConfigSaveRequest {
+        content,
+        format,
+        data,
+        merge,
+    }))
 }
 
 /// Objects merge key by key, everything else (scalars, arrays) is replaced by `patch`.
@@ -99,7 +114,10 @@ pub fn deep_merge(base: &mut Value, patch: &Value) {
 fn read_body(bytes: &Bytes) -> Result<Option<ConfigSaveRequest>, Response> {
     let text = String::from_utf8_lossy(bytes);
     parse_request_body(&text).map_err(|e| {
-        crab_core::log::error(crab_core::log::cat::CONFIG, format!("config api: invalid request body: {e}"));
+        crab_core::log::error(
+            crab_core::log::cat::CONFIG,
+            format!("config api: invalid request body: {e}"),
+        );
         crate::app::internal_error_response()
     })
 }
@@ -137,7 +155,9 @@ async fn schema_handler() -> Response {
 }
 
 fn query_param(raw: Option<&str>, name: &str) -> Option<String> {
-    url::form_urlencoded::parse(raw?.as_bytes()).find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
+    url::form_urlencoded::parse(raw?.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
 }
 
 async fn get_config(RawQuery(q): RawQuery) -> Response {
@@ -211,7 +231,9 @@ async fn render(body: Bytes) -> Response {
         return fail("Укажите data");
     };
     let fmt = body.and_then(|b| b.format).unwrap_or_else(|| "yaml".into());
-    config_json(json!({ "ok": true, "content": config::render_config_value(&data, &fmt), "format": fmt }))
+    config_json(
+        json!({ "ok": true, "content": config::render_config_value(&data, &fmt), "format": fmt }),
+    )
 }
 
 async fn parse(body: Bytes) -> Response {
@@ -219,10 +241,18 @@ async fn parse(body: Bytes) -> Response {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let Some(body) = body.filter(|b| b.content.as_deref().map(|c| !c.trim().is_empty()).unwrap_or(false)) else {
+    let Some(body) = body.filter(|b| {
+        b.content
+            .as_deref()
+            .map(|c| !c.trim().is_empty())
+            .unwrap_or(false)
+    }) else {
         return fail("Укажите content");
     };
-    match parse_content_to_value(body.content.as_deref().unwrap_or(""), body.format.as_deref()) {
+    match parse_content_to_value(
+        body.content.as_deref().unwrap_or(""),
+        body.format.as_deref(),
+    ) {
         Ok(v) => config_json(json!({ "ok": true, "data": v })),
         Err(e) => fail(&e),
     }
@@ -259,12 +289,23 @@ async fn format_handler(body: Bytes) -> Response {
 }
 
 /// Validate and write the config file atomically, then reload it.
-pub fn save_config_object(data: &Value, format: Option<&str>) -> Result<config::ConfigSourceInfo, String> {
+pub fn save_config_object(
+    data: &Value,
+    format: Option<&str>,
+) -> Result<config::ConfigSourceInfo, String> {
     let jo = prepare(data)?;
     let info = config::get_config_source_info();
-    let output_format = format.map(str::to_string).or_else(|| info.format.clone()).unwrap_or_else(|| "yaml".into());
+    let output_format = format
+        .map(str::to_string)
+        .or_else(|| info.format.clone())
+        .unwrap_or_else(|| "yaml".into());
     let target = info.path.clone().unwrap_or_else(|| {
-        if output_format == "json" { config::CONFIG_FILE_JSON } else { config::CONFIG_FILE_YAML }.to_string()
+        if output_format == "json" {
+            config::CONFIG_FILE_JSON
+        } else {
+            config::CONFIG_FILE_YAML
+        }
+        .to_string()
     });
     let serialized = config::render_config_value(&jo, &output_format);
     // the previous document survives one save as `{path}.bak`: a wrong full-document write
@@ -290,7 +331,8 @@ async fn save(body: Bytes) -> Response {
         Err(e) => return fail(&e),
     };
     let format = body.format.clone();
-    let result = tokio::task::spawn_blocking(move || save_config_object(&jo, format.as_deref())).await;
+    let result =
+        tokio::task::spawn_blocking(move || save_config_object(&jo, format.as_deref())).await;
     match result {
         Ok(Ok(info)) => {
             let info = serde_json::to_value(info).unwrap_or(Value::Null);
@@ -316,7 +358,9 @@ mod tests {
         assert!(parse_request_body("").unwrap().is_none());
         assert!(parse_request_body("[1]").unwrap().is_none());
         assert!(parse_request_body("{bad").is_err());
-        let b = parse_request_body(r#"{"content":"a: 1","format":"yaml","data":[1]}"#).unwrap().unwrap();
+        let b = parse_request_body(r#"{"content":"a: 1","format":"yaml","data":[1]}"#)
+            .unwrap()
+            .unwrap();
         assert_eq!(b.content.as_deref(), Some("a: 1"));
         assert_eq!(b.format.as_deref(), Some("yaml"));
         assert!(b.data.is_none());
@@ -325,13 +369,24 @@ mod tests {
     #[test]
     fn merge_patches_objects_and_replaces_the_rest() {
         let mut base = json!({ "a": 1, "admin": { "path": "/x", "token": "t" }, "list": [1, 2] });
-        deep_merge(&mut base, &json!({ "a": 2, "admin": { "path": "/y" }, "list": [3], "new": true }));
-        assert_eq!(base, json!({ "a": 2, "admin": { "path": "/y", "token": "t" }, "list": [3], "new": true }));
-        let b = parse_request_body(r#"{"data":{"opensync":false},"merge":true}"#).unwrap().unwrap();
+        deep_merge(
+            &mut base,
+            &json!({ "a": 2, "admin": { "path": "/y" }, "list": [3], "new": true }),
+        );
+        assert_eq!(
+            base,
+            json!({ "a": 2, "admin": { "path": "/y", "token": "t" }, "list": [3], "new": true })
+        );
+        let b = parse_request_body(r#"{"data":{"opensync":false},"merge":true}"#)
+            .unwrap()
+            .unwrap();
         assert!(b.merge);
         let merged = resolve_payload(&b).unwrap();
         assert_eq!(merged["opensync"], false);
-        assert!(merged.get("listenport").is_some(), "the rest of the config is kept");
+        assert!(
+            merged.get("listenport").is_some(),
+            "the rest of the config is kept"
+        );
     }
 
     #[test]
@@ -342,7 +397,10 @@ mod tests {
 
     #[test]
     fn prepare_rejects_invalid() {
-        assert_eq!(prepare(&json!({"tracksmod": 5})).unwrap_err(), "tracksmod: допустимы только 0 или 1");
+        assert_eq!(
+            prepare(&json!({"tracksmod": 5})).unwrap_err(),
+            "tracksmod: допустимы только 0 или 1"
+        );
         assert_eq!(prepare(&json!({"tracksmod": 1})).unwrap()["tracksmod"], 1);
     }
 }

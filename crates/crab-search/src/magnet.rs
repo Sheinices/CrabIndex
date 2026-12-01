@@ -15,7 +15,10 @@ pub struct MagnetLink {
 impl MagnetLink {
     /// Lowercase hex of the v1 infohash, or of the v2 hash when only v2 is present.
     pub fn v1_or_v2_hex(&self) -> String {
-        self.v1.clone().or_else(|| self.v2.clone()).unwrap_or_default()
+        self.v1
+            .clone()
+            .or_else(|| self.v2.clone())
+            .unwrap_or_default()
     }
 
     /// Strict parse. Returns `None` whenever the link would be rejected as malformed.
@@ -116,7 +119,9 @@ pub fn url_decode_plus(s: &str) -> String {
                 i += 1;
             }
             b'%' if i + 2 < bytes.len() => {
-                let h = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|x| u8::from_str_radix(x, 16).ok());
+                let h = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .ok()
+                    .and_then(|x| u8::from_str_radix(x, 16).ok());
                 match h {
                     Some(b) => {
                         out.push(b);
@@ -143,7 +148,16 @@ pub fn url_encode_form(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'*' | b'(' | b')' => out.push(b as char),
+            b'a'..=b'z'
+            | b'A'..=b'Z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'*'
+            | b'('
+            | b')' => out.push(b as char),
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02x}")),
         }
@@ -181,7 +195,8 @@ mod tests {
         assert_eq!(m.name.as_deref(), Some("Some Name"));
         assert_eq!(m.announce_urls, vec!["udp://t.example:80"]);
 
-        let b32 = MagnetLink::parse("magnet:?xt=urn:btih:AERUKZ4JVPG66AJDIVSYATLHTXX6AERU").unwrap();
+        let b32 =
+            MagnetLink::parse("magnet:?xt=urn:btih:AERUKZ4JVPG66AJDIVSYATLHTXX6AERU").unwrap();
         assert_eq!(b32.v1_or_v2_hex().len(), 40);
     }
 

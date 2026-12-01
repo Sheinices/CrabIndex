@@ -29,7 +29,11 @@ fn is_preferred_quality_title_gates_ladder() {
         ("Show (Original) (720p)", false),
     ];
     for (title, expected) in cases {
-        assert_eq!(parser::is_preferred_quality_title(title), expected, "title={title}");
+        assert_eq!(
+            parser::is_preferred_quality_title(title),
+            expected,
+            "title={title}"
+        );
     }
 }
 
@@ -37,32 +41,53 @@ fn is_preferred_quality_title_gates_ladder() {
 fn listing_fixture_keeps_1080_and_drops_sd_and_720() {
     let html = fixture("rudub/listing_sample.html");
     let items = parser::parse_torrent_list_from_html(&html, HOST);
-    assert!(items.len() >= 4, "expected >=4 HD1080 cards, got {}", items.len());
+    assert!(
+        items.len() >= 4,
+        "expected >=4 HD1080 cards, got {}",
+        items.len()
+    );
 
     for d in &items {
         let t = &d.t;
         assert_eq!(t.trackerName, "rudub");
         assert_eq!(t.types, vec!["serial"]);
-        assert!(t.url.to_lowercase().starts_with(&format!("{HOST}/details.php?id=").to_lowercase()));
-        assert!(d.download_uri.to_lowercase().starts_with(&format!("{HOST}/download2.php?id=").to_lowercase()));
+        assert!(t
+            .url
+            .to_lowercase()
+            .starts_with(&format!("{HOST}/details.php?id=").to_lowercase()));
+        assert!(d
+            .download_uri
+            .to_lowercase()
+            .starts_with(&format!("{HOST}/download2.php?id=").to_lowercase()));
         assert!(!t.name.trim().is_empty());
         assert!(!t.originalname.trim().is_empty());
         assert!(!t.sizeName.trim().is_empty());
-        assert!(t.quality == 1080 || t.quality == 2160, "quality={} title={}", t.quality, t.title);
+        assert!(
+            t.quality == 1080 || t.quality == 2160,
+            "quality={} title={}",
+            t.quality,
+            t.title
+        );
         assert!(t.relased > 0, "relased={} title={}", t.relased, t.title);
         assert!(!t.title.to_lowercase().contains("xvid"));
         assert!(!t.title.to_lowercase().contains("hd720p"));
         assert!(parser::is_preferred_quality_title(&t.title));
     }
 
-    let first = items.iter().find(|d| d.t.url.contains("id=55190")).expect("id=55190");
+    let first = items
+        .iter()
+        .find(|d| d.t.url.contains("id=55190"))
+        .expect("id=55190");
     assert_eq!(first.t.name, "Рулевая");
     assert_eq!(first.t.originalname, "Crew Girl");
     assert_eq!(first.t.quality, 1080);
     assert_eq!(first.t.sid, 2);
     assert_eq!(first.t.pir, 3);
     assert_eq!(first.t.sizeName, "12.55 GB");
-    assert_eq!(first.t.createTime, Utc.with_ymd_and_hms(2026, 9, 10, 21, 50, 38).unwrap());
+    assert_eq!(
+        first.t.createTime,
+        Utc.with_ymd_and_hms(2026, 9, 10, 21, 50, 38).unwrap()
+    );
     assert_eq!(first.t.relased, 2026);
     assert_eq!(first.download_uri, format!("{HOST}/download2.php?id=55190"));
 }
@@ -70,13 +95,19 @@ fn listing_fixture_keeps_1080_and_drops_sd_and_720() {
 #[test]
 fn title_fields_use_create_time_year_when_no_year_group() {
     let created = Utc.with_ymd_and_hms(2026, 9, 7, 19, 2, 58).unwrap();
-    let (name, original, relased) = parser::parse_title_fields("Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)", created);
+    let (name, original, relased) = parser::parse_title_fields(
+        "Фонари (Lanterns) Сезон 1 Серии 01-04 (HD1080p WEBRip)",
+        created,
+    );
     assert_eq!(name.as_deref(), Some("Фонари"));
     assert_eq!(original.as_deref(), Some("Lanterns"));
     assert_eq!(relased, 2026);
 
     let created = Utc.with_ymd_and_hms(2026, 9, 2, 19, 3, 28).unwrap();
-    let (name, original, relased) = parser::parse_title_fields("Мистер Килл (Mr. Kill) Сезон 1 Серии 01-09 (HD1080p WEBRip)", created);
+    let (name, original, relased) = parser::parse_title_fields(
+        "Мистер Килл (Mr. Kill) Сезон 1 Серии 01-09 (HD1080p WEBRip)",
+        created,
+    );
     assert_eq!(name.as_deref(), Some("Мистер Килл"));
     assert_eq!(original.as_deref(), Some("Mr. Kill"));
     assert_eq!(relased, 2026);
@@ -85,7 +116,10 @@ fn title_fields_use_create_time_year_when_no_year_group() {
 #[test]
 fn title_fields_year_paren_is_relased_not_original() {
     let created = Utc.with_ymd_and_hms(2026, 7, 29, 0, 0, 0).unwrap();
-    let (name, original, relased) = parser::parse_title_fields("Гнев (2026) (Furia (Wrath)) Сезон 1 Серии 01-06 (HD1080p WEBRip)", created);
+    let (name, original, relased) = parser::parse_title_fields(
+        "Гнев (2026) (Furia (Wrath)) Сезон 1 Серии 01-06 (HD1080p WEBRip)",
+        created,
+    );
     assert_eq!(name.as_deref(), Some("Гнев"));
     assert_eq!(original.as_deref(), Some("Furia (Wrath)"));
     assert_eq!(relased, 2026);
@@ -99,7 +133,10 @@ fn title_fields_nested_original_keeps_balanced_parens() {
         created,
     );
     assert_eq!(name.as_deref(), Some("Мой любимый сотрудник"));
-    assert_eq!(original.as_deref(), Some("My Bias, My Boss (Choeaeui sawon)"));
+    assert_eq!(
+        original.as_deref(),
+        Some("My Bias, My Boss (Choeaeui sawon)")
+    );
     assert_eq!(relased, 2026);
 }
 
@@ -107,7 +144,11 @@ fn title_fields_nested_original_keeps_balanced_parens() {
 fn listing_empty_inputs_return_empty() {
     assert!(parser::parse_torrent_list_from_html("", HOST).is_empty());
     assert!(parser::parse_torrent_list_from_html("<html></html>", HOST).is_empty());
-    assert!(parser::parse_torrent_list_from_html("<div class=\"card__torlist__browse_2\"></div>", "").is_empty());
+    assert!(parser::parse_torrent_list_from_html(
+        "<div class=\"card__torlist__browse_2\"></div>",
+        ""
+    )
+    .is_empty());
 }
 
 #[test]
@@ -132,7 +173,11 @@ fn resolve_page_range_matches_contract() {
         (12, 5, 0, 5, 12),  // swapped
     ];
     for (from, to, limit, want_start, want_end) in cases {
-        assert_eq!(rudub::resolve_page_range(from, to, limit), (want_start, want_end), "from={from} to={to} limit={limit}");
+        assert_eq!(
+            rudub::resolve_page_range(from, to, limit),
+            (want_start, want_end),
+            "from={from} to={to} limit={limit}"
+        );
     }
 }
 
@@ -155,8 +200,17 @@ fn cookie_value_extraction() {
         "uid=42; expires=Thu, 01 Jan 2030 00:00:00 GMT".to_string(),
         "pass=deadbeef".to_string(),
     ];
-    assert_eq!(rudub::extract_cookie_value(&headers, "PHPSESSID").as_deref(), Some("abc123"));
-    assert_eq!(rudub::extract_cookie_value(&headers, "uid").as_deref(), Some("42"));
-    assert_eq!(rudub::extract_cookie_value(&headers, "pass").as_deref(), Some("deadbeef"));
+    assert_eq!(
+        rudub::extract_cookie_value(&headers, "PHPSESSID").as_deref(),
+        Some("abc123")
+    );
+    assert_eq!(
+        rudub::extract_cookie_value(&headers, "uid").as_deref(),
+        Some("42")
+    );
+    assert_eq!(
+        rudub::extract_cookie_value(&headers, "pass").as_deref(),
+        Some("deadbeef")
+    );
     assert_eq!(rudub::extract_cookie_value(&headers, "missing"), None);
 }

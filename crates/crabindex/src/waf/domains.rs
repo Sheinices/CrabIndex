@@ -53,7 +53,10 @@ pub fn domain_matches(host: &str, rule: &str) -> bool {
 
 /// The builtin entry covering `host`, if any.
 pub fn builtin_blocked(host: &str) -> Option<&'static str> {
-    BUILTIN_BLOCKED_DOMAINS.iter().copied().find(|d| domain_matches(host, d))
+    BUILTIN_BLOCKED_DOMAINS
+        .iter()
+        .copied()
+        .find(|d| domain_matches(host, d))
 }
 
 /// Host part of an `Origin` / `Referer` / `Host` value, normalised: lowercase, no scheme,
@@ -84,7 +87,9 @@ pub fn normalize_host(raw: &str) -> Option<String> {
 
 /// The domain a request comes from: the `Origin` host, else the `Referer` host.
 pub fn request_domain(origin: Option<&str>, referer: Option<&str>) -> Option<String> {
-    origin.and_then(normalize_host).or_else(|| referer.and_then(normalize_host))
+    origin
+        .and_then(normalize_host)
+        .or_else(|| referer.and_then(normalize_host))
 }
 
 /// Validate and canonicalise an admin domain rule. Accepts a pasted URL (scheme, port and
@@ -105,7 +110,10 @@ pub fn parse_rule(input: &str) -> Result<String, String> {
         return Err(bad());
     }
     for label in s.split('.') {
-        if label.is_empty() || label.chars().count() > 63 || !label.chars().all(|c| c.is_alphanumeric() || c == '-') {
+        if label.is_empty()
+            || label.chars().count() > 63
+            || !label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        {
             return Err(bad());
         }
         if label.starts_with('-') || label.ends_with('-') {
@@ -135,8 +143,14 @@ mod tests {
         assert!(!domain_matches("ndst.pw.evil.com", "ndst.pw"));
         assert!(!domain_matches("pw", "ndst.pw"));
         assert_eq!(builtin_blocked("app.lampa.stream"), Some("lampa.stream"));
-        assert_eq!(builtin_blocked("lampaua.mooo.com"), Some("lampaua.mooo.com"));
-        assert_eq!(builtin_blocked("x.lampaua.mooo.com"), Some("lampaua.mooo.com"));
+        assert_eq!(
+            builtin_blocked("lampaua.mooo.com"),
+            Some("lampaua.mooo.com")
+        );
+        assert_eq!(
+            builtin_blocked("x.lampaua.mooo.com"),
+            Some("lampaua.mooo.com")
+        );
         assert_eq!(builtin_blocked("other.mooo.com"), None);
         assert_eq!(builtin_blocked("mylampa.stream"), None);
         assert_eq!(builtin_blocked("example.com"), None);
@@ -144,20 +158,44 @@ mod tests {
 
     #[test]
     fn host_normalisation() {
-        assert_eq!(normalize_host("https://App.NDST.pw:8443").as_deref(), Some("app.ndst.pw"));
-        assert_eq!(normalize_host("http://user:pw@example.com./path?q=1#x").as_deref(), Some("example.com"));
-        assert_eq!(normalize_host("example.com:9117").as_deref(), Some("example.com"));
-        assert_eq!(normalize_host("http://[2001:db8::1]:80/").as_deref(), Some("2001:db8::1"));
-        assert_eq!(normalize_host("https://пример.рф").as_deref(), Some("пример.рф"));
+        assert_eq!(
+            normalize_host("https://App.NDST.pw:8443").as_deref(),
+            Some("app.ndst.pw")
+        );
+        assert_eq!(
+            normalize_host("http://user:pw@example.com./path?q=1#x").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            normalize_host("example.com:9117").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            normalize_host("http://[2001:db8::1]:80/").as_deref(),
+            Some("2001:db8::1")
+        );
+        assert_eq!(
+            normalize_host("https://пример.рф").as_deref(),
+            Some("пример.рф")
+        );
         assert_eq!(normalize_host("null"), None);
         assert_eq!(normalize_host("  "), None);
     }
 
     #[test]
     fn origin_wins_over_referer() {
-        assert_eq!(request_domain(Some("https://a.com"), Some("https://b.com/x")).as_deref(), Some("a.com"));
-        assert_eq!(request_domain(None, Some("https://b.com/x")).as_deref(), Some("b.com"));
-        assert_eq!(request_domain(Some("null"), Some("https://b.com/x")).as_deref(), Some("b.com"));
+        assert_eq!(
+            request_domain(Some("https://a.com"), Some("https://b.com/x")).as_deref(),
+            Some("a.com")
+        );
+        assert_eq!(
+            request_domain(None, Some("https://b.com/x")).as_deref(),
+            Some("b.com")
+        );
+        assert_eq!(
+            request_domain(Some("null"), Some("https://b.com/x")).as_deref(),
+            Some("b.com")
+        );
         assert_eq!(request_domain(None, None), None);
     }
 
@@ -165,10 +203,22 @@ mod tests {
     fn rule_parsing() {
         assert_eq!(parse_rule("Example.COM").as_deref(), Ok("example.com"));
         assert_eq!(parse_rule("*.example.com").as_deref(), Ok("example.com"));
-        assert_eq!(parse_rule("https://sub.example.com:8080/path?q").as_deref(), Ok("sub.example.com"));
+        assert_eq!(
+            parse_rule("https://sub.example.com:8080/path?q").as_deref(),
+            Ok("sub.example.com")
+        );
         assert_eq!(parse_rule("example.com.").as_deref(), Ok("example.com"));
         assert_eq!(parse_rule("пример.рф").as_deref(), Ok("пример.рф"));
-        for bad in ["", "localhost", "exa mple.com", "ex_ample.com", "-a.com", "a..com", "*.", format!("{}.com", "a".repeat(260)).as_str()] {
+        for bad in [
+            "",
+            "localhost",
+            "exa mple.com",
+            "ex_ample.com",
+            "-a.com",
+            "a..com",
+            "*.",
+            format!("{}.com", "a".repeat(260)).as_str(),
+        ] {
             assert!(parse_rule(bad).is_err(), "{bad}");
         }
     }

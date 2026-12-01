@@ -9,14 +9,20 @@ use crab_tracks::tracks::selector::{is_video_candidate, select_file_ids};
 use crab_tracks::tracks::{cron, remote};
 
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).expect("fixture")
+    std::fs::read_to_string(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("fixture")
 }
 
 // --- ffprobe body ---
 
 #[test]
 fn ffprobe_deserializes_streams_and_tags() {
-    let model = models::parse_ffprobe(&fixture("ffp_probe_full.json")).unwrap().unwrap();
+    let model = models::parse_ffprobe(&fixture("ffp_probe_full.json"))
+        .unwrap()
+        .unwrap();
     let streams = model.streams.unwrap();
     assert_eq!(streams.len(), 2);
 
@@ -37,10 +43,15 @@ fn ffprobe_deserializes_streams_and_tags() {
 
 #[test]
 fn ffprobe_ignores_unknown_format_chapters_fields() {
-    let model = models::parse_ffprobe(&fixture("ffp_probe_unknown_fields.json")).unwrap().unwrap();
+    let model = models::parse_ffprobe(&fixture("ffp_probe_unknown_fields.json"))
+        .unwrap()
+        .unwrap();
     let streams = model.streams.unwrap();
     assert_eq!(streams.len(), 1);
-    assert_eq!(streams[0].tags.as_ref().unwrap().language.as_deref(), Some("eng"));
+    assert_eq!(
+        streams[0].tags.as_ref().unwrap().language.as_deref(),
+        Some("eng")
+    );
 }
 
 #[test]
@@ -54,7 +65,9 @@ fn ffprobe_tolerates_bom_and_null() {
 #[test]
 fn track_file_json_keeps_all_properties() {
     common::cfg();
-    let model = models::parse_ffprobe(&fixture("ffp_probe_unknown_fields.json")).unwrap().unwrap();
+    let model = models::parse_ffprobe(&fixture("ffp_probe_unknown_fields.json"))
+        .unwrap()
+        .unwrap();
     let json = models::ffprobe_to_json(&model);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     let s = &v["streams"][0];
@@ -107,8 +120,16 @@ fn torrent_info_deserializes_peer_stats() {
 #[test]
 fn torrent_info_ready_when_file_stats_non_empty() {
     common::cfg();
-    let not_ready = TorrentInfo { stat: 1, file_stats: None, ..Default::default() };
-    let ready = TorrentInfo { stat: 2, file_stats: Some(vec![TorrentFileStat::new(1, "a.mkv", 1)]), ..Default::default() };
+    let not_ready = TorrentInfo {
+        stat: 1,
+        file_stats: None,
+        ..Default::default()
+    };
+    let ready = TorrentInfo {
+        stat: 2,
+        file_stats: Some(vec![TorrentFileStat::new(1, "a.mkv", 1)]),
+        ..Default::default()
+    };
     assert!(ready.file_stats.as_ref().is_some_and(|f| !f.is_empty()));
     assert!(not_ready.file_stats.as_ref().is_none_or(|f| f.is_empty()));
 }
@@ -133,7 +154,10 @@ fn select_picks_largest_mkv_not_first_txt() {
 #[test]
 fn select_excludes_sample_in_path() {
     common::cfg();
-    let files = vec![TorrentFileStat::new(1, "release.sample.mkv", 10_000_000), TorrentFileStat::new(2, "film.mkv", 5_000_000_000)];
+    let files = vec![
+        TorrentFileStat::new(1, "release.sample.mkv", 10_000_000),
+        TorrentFileStat::new(2, "film.mkv", 5_000_000_000),
+    ];
     let ids = select_file_ids(Some(&files), 2);
     assert_eq!(ids, vec![2]);
 }
@@ -141,7 +165,10 @@ fn select_excludes_sample_in_path() {
 #[test]
 fn select_falls_back_to_largest_without_video_ext() {
     common::cfg();
-    let files = vec![TorrentFileStat::new(1, "a.bin", 100), TorrentFileStat::new(2, "b.bin", 9000)];
+    let files = vec![
+        TorrentFileStat::new(1, "a.bin", 100),
+        TorrentFileStat::new(2, "b.bin", 9000),
+    ];
     assert_eq!(select_file_ids(Some(&files), 1)[0], 2);
 }
 

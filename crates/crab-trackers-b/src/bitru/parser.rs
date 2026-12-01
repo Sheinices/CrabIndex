@@ -25,16 +25,31 @@ pub fn clean_title_for_search(title: &str) -> String {
         }
     }
 
-    t = rx::replace_i(&t, r"\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b", "");
+    t = rx::replace_i(
+        &t,
+        r"\b(S\d{1,2}E\d{1,2}|S\d{1,2}E?\d{0,2}|E\d{1,2}|\d{1,2}x\d{1,2})\b",
+        "",
+    );
     t = rx::replace_i(&t, r"\s*\d{1,2}(-\d{1,2})?\s*сезон\s*.*$", "");
     t = rx::replace_i(&t, r"\b(Сезон|Season)\s*\d{1,2}(?!\d).*$", "");
 
     t = rx::replace_i(&t, r"\b(2160p|1080p|720p|480p)\b", "");
-    t = rx::replace_i(&t, r"\b(WEB[-\s]?DL|WEB[-\s]?Rip|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b", "");
-    t = rx::replace_i(&t, r"\b(x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b", "");
+    t = rx::replace_i(
+        &t,
+        r"\b(WEB[-\s]?DL|WEB[-\s]?Rip|BDRip|BDRemux|HDRip|BluRay|BRRip|DVDRip|HDTV)\b",
+        "",
+    );
+    t = rx::replace_i(
+        &t,
+        r"\b(x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|dts)\b",
+        "",
+    );
 
     t = rx::replace(&t, r"[\[\]\|]", " ");
-    t = rx::replace(&t, r"\s{2,}", " ").trim().trim_end_matches([' ', '/', '-', '|']).to_string();
+    t = rx::replace(&t, r"\s{2,}", " ")
+        .trim()
+        .trim_end_matches([' ', '/', '-', '|'])
+        .to_string();
     t = rx::replace_i(&t, r"[.\s]+-\s*[A-Za-z0-9][A-Za-z0-9.-]*$", "");
     t.trim().trim_end_matches([' ', '-']).to_string()
 }
@@ -53,18 +68,34 @@ pub fn parse_torrents_from_json(json: &str, host_url: &str) -> Vec<TorrentDetail
     }
 }
 
-pub fn parse_torrents_from_response(response: Option<&BitruApiResponse>, host_url: &str) -> Vec<TorrentDetails> {
-    let Some(response) = response else { return Vec::new() };
+pub fn parse_torrents_from_response(
+    response: Option<&BitruApiResponse>,
+    host_url: &str,
+) -> Vec<TorrentDetails> {
+    let Some(response) = response else {
+        return Vec::new();
+    };
     if response.has_error() {
         return Vec::new();
     }
-    let Some(items) = response.result.as_ref().and_then(|r| r.items.as_ref()) else { return Vec::new() };
-    items.iter().filter_map(|w| w.item.as_ref()).filter_map(|i| map_to_torrent_details(i, host_url)).collect()
+    let Some(items) = response.result.as_ref().and_then(|r| r.items.as_ref()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|w| w.item.as_ref())
+        .filter_map(|i| map_to_torrent_details(i, host_url))
+        .collect()
 }
 
 pub fn map_to_torrent_details(item: &BitruApiItemInner, host_url: &str) -> Option<TorrentDetails> {
-    let (torrent, info, template) = (item.torrent.as_ref()?, item.info.as_ref()?, item.template.as_ref()?);
-    let types = categories::try_get_types(template.category.as_deref(), template.subsection.as_deref())?;
+    let (torrent, info, template) = (
+        item.torrent.as_ref()?,
+        item.info.as_ref()?,
+        item.template.as_ref()?,
+    );
+    let types =
+        categories::try_get_types(template.category.as_deref(), template.subsection.as_deref())?;
 
     let info_name = info.name.clone().unwrap_or_default();
     let orig_name = template.orig_name.clone().unwrap_or_default();
@@ -102,7 +133,10 @@ pub fn map_to_torrent_details(item: &BitruApiItemInner, host_url: &str) -> Optio
     let host_url = host_url.trim_end_matches('/');
     let url = format!("{host_url}/details.php?id={}", torrent.id);
     let size_name = format_size(torrent.size);
-    let create_time: DateTime<Utc> = Utc.timestamp_opt(torrent.added, 0).single().unwrap_or_else(crab_core::time::min);
+    let create_time: DateTime<Utc> = Utc
+        .timestamp_opt(torrent.added, 0)
+        .single()
+        .unwrap_or_else(crab_core::time::min);
 
     let download_url = match torrent.file.as_deref() {
         Some(f) if !util::is_blank(f) && f.to_lowercase().starts_with("http") => f.to_string(),
@@ -123,7 +157,10 @@ pub fn map_to_torrent_details(item: &BitruApiItemInner, host_url: &str) -> Optio
 
 /// Unix seconds of the start of `from_date`'s calendar day (UTC); used as the older-than filter.
 pub fn unix_from_date(from_date: NaiveDate) -> i64 {
-    from_date.and_hms_opt(0, 0, 0).map(|d| Utc.from_utc_datetime(&d).timestamp()).unwrap_or(0)
+    from_date
+        .and_hms_opt(0, 0, 0)
+        .map(|d| Utc.from_utc_datetime(&d).timestamp())
+        .unwrap_or(0)
 }
 
 fn year_to_display_string(year: &Value) -> String {

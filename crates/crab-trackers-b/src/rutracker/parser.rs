@@ -60,16 +60,32 @@ pub fn prune_pages_beyond_page_count(tasks: Option<&mut Vec<TaskParse>>, page_co
 }
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
-    let mut torrents = Vec::new();
-    let Some(meta) = categories::get(cat) else { return torrents };
+    parse_listing(html, cat).unwrap_or_default()
+}
 
+/// A forum may be empty or contain only deliberately filtered titles. Reject
+/// changed markup when there are torrent rows but none of them can be read.
+pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Vec<TorrentDetails>> {
+    let meta = categories::get(cat)?;
+    if !looks_like_forum_listing(html) {
+        return None;
+    }
+    let mut torrents = Vec::new();
+    let mut has_rows = false;
+    let mut recognized = false;
     let html = tparse::replace_bad_names(html);
     for row in html.split(TOR_TOPIC_CLASS).skip(1) {
+        has_rows = true;
         if util::is_blank(row) {
             continue;
         }
-        let Some(create_time) = try_parse_create_time(row) else { continue };
-        let Some((url, title, sid, pir, size_name)) = try_parse_row_fields(row) else { continue };
+        let Some(create_time) = try_parse_create_time(row) else {
+            continue;
+        };
+        let Some((url, title, sid, pir, size_name)) = try_parse_row_fields(row) else {
+            continue;
+        };
+        recognized = true;
 
         let (name, originalname, relased, skip_row) = parse_title_names(meta.title_kind, &title);
         if skip_row {
@@ -93,21 +109,31 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
         t.relased = relased;
         torrents.push(t);
     }
-    torrents
+    (!has_rows || recognized).then_some(torrents)
 }
 
 /// Fill createTime/magnet from the topic page. True when a magnet was found.
 pub fn apply_topic_page_details(t: &mut TorrentDetails, full_news: Option<&str>) -> bool {
-    let Some(full_news) = full_news else { return false };
+    let Some(full_news) = full_news else {
+        return false;
+    };
 
-    let time = rx::group(full_news, r#"<a class="p-link small" href="viewtopic.php\?t=[^"]+">([^<]+)</a>"#, 1);
+    let time = rx::group(
+        full_news,
+        r#"<a class="p-link small" href="viewtopic.php\?t=[^"]+">([^<]+)</a>"#,
+        1,
+    );
     if let Some(ct) = tparse::parse_create_time(&time.replace('-', " "), "dd.MM.yy HH:mm") {
         if !time::is_min(&ct) {
             t.createTime = ct;
         }
     }
 
-    let magnet = util::html_decode(&rx::group(full_news, r#"href="(magnet:[^"]+)" class="(med )?magnet-link""#, 1));
+    let magnet = util::html_decode(&rx::group(
+        full_news,
+        r#"href="(magnet:[^"]+)" class="(med )?magnet-link""#,
+        1,
+    ));
     if !util::is_blank(&magnet) {
         t.magnet = magnet;
         return true;
@@ -153,7 +179,10 @@ fn match_row(row: &str, pattern: &str) -> String {
 }
 
 fn try_parse_create_time(row: &str) -> Option<DateTime<Utc>> {
-    let dt = common::parse_ymd_hm(&match_row(row, "<p>([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})</p>"))?;
+    let dt = common::parse_ymd_hm(&match_row(
+        row,
+        "<p>([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})</p>",
+    ))?;
     if time::is_min(&dt) {
         return None;
     }
@@ -166,9 +195,14 @@ fn try_parse_row_fields(row: &str) -> Option<(String, String, String, String, St
     let title = rx::replace(&title, "<[^>]+>", "");
     let sid = match_row(row, "<span class=\"seedmed\"[^>]+><b>([0-9]+)</b>");
     let pir = match_row(row, "<span class=\"leechmed\"[^>]+><b>([0-9]+)</b>");
-    let size_name = match_row(row, "dl-stub\">([^<]+)</a>").replace("&nbsp;", " ").replace('\u{a0}', " ");
+    let size_name = match_row(row, "dl-stub\">([^<]+)</a>")
+        .replace("&nbsp;", " ")
+        .replace('\u{a0}', " ");
 
-    if [&url, &title, &sid, &pir, &size_name].iter().any(|s| util::is_blank(s)) {
+    if [&url, &title, &sid, &pir, &size_name]
+        .iter()
+        .any(|s| util::is_blank(s))
+    {
         return None;
     }
     // FileDB always stores the canonical tracker URL; requests go through rq_host (alias).

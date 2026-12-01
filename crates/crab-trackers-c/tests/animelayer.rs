@@ -34,7 +34,10 @@ fn parse_torrent_list_from_html_extracts_listing_size() {
     assert_eq!(t.pir, 2);
     assert!(!crab_core::time::is_min(&t.createTime));
     assert_eq!(t.name, "Сто девушек");
-    assert_eq!(t.originalname, "Kimi no Koto ga Dai Dai Dai Dai Daisuki na Hyakunin no Kanojo");
+    assert_eq!(
+        t.originalname,
+        "Kimi no Koto ga Dai Dai Dai Dai Daisuki na Hyakunin no Kanojo"
+    );
     assert_eq!(t.relased, 2026);
     assert_eq!(t.types, vec!["anime"]);
 }

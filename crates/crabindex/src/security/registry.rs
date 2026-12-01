@@ -18,7 +18,8 @@ pub enum AccessPolicy {
     DevAdmin,
 }
 
-static PATH_WHITELIST: Lazy<Regex> = Lazy::new(|| Regex::new(r"^/(api/v1\.0/conf|sync/)").expect("regex"));
+static PATH_WHITELIST: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^/(api/v1\.0/conf|sync/)").expect("regex"));
 
 fn starts_with_ci(s: &str, prefix: &str) -> bool {
     s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
@@ -49,7 +50,10 @@ pub fn is_dev_only_path(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
-    starts_with_ci(path, "/cron/") || eq_ci(path, "/jsondb") || starts_with_ci(path, "/jsondb/") || starts_with_ci(path, "/dev/")
+    starts_with_ci(path, "/cron/")
+        || eq_ci(path, "/jsondb")
+        || starts_with_ci(path, "/jsondb/")
+        || starts_with_ci(path, "/dev/")
 }
 
 pub fn is_restricted_admin_path(path: &str) -> bool {
@@ -99,7 +103,11 @@ pub struct RouteEntry {
 }
 
 const fn r(path: &'static str, policy: AccessPolicy, owner: &'static str) -> RouteEntry {
-    RouteEntry { path, policy, owner }
+    RouteEntry {
+        path,
+        policy,
+        owner,
+    }
 }
 
 use AccessPolicy::*;
@@ -145,7 +153,11 @@ pub static ROUTES: &[RouteEntry] = &[
     r("/api/v1.0/torrents", ApiKeyWhenConfigured, "torrents"),
     r("/api/v1.0/trackers", ApiKeyWhenConfigured, "torrents"),
     r("/api/v1.0/qualitys", ApiKeyWhenConfigured, "torrents"),
-    r("/api/v2.0/indexers/all/results", ApiKeyWhenConfigured, "jackett"),
+    r(
+        "/api/v2.0/indexers/all/results",
+        ApiKeyWhenConfigured,
+        "jackett",
+    ),
     r("/torznab/api", ApiKeyWhenConfigured, "torznab"),
     r("/api/v2.0/indexers", ApiKeyWhenConfigured, "torznab"),
     r("/api/v1/indexer", ApiKeyWhenConfigured, "torznab"),
@@ -162,7 +174,12 @@ pub fn verify_registry() -> Vec<String> {
         .iter()
         .filter_map(|e| {
             let actual = resolve_policy(e.path);
-            (actual != e.policy).then(|| format!("{}: expected {:?}, registry {:?} ({})", e.path, e.policy, actual, e.owner))
+            (actual != e.policy).then(|| {
+                format!(
+                    "{}: expected {:?}, registry {:?} ({})",
+                    e.path, e.policy, actual, e.owner
+                )
+            })
         })
         .collect()
 }
@@ -180,15 +197,30 @@ mod tests {
     fn policies() {
         assert_eq!(resolve_policy("/CRON/rutor/parse"), AccessPolicy::DevAdmin);
         assert_eq!(resolve_policy("/jsondb"), AccessPolicy::DevAdmin);
-        assert_eq!(resolve_policy("/jsondbx"), AccessPolicy::ApiKeyWhenConfigured);
-        assert_eq!(resolve_policy("/Api/v1.0/Config/schema"), AccessPolicy::ConfigApi);
+        assert_eq!(
+            resolve_policy("/jsondbx"),
+            AccessPolicy::ApiKeyWhenConfigured
+        );
+        assert_eq!(
+            resolve_policy("/Api/v1.0/Config/schema"),
+            AccessPolicy::ConfigApi
+        );
         assert_eq!(resolve_policy("/api/v1.0/conf"), AccessPolicy::Public);
         assert_eq!(resolve_policy("/sync/fdb/torrents"), AccessPolicy::Public);
         assert_eq!(resolve_policy("/assets/app.js"), AccessPolicy::Public);
-        assert_eq!(resolve_policy("/swagger/v1/swagger.json"), AccessPolicy::Public);
-        assert_eq!(resolve_policy("/api/v2.0/indexers/all/results"), AccessPolicy::ApiKeyWhenConfigured);
+        assert_eq!(
+            resolve_policy("/swagger/v1/swagger.json"),
+            AccessPolicy::Public
+        );
+        assert_eq!(
+            resolve_policy("/api/v2.0/indexers/all/results"),
+            AccessPolicy::ApiKeyWhenConfigured
+        );
         assert_eq!(resolve_policy("/jobs"), AccessPolicy::ApiKeyWhenConfigured);
-        assert_eq!(resolve_policy("/settings"), AccessPolicy::ApiKeyWhenConfigured);
+        assert_eq!(
+            resolve_policy("/settings"),
+            AccessPolicy::ApiKeyWhenConfigured
+        );
         assert_eq!(resolve_policy("/stats"), AccessPolicy::Public);
         assert!(is_restricted_admin_path("/dev/x"));
         assert!(is_restricted_admin_path("/api/v1.0/config/save"));

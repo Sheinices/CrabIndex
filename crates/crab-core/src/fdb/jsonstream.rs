@@ -20,15 +20,24 @@ use crate::log::{self, cat};
 static PATH_LOCKS: Lazy<DashMap<String, Arc<Mutex<()>>>> = Lazy::new(DashMap::new);
 
 fn lock_for(path: &str) -> Arc<Mutex<()>> {
-    let key = std::fs::canonicalize(path).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| path.to_string());
-    PATH_LOCKS.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    let key = std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path.to_string());
+    PATH_LOCKS
+        .entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
 }
 
 /// Read a gzip JSON file; None on any error.
 pub fn read_gz_json<T: DeserializeOwned>(path: &str) -> Option<T> {
-    let f = std::fs::File::open(path).ok()?;
+    try_read_gz_json(path).ok()
+}
+
+pub(crate) fn try_read_gz_json<T: DeserializeOwned>(path: &str) -> std::io::Result<T> {
+    let f = std::fs::File::open(path)?;
     let dec = GzDecoder::new(BufReader::new(f));
-    serde_json::from_reader(BufReader::new(dec)).ok()
+    serde_json::from_reader(BufReader::new(dec)).map_err(std::io::Error::from)
 }
 
 /// Write gzip JSON atomically (temp + rename). Errors are logged at debug level.
@@ -36,17 +45,27 @@ pub fn write_gz_json<T: Serialize + ?Sized>(path: &str, value: &T) {
     let _ = try_write_gz_json(path, value);
 }
 
-pub(crate) fn try_write_gz_json<T: Serialize + ?Sized>(path: &str, value: &T) -> std::io::Result<()> {
+pub(crate) fn try_write_gz_json<T: Serialize + ?Sized>(
+    path: &str,
+    value: &T,
+) -> std::io::Result<()> {
     write_gz_json_level(path, value, Compression::default())
 }
 
 /// Same with the fastest gzip level: for big files rewritten often (masterDb, ~60 MB of JSON
 /// every few minutes) the write takes a third of the time for a file about a fifth larger.
-pub(crate) fn write_gz_json_fast<T: Serialize + ?Sized>(path: &str, value: &T) -> std::io::Result<()> {
+pub(crate) fn write_gz_json_fast<T: Serialize + ?Sized>(
+    path: &str,
+    value: &T,
+) -> std::io::Result<()> {
     write_gz_json_level(path, value, Compression::fast())
 }
 
-fn write_gz_json_level<T: Serialize + ?Sized>(path: &str, value: &T, level: Compression) -> std::io::Result<()> {
+fn write_gz_json_level<T: Serialize + ?Sized>(
+    path: &str,
+    value: &T,
+    level: Compression,
+) -> std::io::Result<()> {
     let gate = lock_for(path);
     let _g = gate.lock();
     let started = Instant::now();
@@ -71,7 +90,13 @@ fn write_gz_json_level<T: Serialize + ?Sized>(path: &str, value: &T, level: Comp
     }
     let el = started.elapsed();
     if el > Duration::from_secs(5) {
-        log::warn(cat::FDB, format!("gz json write slow path={path} elapsed={:.1}s", el.as_secs_f64()));
+        log::warn(
+            cat::FDB,
+            format!(
+                "gz json write slow path={path} elapsed={:.1}s",
+                el.as_secs_f64()
+            ),
+        );
     }
     res
 }

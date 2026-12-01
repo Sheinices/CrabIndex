@@ -936,7 +936,7 @@ pub static ALL_VOICES: &[&str] = &[
     "ArtymKo",
     "Cinemaker",
     "sweet.tv",
-    "DreamCast"
+    "DreamCast",
 ];
 
 pub static RUS_VOICES: &[&str] = &[
@@ -1519,7 +1519,7 @@ pub static RUS_VOICES: &[&str] = &[
     "Max Nabokov",
     "Sound Film",
     "Twix",
-    "Zone Studio"
+    "Zone Studio",
 ];
 
 pub static UKR_VOICES: &[&str] = &[
@@ -1580,5 +1580,5 @@ pub static UKR_VOICES: &[&str] = &[
     "Сокира",
     "FlameStudio",
     "HATOSHI",
-    "Sengoku"
+    "Sengoku",
 ];

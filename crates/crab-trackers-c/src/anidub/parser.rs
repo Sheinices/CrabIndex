@@ -41,7 +41,10 @@ pub fn extract_relased(html: &str) -> i32 {
     if is_blank(html) {
         return 0;
     }
-    let mut g = rx::groups_i(html, r"<b>Год:\s*</b>\s*<span>\s*<a[^>]*>([0-9]{4})</a>\s*</span>");
+    let mut g = rx::groups_i(
+        html,
+        r"<b>Год:\s*</b>\s*<span>\s*<a[^>]*>([0-9]{4})</a>\s*</span>",
+    );
     if g[0].is_empty() {
         g = rx::groups_i(html, r"<b>Год:\s*</b>\s*<span>([0-9]{4})</span>");
     }
@@ -57,7 +60,9 @@ pub fn extract_relased(html: &str) -> i32 {
 
 fn m(row: &str, pattern: &str) -> String {
     let res = rx::group_i(row, pattern, 1);
-    rx::replace(res.trim(), "[\n\r\t ]+", " ").trim().to_string()
+    rx::replace(res.trim(), "[\n\r\t ]+", " ")
+        .trim()
+        .to_string()
 }
 
 pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<AnidubDetails> {
@@ -66,7 +71,13 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<An
     let rows: Vec<&str> = if html.contains("<article") {
         decoded.split("<article").skip(1).collect()
     } else {
-        split_multi(&decoded, &["<div class=\"story", "<div class=\"rand", "<li><a href=\""]).into_iter().skip(1).collect()
+        split_multi(
+            &decoded,
+            &["<div class=\"story", "<div class=\"rand", "<li><a href=\""],
+        )
+        .into_iter()
+        .skip(1)
+        .collect()
     };
 
     for row in rows {
@@ -88,7 +99,10 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<An
                 let dm = rx::groups(&date_str, "([0-9]{1,2})-([0-9]{2})-([0-9]{4})");
                 if !dm[0].is_empty() {
                     let day = format!("{:0>2}", dm[1]);
-                    create_time = tparse::parse_create_time(&format!("{day}.{}.{}", dm[2], dm[3]), "dd.MM.yyyy");
+                    create_time = tparse::parse_create_time(
+                        &format!("{day}.{}.{}", dm[2], dm[3]),
+                        "dd.MM.yyyy",
+                    );
                 }
             }
         }
@@ -146,7 +160,12 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<An
             }
         }
         if is_blank(&name) {
-            name = rx::split_i(&title, r"(\[|\/|\(|\|)").into_iter().next().unwrap_or_default().trim().to_string();
+            name = rx::split_i(&title, r"(\[|\/|\(|\|)")
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
         }
 
         let types: Vec<String> = if url_path.contains("/dorama/") {
@@ -192,7 +211,10 @@ mod tests {
         assert_eq!(list[0].t.name, "Имя");
         assert_eq!(list[0].t.originalname, "Name");
         assert_eq!(list[0].t.types, vec!["anime", "serial"]);
-        assert_eq!(list[0].t.createTime.format("%Y-%m-%d").to_string(), "2023-03-05");
+        assert_eq!(
+            list[0].t.createTime.format("%Y-%m-%d").to_string(),
+            "2023-03-05"
+        );
         assert_eq!(list[1].t.url, "https://tr.anidub.com/dorama/77-dor.html");
         assert_eq!(list[1].t.types, vec!["dorama"]);
         assert_eq!(list[1].t.name, "Дорама");
@@ -200,7 +222,10 @@ mod tests {
 
     #[test]
     fn relased_from_detail() {
-        assert_eq!(extract_relased("<b>Год: </b><span><a href='/x'>2021</a></span>"), 2021);
+        assert_eq!(
+            extract_relased("<b>Год: </b><span><a href='/x'>2021</a></span>"),
+            2021
+        );
         assert_eq!(extract_relased("<b>Год:</b> <span>2019</span>"), 2019);
         assert_eq!(extract_relased("<b>Год:</b> <span>1800</span>"), 0);
     }

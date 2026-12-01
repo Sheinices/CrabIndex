@@ -36,7 +36,11 @@ pub fn classify(message: &str) -> ErrorKind {
     let l = message.to_lowercase();
     if l.contains("tab crashed") {
         ErrorKind::TabCrashed
-    } else if l.contains("read timed out") || l.contains("httpconnectionpool") || l.contains("timeout after") || l.contains("timed out") {
+    } else if l.contains("read timed out")
+        || l.contains("httpconnectionpool")
+        || l.contains("timeout after")
+        || l.contains("timed out")
+    {
         ErrorKind::BrowserTimeout
     } else if l.contains("unreachable") || l.contains("empty response") {
         ErrorKind::Unreachable
@@ -88,7 +92,8 @@ pub struct ErrorEntry {
 }
 
 static HOSTS: Lazy<DashMap<String, HostStats>> = Lazy::new(DashMap::new);
-static RECENT: Lazy<Mutex<VecDeque<ErrorEntry>>> = Lazy::new(|| Mutex::new(VecDeque::with_capacity(RECENT_MAX)));
+static RECENT: Lazy<Mutex<VecDeque<ErrorEntry>>> =
+    Lazy::new(|| Mutex::new(VecDeque::with_capacity(RECENT_MAX)));
 static SINCE: Lazy<Mutex<DateTime<Utc>>> = Lazy::new(|| Mutex::new(Utc::now()));
 
 fn with(host: &str, f: impl FnOnce(&mut HostStats)) {
@@ -96,7 +101,10 @@ fn with(host: &str, f: impl FnOnce(&mut HostStats)) {
     if key.is_empty() {
         return;
     }
-    let mut e = HOSTS.entry(key.clone()).or_insert_with(|| HostStats { host: key, ..Default::default() });
+    let mut e = HOSTS.entry(key.clone()).or_insert_with(|| HostStats {
+        host: key,
+        ..Default::default()
+    });
     f(e.value_mut());
 }
 
@@ -143,7 +151,12 @@ pub fn browser(host: &str, ms: u64, error: Option<&str>) {
         if r.len() >= RECENT_MAX {
             r.pop_front();
         }
-        r.push_back(ErrorEntry { at: now, host: host.to_lowercase(), kind: classify(msg), message: short(msg) });
+        r.push_back(ErrorEntry {
+            at: now,
+            host: host.to_lowercase(),
+            kind: classify(msg),
+            message: short(msg),
+        });
     }
 }
 
@@ -160,7 +173,13 @@ pub fn session_closed_idle(host: &str) {
 }
 
 pub fn fast(host: &str, ok: bool) {
-    with(host, |s| if ok { s.fast_ok += 1 } else { s.fast_failed += 1 });
+    with(host, |s| {
+        if ok {
+            s.fast_ok += 1
+        } else {
+            s.fast_failed += 1
+        }
+    });
 }
 
 pub fn clearance_renewal(host: &str) {
@@ -170,7 +189,12 @@ pub fn clearance_renewal(host: &str) {
 /// Hosts sorted by browser failures, then requests.
 pub fn hosts() -> Vec<HostStats> {
     let mut v: Vec<HostStats> = HOSTS.iter().map(|e| e.value().clone()).collect();
-    v.sort_by(|a, b| b.browser_failed.cmp(&a.browser_failed).then(b.browser_requests.cmp(&a.browser_requests)).then(a.host.cmp(&b.host)));
+    v.sort_by(|a, b| {
+        b.browser_failed
+            .cmp(&a.browser_failed)
+            .then(b.browser_requests.cmp(&a.browser_requests))
+            .then(a.host.cmp(&b.host))
+    });
     v
 }
 
@@ -196,11 +220,28 @@ mod tests {
     #[test]
     fn classify_known_messages() {
         assert_eq!(classify("Error: Error solving the challenge. Message: tab crashed\\n  (Session info: chrome=152)"), ErrorKind::TabCrashed);
-        assert_eq!(classify("HTTPConnectionPool(host='localhost', port=1): Read timed out. (read timeout=120)"), ErrorKind::BrowserTimeout);
-        assert_eq!(classify("Error: Session not found"), ErrorKind::SessionError);
-        assert_eq!(classify("empty response / unreachable"), ErrorKind::Unreachable);
-        assert_eq!(classify("Error solving the challenge. Timeout after 60.0 seconds."), ErrorKind::BrowserTimeout);
-        assert_eq!(classify("Error: Error solving the challenge."), ErrorKind::ChallengeFailed);
+        assert_eq!(
+            classify(
+                "HTTPConnectionPool(host='localhost', port=1): Read timed out. (read timeout=120)"
+            ),
+            ErrorKind::BrowserTimeout
+        );
+        assert_eq!(
+            classify("Error: Session not found"),
+            ErrorKind::SessionError
+        );
+        assert_eq!(
+            classify("empty response / unreachable"),
+            ErrorKind::Unreachable
+        );
+        assert_eq!(
+            classify("Error solving the challenge. Timeout after 60.0 seconds."),
+            ErrorKind::BrowserTimeout
+        );
+        assert_eq!(
+            classify("Error: Error solving the challenge."),
+            ErrorKind::ChallengeFailed
+        );
         assert_eq!(classify("http 403"), ErrorKind::PageFailed);
     }
 
@@ -210,8 +251,20 @@ mod tests {
         browser("Example.org", 1200, None);
         browser("example.org", 800, Some("Message: tab crashed"));
         fast("example.org", true);
-        let h = hosts().into_iter().find(|h| h.host == "example.org").unwrap();
-        assert_eq!((h.browser_requests, h.browser_ok, h.browser_failed, h.tab_crashed, h.fast_ok), (2, 1, 1, 1, 1));
+        let h = hosts()
+            .into_iter()
+            .find(|h| h.host == "example.org")
+            .unwrap();
+        assert_eq!(
+            (
+                h.browser_requests,
+                h.browser_ok,
+                h.browser_failed,
+                h.tab_crashed,
+                h.fast_ok
+            ),
+            (2, 1, 1, 1, 1)
+        );
         assert_eq!(h.max_browser_ms, 1200);
         let r = recent_errors(10);
         assert_eq!(r.len(), 1);

@@ -17,7 +17,10 @@ struct Window {
 
 impl Window {
     fn new(now: i64) -> Self {
-        Window { buckets: [0; 60], last: now }
+        Window {
+            buckets: [0; 60],
+            last: now,
+        }
     }
 
     fn advance(&mut self, now: i64) {

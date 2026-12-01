@@ -10,7 +10,9 @@ use common::fixture;
 use crab_core::models::TaskParse;
 use crab_core::time;
 use crab_trackers_e::ultradox::categories;
-use crab_trackers_e::ultradox::parser::{self, UltradoxDetailInfo, UltradoxListingItem, UltradoxMagnetVariant};
+use crab_trackers_e::ultradox::parser::{
+    self, UltradoxDetailInfo, UltradoxListingItem, UltradoxMagnetVariant,
+};
 
 const HOST: &str = "https://ultradox.vip";
 
@@ -27,7 +29,10 @@ fn parse_listing_html_fixture_has_18_rows() {
     let html = fixture("ultradox/listing_serial-hd.html");
     let items = parser::parse_listing_html(&html);
     assert_eq!(items.len(), 18);
-    assert_eq!(items[0].detail_url, "/serial-hd/57542-oskolki-pravdy-1-sezon.html");
+    assert_eq!(
+        items[0].detail_url,
+        "/serial-hd/57542-oskolki-pravdy-1-sezon.html"
+    );
     assert!(items[0].title.contains("Осколки правды"));
     assert!(!time::is_min(&items[0].create_time));
     for it in &items {
@@ -70,9 +75,13 @@ fn extract_detail_year_fixture_is_2026() {
 
 #[test]
 fn parse_row_date_shapes() {
-    for (input, want_zero) in
-        [("02-04-2025, 14:32", false), ("Сегодня, 10:06", false), ("Вчера, 22:05", false), ("позавчера", true), ("", true)]
-    {
+    for (input, want_zero) in [
+        ("02-04-2025, 14:32", false),
+        ("Сегодня, 10:06", false),
+        ("Вчера, 22:05", false),
+        ("позавчера", true),
+        ("", true),
+    ] {
         let got = parser::parse_row_date(input);
         assert_eq!(time::is_min(&got), want_zero, "input={input:?}");
     }
@@ -84,21 +93,70 @@ fn parse_row_date_shapes() {
 #[test]
 fn parse_title_cases() {
     let cases: [(&str, &str, &str, i32); 11] = [
-        ("Ип Ман: Битва кланов (2026) (ПМ) [BDRip]", "Ип Ман: Битва кланов", "", 2026),
-        ("30 ночей с бывшим (2025) (Дубляж [Чистый звук]) [BDRip]", "30 ночей с бывшим", "", 2025),
-        ("Мотор Сити (Автомобильный город) (2025) (Дубляж) [Telecine]", "Мотор Сити (Автомобильный город)", "", 2025),
-        ("Трасса «Море - море» (2026) (Оригинал) [Telecine]", "Трасса «Море - море»", "", 2026),
+        (
+            "Ип Ман: Битва кланов (2026) (ПМ) [BDRip]",
+            "Ип Ман: Битва кланов",
+            "",
+            2026,
+        ),
+        (
+            "30 ночей с бывшим (2025) (Дубляж [Чистый звук]) [BDRip]",
+            "30 ночей с бывшим",
+            "",
+            2025,
+        ),
+        (
+            "Мотор Сити (Автомобильный город) (2025) (Дубляж) [Telecine]",
+            "Мотор Сити (Автомобильный город)",
+            "",
+            2025,
+        ),
+        (
+            "Трасса «Море - море» (2026) (Оригинал) [Telecine]",
+            "Трасса «Море - море»",
+            "",
+            2026,
+        ),
         ("Эйфория (3 сезон) [+9 серия] [Ultradox]", "Эйфория", "", 0),
-        ("Боевой петух (1 сезон) [+12 серия] (ПМ) [WEB-DL]", "Боевой петух", "", 0),
-        ("Триган: Наблюдая за звёздами (2 сезон) [+12 серия] [Ultradox]", "Триган: Наблюдая за звёздами", "", 0),
-        ("Проект Пуля/Пуля (1 сезон) [+12 серия] [Ultradox]", "Проект Пуля/Пуля", "", 0),
-        ("Губка Боб квадратные штаны (17 сезон) [+6 серия] [Ultradox]", "Губка Боб квадратные штаны", "", 0),
+        (
+            "Боевой петух (1 сезон) [+12 серия] (ПМ) [WEB-DL]",
+            "Боевой петух",
+            "",
+            0,
+        ),
+        (
+            "Триган: Наблюдая за звёздами (2 сезон) [+12 серия] [Ultradox]",
+            "Триган: Наблюдая за звёздами",
+            "",
+            0,
+        ),
+        (
+            "Проект Пуля/Пуля (1 сезон) [+12 серия] [Ultradox]",
+            "Проект Пуля/Пуля",
+            "",
+            0,
+        ),
+        (
+            "Губка Боб квадратные штаны (17 сезон) [+6 серия] [Ultradox]",
+            "Губка Боб квадратные штаны",
+            "",
+            0,
+        ),
         ("Некий сериал [+5 серия] [Ultradox]", "Некий сериал", "", 0),
-        ("Астрид и Рафаэлла / Astrid et Raphaëlle (2025) [WEB-DL]", "Астрид и Рафаэлла", "Astrid et Raphaëlle", 2025),
+        (
+            "Астрид и Рафаэлла / Astrid et Raphaëlle (2025) [WEB-DL]",
+            "Астрид и Рафаэлла",
+            "Astrid et Raphaëlle",
+            2025,
+        ),
     ];
     for (title, name, orig, year) in cases {
         let (n, o, y) = parser::parse_title(title);
-        assert_eq!((n.as_str(), o.as_str(), y), (name, orig, year), "title={title}");
+        assert_eq!(
+            (n.as_str(), o.as_str(), y),
+            (name, orig, year),
+            "title={title}"
+        );
     }
 }
 
@@ -140,8 +198,14 @@ fn original_from_filename_cases() {
 #[test]
 fn original_is_stable_across_variants() {
     let groups: [&[&str]; 3] = [
-        &["30.Notti.con.il.mio.ex.2025.D.BDRip.avi.torrent", "30.Notti.con.il.mio.ex.2025.D.BDRip.1O8Op.mkv.torrent"],
-        &["Svoya.v.dosku.2026.O.WEB-DLRip.avi.torrent", "Svoya.v.dosku.2026.O.WEB-DL.1O8Op.mkv.torrent"],
+        &[
+            "30.Notti.con.il.mio.ex.2025.D.BDRip.avi.torrent",
+            "30.Notti.con.il.mio.ex.2025.D.BDRip.1O8Op.mkv.torrent",
+        ],
+        &[
+            "Svoya.v.dosku.2026.O.WEB-DLRip.avi.torrent",
+            "Svoya.v.dosku.2026.O.WEB-DL.1O8Op.mkv.torrent",
+        ],
         &[
             "Euphoria.US.S03.1080p.Ru.Ultradox.torrent",
             "Euphoria.US.S03.720p.Ru.Ultradox.torrent",
@@ -157,7 +221,13 @@ fn original_is_stable_across_variants() {
 }
 
 fn variant(hash: &str, magnet: &str, bytes: i64, dn: &str, quality: &str) -> UltradoxMagnetVariant {
-    UltradoxMagnetVariant { hash: hash.into(), magnet: magnet.into(), bytes, dn: dn.into(), quality: quality.into() }
+    UltradoxMagnetVariant {
+        hash: hash.into(),
+        magnet: magnet.into(),
+        bytes,
+        dn: dn.into(),
+        quality: quality.into(),
+    }
 }
 
 #[test]
@@ -168,16 +238,38 @@ fn quality_variants_share_bucket_identity_distinct_urls() {
         create_time: Utc::now(),
         imdb: String::new(),
     };
-    let info = UltradoxDetailInfo { year: 2026, original: "Euphoria".into() };
+    let info = UltradoxDetailInfo {
+        year: 2026,
+        original: "Euphoria".into(),
+    };
     let variants = [
-        variant("0474f44b58fbec31ec145d610a74488a8231f214", "magnet:?a", 21648023723, "x.1080p.torrent", "1080p"),
-        variant("e89466561abc2312894f75d39e6783d4712fa0e4", "magnet:?b", 13940626498, "x.720p.torrent", "720p"),
-        variant("19ca78e954b198c8c86d5b7f76cf1aa625514e3e", "magnet:?c", 8619991040, "x.400p.torrent", "400p"),
+        variant(
+            "0474f44b58fbec31ec145d610a74488a8231f214",
+            "magnet:?a",
+            21648023723,
+            "x.1080p.torrent",
+            "1080p",
+        ),
+        variant(
+            "e89466561abc2312894f75d39e6783d4712fa0e4",
+            "magnet:?b",
+            13940626498,
+            "x.720p.torrent",
+            "720p",
+        ),
+        variant(
+            "19ca78e954b198c8c86d5b7f76cf1aa625514e3e",
+            "magnet:?c",
+            8619991040,
+            "x.400p.torrent",
+            "400p",
+        ),
     ];
     let mut keys = HashSet::new();
     let mut urls = HashSet::new();
     for v in &variants {
-        let rec = parser::build_torrent(HOST, "serial-hd", &["serial"], &item, v, Some(&info)).expect("record");
+        let rec = parser::build_torrent(HOST, "serial-hd", &["serial"], &item, v, Some(&info))
+            .expect("record");
         assert_eq!(rec.name, "Эйфория");
         assert_eq!(rec.originalname, "Euphoria");
         assert_eq!(rec.relased, 2026);
@@ -199,8 +291,17 @@ fn rufilm_keeps_original_empty() {
         create_time: Utc::now(),
         imdb: String::new(),
     };
-    let v = variant("abc1234567890", "magnet:?x", 0, "Svoya.v.dosku.2026.O.WEB-DL.1O8Op.mkv.torrent", "1080p");
-    let info = UltradoxDetailInfo { year: 2026, original: "Svoya v dosku".into() };
+    let v = variant(
+        "abc1234567890",
+        "magnet:?x",
+        0,
+        "Svoya.v.dosku.2026.O.WEB-DL.1O8Op.mkv.torrent",
+        "1080p",
+    );
+    let info = UltradoxDetailInfo {
+        year: 2026,
+        original: "Svoya v dosku".into(),
+    };
     let ru = parser::build_torrent(HOST, "rufilm", &["movie"], &item, &v, Some(&info)).expect("ru");
     assert_eq!(ru.originalname, "");
     let hd = parser::build_torrent(HOST, "hd", &["movie"], &item, &v, Some(&info)).expect("hd");
@@ -269,19 +370,40 @@ fn parse_listing_html_empty_returns_empty() {
 #[test]
 fn absolute_on_host_rewrites_numbered_mirror_onto_configured_host() {
     assert_eq!(
-        parser::absolute_on_host("https://ultradox.vip", "https://002.ultradox.vip/serial-hd/57542-x.html"),
+        parser::absolute_on_host(
+            "https://ultradox.vip",
+            "https://002.ultradox.vip/serial-hd/57542-x.html"
+        ),
         "https://ultradox.vip/serial-hd/57542-x.html"
     );
-    assert_eq!(parser::absolute_on_host("https://ultradox.vip/", "/nerufilm/57686-x.html"), "https://ultradox.vip/nerufilm/57686-x.html");
+    assert_eq!(
+        parser::absolute_on_host("https://ultradox.vip/", "/nerufilm/57686-x.html"),
+        "https://ultradox.vip/nerufilm/57686-x.html"
+    );
 }
 
 #[test]
 fn canonical_path_and_fragment_is_host_independent_and_keeps_hash_quality() {
     let path = "/serial-hd/57542-oskolki-pravdy-1-sezon.html#h=a1b2c3d4";
-    assert_eq!(parser::canonical_path_and_fragment(&format!("https://ultradox.onl{path}")), path);
-    assert_eq!(parser::canonical_path_and_fragment(&format!("https://001.ultradox.vip{path}")), path);
-    assert_eq!(parser::canonical_path_and_fragment(&format!("https://002.ultradox.vip{path}")), path);
-    assert_eq!(parser::canonical_torrent_url("https://ultradox.vip", &format!("https://ultradox.onl{path}")), format!("https://ultradox.vip{path}"));
+    assert_eq!(
+        parser::canonical_path_and_fragment(&format!("https://ultradox.onl{path}")),
+        path
+    );
+    assert_eq!(
+        parser::canonical_path_and_fragment(&format!("https://001.ultradox.vip{path}")),
+        path
+    );
+    assert_eq!(
+        parser::canonical_path_and_fragment(&format!("https://002.ultradox.vip{path}")),
+        path
+    );
+    assert_eq!(
+        parser::canonical_torrent_url(
+            "https://ultradox.vip",
+            &format!("https://ultradox.onl{path}")
+        ),
+        format!("https://ultradox.vip{path}")
+    );
     let a = parser::canonical_path_and_fragment("https://ultradox.onl/serial-hd/x.html#h=aaaa1111");
     let b = parser::canonical_path_and_fragment("https://ultradox.vip/serial-hd/x.html#h=bbbb2222");
     assert_ne!(a, b);
@@ -295,10 +417,23 @@ fn build_torrent_absolute_mirror_href_stores_configured_host() {
         create_time: Utc::now(),
         imdb: String::new(),
     };
-    let v = variant("abcdef0123456789", "magnet:?xt=urn:btih:abcdef0123456789", 1, "x.1080p.torrent", "1080p");
-    let info = UltradoxDetailInfo { year: 2026, original: String::new() };
-    let rec = parser::build_torrent(HOST, "serial-hd", &["serial"], &item, &v, Some(&info)).expect("record");
-    assert_eq!(rec.url, "https://ultradox.vip/serial-hd/57542-x.html#h=abcdef01");
+    let v = variant(
+        "abcdef0123456789",
+        "magnet:?xt=urn:btih:abcdef0123456789",
+        1,
+        "x.1080p.torrent",
+        "1080p",
+    );
+    let info = UltradoxDetailInfo {
+        year: 2026,
+        original: String::new(),
+    };
+    let rec = parser::build_torrent(HOST, "serial-hd", &["serial"], &item, &v, Some(&info))
+        .expect("record");
+    assert_eq!(
+        rec.url,
+        "https://ultradox.vip/serial-hd/57542-x.html#h=abcdef01"
+    );
 }
 
 #[test]
@@ -311,11 +446,20 @@ fn human_size_formats() {
 #[test]
 fn parse_all_starter_is_registered_with_cycle_paths() {
     crab_trackers_e::init();
-    let names: Vec<&str> = crab_core::trackers::parse_all_starters().iter().map(|s| s.tracker_name()).collect();
+    let names: Vec<&str> = crab_core::trackers::parse_all_starters()
+        .iter()
+        .map(|s| s.tracker_name())
+        .collect();
     assert!(names.contains(&"ultradox"));
     assert!(!names.contains(&"knaben"));
     assert!(!names.contains(&"rudub"));
     assert!(!names.contains(&"subsplease"));
-    assert_eq!(crab_core::trackers::cycle::cycle_path_for_tracker("ultradox"), "Data/temp/ultradox_parseAllCycle.json");
-    assert_eq!(crab_core::trackers::cycle::task_parse_path_for_tracker("ultradox"), "Data/temp/ultradox_taskParse.json");
+    assert_eq!(
+        crab_core::trackers::cycle::cycle_path_for_tracker("ultradox"),
+        "Data/temp/ultradox_parseAllCycle.json"
+    );
+    assert_eq!(
+        crab_core::trackers::cycle::task_parse_path_for_tracker("ultradox"),
+        "Data/temp/ultradox_taskParse.json"
+    );
 }

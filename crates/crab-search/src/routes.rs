@@ -17,7 +17,9 @@ use crab_core::models::api::{Result, RootObject};
 use crab_core::util::is_blank;
 
 use crate::indexers::helper::{self, Bound};
-use crate::indexers::{engine, params, prowlarr_format, prowlarr_query, torznab_xml, tracker_matching};
+use crate::indexers::{
+    engine, params, prowlarr_format, prowlarr_query, torznab_xml, tracker_matching,
+};
 use crate::query::{parse_bool, parse_i64, parse_int, QueryCollection};
 use crate::search::jackett_service::{self, JackettSearchRequest};
 use crate::search::{torrent_query, tracker_catalog};
@@ -32,8 +34,14 @@ pub fn router() -> Router {
         // Torznab / Newznab
         .route("/torznab/api", any(torznab_root))
         .route("/torznab/api/", any(torznab_root))
-        .route("/api/v2.0/indexers/:indexer/results/torznab/api", any(torznab_indexer))
-        .route("/api/v2.0/indexers/:indexer/results/torznab/api/", any(torznab_indexer))
+        .route(
+            "/api/v2.0/indexers/:indexer/results/torznab/api",
+            any(torznab_indexer),
+        )
+        .route(
+            "/api/v2.0/indexers/:indexer/results/torznab/api/",
+            any(torznab_indexer),
+        )
         .route("/api/v1/indexer/:indexer/newznab", any(torznab_indexer))
         .route("/api/v1/indexer/:indexer/newznab/", any(torznab_indexer))
         // Jackett / Prowlarr metadata
@@ -74,14 +82,21 @@ fn first(q: &QueryCollection, key: &str) -> Option<String> {
 pub fn api_key_from_request(raw_query: &str, headers: &HeaderMap) -> Option<String> {
     if let Some(c) = crab_core::rx::captures(raw_query, r"(\?|&)apikey=([^&]+)") {
         let raw = c.get(2).map(|m| m.as_str()).unwrap_or("");
-        return Some(urlencoding::decode(raw).map(|s| s.into_owned()).unwrap_or_else(|_| raw.to_string()));
+        return Some(
+            urlencoding::decode(raw)
+                .map(|s| s.into_owned())
+                .unwrap_or_else(|_| raw.to_string()),
+        );
     }
     if let Some(h) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
         if !h.is_empty() {
             return Some(h.trim().to_string());
         }
     }
-    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
         if auth.len() >= 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
             return Some(auth[7..].trim().to_string());
         }
@@ -101,7 +116,10 @@ fn origin(headers: &HeaderMap) -> String {
         .map(|v| v.trim().to_lowercase())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "http".to_string());
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     format!("{scheme}://{host}")
 }
 
@@ -109,11 +127,21 @@ fn origin(headers: &HeaderMap) -> String {
 // Jackett
 // ---------------------------------------------------------------------------
 
-async fn jackett(Path(indexer): Path<String>, RawQuery(raw): RawQuery, headers: HeaderMap) -> Json<RootObject> {
+async fn jackett(
+    Path(indexer): Path<String>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Json<RootObject> {
     let raw = raw.unwrap_or_default();
     let q = QueryCollection::parse(&raw);
-    let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let api_key = first(&q, "apikey").filter(|k| !is_blank(k)).or_else(|| api_key_from_request(q.raw(), &headers));
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let api_key = first(&q, "apikey")
+        .filter(|k| !is_blank(k))
+        .or_else(|| api_key_from_request(q.raw(), &headers));
 
     let request = JackettSearchRequest {
         query: q.clone(),
@@ -123,19 +151,29 @@ async fn jackett(Path(indexer): Path<String>, RawQuery(raw): RawQuery, headers: 
         title: first(&q, "title"),
         title_original: first(&q, "title_original"),
         year: first(&q, "year").and_then(|v| parse_int(&v)).unwrap_or(0),
-        is_serial: first(&q, "is_serial").and_then(|v| parse_int(&v)).unwrap_or(-1),
+        is_serial: first(&q, "is_serial")
+            .and_then(|v| parse_int(&v))
+            .unwrap_or(-1),
         indexer_path: Some(indexer),
     };
 
     let results = jackett_service::search(&request).await;
-    Json(RootObject { Results: results, jacred: true })
+    Json(RootObject {
+        Results: results,
+        jacred: true,
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Torznab
 // ---------------------------------------------------------------------------
 
-async fn torznab_root(method: Method, uri: Uri, RawQuery(raw): RawQuery, headers: HeaderMap) -> Response {
+async fn torznab_root(
+    method: Method,
+    uri: Uri,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     torznab(None, method, uri, raw, headers).await
 }
 
@@ -149,7 +187,13 @@ async fn torznab_indexer(
     torznab(Some(indexer), method, uri, raw, headers).await
 }
 
-async fn torznab(indexer: Option<String>, method: Method, uri: Uri, raw: Option<String>, headers: HeaderMap) -> Response {
+async fn torznab(
+    indexer: Option<String>,
+    method: Method,
+    uri: Uri,
+    raw: Option<String>,
+    headers: HeaderMap,
+) -> Response {
     if !is_torznab_enabled() {
         return not_found();
     }
@@ -157,7 +201,15 @@ async fn torznab(indexer: Option<String>, method: Method, uri: Uri, raw: Option<
     let q = QueryCollection::parse(&raw.unwrap_or_default());
     let origin = origin(&headers);
     let path = uri.path().trim_end_matches('/');
-    let api_url = format!("{}{}", origin.trim_end_matches('/'), if path.is_empty() { "/torznab/api" } else { path });
+    let api_url = format!(
+        "{}{}",
+        origin.trim_end_matches('/'),
+        if path.is_empty() {
+            "/torznab/api"
+        } else {
+            path
+        }
+    );
 
     if method == Method::HEAD {
         return xml(String::new());
@@ -170,7 +222,9 @@ async fn torznab(indexer: Option<String>, method: Method, uri: Uri, raw: Option<
     if t == "indexers" {
         let configured = q.get("configured").to_lowercase();
         if configured.is_empty() || configured == "true" {
-            return xml(torznab_xml::indexers_xml(Some(&tracker_catalog::tracker_names()[..])));
+            return xml(torznab_xml::indexers_xml(Some(
+                &tracker_catalog::tracker_names()[..],
+            )));
         }
         return xml("<?xml version=\"1.0\" encoding=\"UTF-8\"?><indexers></indexers>".to_string());
     }
@@ -180,19 +234,36 @@ async fn torznab(indexer: Option<String>, method: Method, uri: Uri, raw: Option<
         return xml_search_result(&[], &t, &q, &origin, &api_url);
     }
 
-    if resolved.as_deref().map(is_blank).unwrap_or(true) && is_blank(&q.get("title")) && is_blank(&q.get("title_original")) {
+    if resolved.as_deref().map(is_blank).unwrap_or(true)
+        && is_blank(&q.get("title"))
+        && is_blank(&q.get("title_original"))
+    {
         return xml_search_result(&[], &t, &q, &origin, &api_url);
     }
 
     let api_key = first(&q, "apikey");
-    let mut req = helper::build_request(&q, api_key.as_deref(), false, Bound { query: resolved, ..Bound::none() });
+    let mut req = helper::build_request(
+        &q,
+        api_key.as_deref(),
+        false,
+        Bound {
+            query: resolved,
+            ..Bound::none()
+        },
+    );
     tracker_matching::apply_indexer_path_filter(&mut req, indexer.as_deref());
     let results = engine::search_combined(&mut req).await;
     let results = helper::apply_post_filters(results, &q, &req, Some(&t));
     xml_search_result(&results, &t, &q, &origin, &api_url)
 }
 
-fn xml_search_result(results: &[Result], t: &str, q: &QueryCollection, origin: &str, api_url: &str) -> Response {
+fn xml_search_result(
+    results: &[Result],
+    t: &str,
+    q: &QueryCollection,
+    origin: &str,
+    api_url: &str,
+) -> Response {
     let cat_param = helper::category_param(q);
     let assigned = if t == "tvsearch" || t == "tv" {
         "5000".to_string()
@@ -230,7 +301,11 @@ async fn indexers_list() -> Json<Vec<Value>> {
         "Aggregated CrabIndex search across all configured trackers",
     )];
     for tracker in tracker_catalog::tracker_names() {
-        list.push(indexer_entry(&tracker, &tracker, &format!("CrabIndex tracker: {tracker}")));
+        list.push(indexer_entry(
+            &tracker,
+            &tracker,
+            &format!("CrabIndex tracker: {tracker}"),
+        ));
     }
     Json(list)
 }
@@ -320,7 +395,8 @@ async fn prowlarr_search(RawQuery(raw): RawQuery) -> Response {
     }
 
     let bound_title = non_blank(q.get("title")).or_else(|| parsed.title.clone());
-    let bound_title_original = non_blank(q.get("title_original")).or_else(|| parsed.title_original.clone());
+    let bound_title_original =
+        non_blank(q.get("title_original")).or_else(|| parsed.title_original.clone());
 
     let api_key = first(&q, "apikey");
     let mut req = helper::build_request(
@@ -366,7 +442,9 @@ async fn torrents(RawQuery(raw): RawQuery) -> Json<Vec<torrent_query::TorrentRow
     let p = torrent_query::TorrentsQuery {
         search: first(&q, "search"),
         altname: first(&q, "altname"),
-        exact: first(&q, "exact").and_then(|v| parse_bool(&v)).unwrap_or(false),
+        exact: first(&q, "exact")
+            .and_then(|v| parse_bool(&v))
+            .unwrap_or(false),
         kind: first(&q, "type"),
         sort: first(&q, "sort"),
         tracker: first(&q, "tracker"),
@@ -382,7 +460,9 @@ async fn torrents(RawQuery(raw): RawQuery) -> Json<Vec<torrent_query::TorrentRow
 async fn qualitys(RawQuery(raw): RawQuery) -> Json<Value> {
     let q = QueryCollection::parse(&raw.unwrap_or_default());
     let page = first(&q, "page").and_then(|v| parse_int(&v)).unwrap_or(1);
-    let take = first(&q, "take").and_then(|v| parse_int(&v)).unwrap_or(1000);
+    let take = first(&q, "take")
+        .and_then(|v| parse_int(&v))
+        .unwrap_or(1000);
     Json(torrent_query::query_qualitys(
         first(&q, "name").as_deref(),
         first(&q, "originalname").as_deref(),
@@ -399,7 +479,10 @@ mod tests {
     #[test]
     fn api_key_sources() {
         let h = HeaderMap::new();
-        assert_eq!(api_key_from_request("?x=1&apikey=ab%20c", &h).as_deref(), Some("ab c"));
+        assert_eq!(
+            api_key_from_request("?x=1&apikey=ab%20c", &h).as_deref(),
+            Some("ab c")
+        );
         let mut h = HeaderMap::new();
         h.insert("x-api-key", " k1 ".parse().unwrap());
         assert_eq!(api_key_from_request("", &h).as_deref(), Some("k1"));

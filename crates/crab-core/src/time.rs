@@ -59,7 +59,12 @@ pub fn parse_net(s: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Some(dt.with_timezone(&Utc));
     }
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
         if let Ok(n) = NaiveDateTime::parse_from_str(s, fmt) {
             return Some(Utc.from_utc_datetime(&n));
         }
@@ -69,7 +74,10 @@ pub fn parse_net(s: &str) -> Option<DateTime<Utc>> {
     }
     // "/Date(1234567890000)/"
     if let Some(ms) = s.strip_prefix("/Date(").and_then(|x| x.strip_suffix(")/")) {
-        let digits: String = ms.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+        let digits: String = ms
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '-')
+            .collect();
         if let Ok(ms) = digits.parse::<i64>() {
             return Utc.timestamp_millis_opt(ms).single();
         }
@@ -97,7 +105,10 @@ pub mod net {
         let v = serde_json::Value::deserialize(d)?;
         Ok(match v {
             serde_json::Value::String(s) => parse_net(&s).unwrap_or_else(min),
-            serde_json::Value::Number(n) => n.as_i64().and_then(|ms| Utc.timestamp_millis_opt(ms).single()).unwrap_or_else(min),
+            serde_json::Value::Number(n) => n
+                .as_i64()
+                .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
+                .unwrap_or_else(min),
             _ => min(),
         })
     }

@@ -13,6 +13,7 @@ use axum::extract::Query;
 use axum::routing::get;
 use axum::Router;
 use chrono::{DateTime, Utc};
+use crab_core::trackers::parse_status::ListingAttempt;
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -22,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
-use crab_core::trackers::{self, ParseLock};
 use crab_core::trackers::login_status;
+use crab_core::trackers::{self, ParseLock};
 use crab_core::{conf, fdb, rx, time, util};
 
 use crate::common::{self, bool_str, cached_row, group_by_key, log_kv, q_bool, secs_f1, Counts};
@@ -40,8 +41,12 @@ struct CookieState {
     last_login_attempt: DateTime<Utc>,
 }
 
-static COOKIE: Lazy<Mutex<CookieState>> =
-    Lazy::new(|| Mutex::new(CookieState { dyn_cookie: None, last_login_attempt: time::min() }));
+static COOKIE: Lazy<Mutex<CookieState>> = Lazy::new(|| {
+    Mutex::new(CookieState {
+        dyn_cookie: None,
+        last_login_attempt: time::min(),
+    })
+});
 
 fn host() -> String {
     common::trim_host(&conf().Anifilm.rq_host())
@@ -65,7 +70,11 @@ pub async fn parse(fullparse: bool) -> String {
 
         ensure_login().await;
 
-        log_kv(TRACKER, "Starting parse", &[("fullparse", bool_str(fullparse)), ("host", host.clone())]);
+        log_kv(
+            TRACKER,
+            "Starting parse",
+            &[("fullparse", bool_str(fullparse)), ("host", host.clone())],
+        );
 
         for cat in categories::MAP {
             let max_page = categories::max_pages(cat, fullparse);
@@ -80,6 +89,7 @@ pub async fn parse(fullparse: bool) -> String {
                     create_time = time::now() - chrono::Duration::days(2 * page as i64);
                 }
 
+                let attempt = ListingAttempt::new(TRACKER, None);
                 let page_url = format!("{host}/releases/page/{page}?category={}", cat.slug);
                 let body = net::get(
                     &page_url,
@@ -99,6 +109,7 @@ pub async fn parse(fullparse: bool) -> String {
                     continue;
                 }
 
+                attempt.finish(body.contains(parser::VALIDATION_MARKER));
                 let items = parser::parse_listing_html(&body, &host, cat.types, create_time);
                 total.fetched += items.len() as i32;
                 if items.is_empty() {
@@ -149,7 +160,9 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
         return c;
     }
     for (key, list) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in list {
             let cached = cached_row(&w, &t.t.url);
             let mut need_magnet = match &cached {
@@ -188,7 +201,11 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
                         invalidate_cookie();
                     }
                     c.failed += 1;
-                    parser_log::write_failed(TRACKER, &t.t, Some("detail page empty or login form"));
+                    parser_log::write_failed(
+                        TRACKER,
+                        &t.t,
+                        Some("detail page empty or login form"),
+                    );
                     continue;
                 }
             };
@@ -208,7 +225,11 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
             let down_url = format!("{host}/{}", tid.trim_start_matches('/'));
             let file = net::download(
                 &down_url,
-                &Req::new().cookie_opt(cookie_header()).referer(t.t.url.clone()).useproxy(useproxy()).timeout(30),
+                &Req::new()
+                    .cookie_opt(cookie_header())
+                    .referer(t.t.url.clone())
+                    .useproxy(useproxy())
+                    .timeout(30),
             )
             .await;
             if let Some(file) = file.filter(|f| !f.is_empty()) {
@@ -240,10 +261,20 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
 }
 
 fn cookie_header() -> Option<String> {
-    if let Some(c) = COOKIE.lock().dyn_cookie.clone().filter(|c| !util::is_blank(c)) {
+    if let Some(c) = COOKIE
+        .lock()
+        .dyn_cookie
+        .clone()
+        .filter(|c| !util::is_blank(c))
+    {
         return Some(c);
     }
-    conf().Anifilm.cookie.as_deref().filter(|c| !util::is_blank(c)).map(|c| c.trim().to_string())
+    conf()
+        .Anifilm
+        .cookie
+        .as_deref()
+        .filter(|c| !util::is_blank(c))
+        .map(|c| c.trim().to_string())
 }
 
 async fn ensure_login() {
@@ -278,15 +309,26 @@ async fn take_login() {
         return;
     }
 
-    log_kv(TRACKER, "Attempting login", &[("host", host.clone()), ("user", user.clone())]);
+    log_kv(
+        TRACKER,
+        "Attempting login",
+        &[("host", host.clone()), ("user", user.clone())],
+    );
 
     match login_flow(&host, &user, &pass).await {
         Err((message, kind)) => {
-            log_kv(TRACKER, "Login error", &[("message", message.clone()), ("type", kind.to_string())]);
+            log_kv(
+                TRACKER,
+                "Login error",
+                &[("message", message.clone()), ("type", kind.to_string())],
+            );
             login_status::report(TRACKER, Err(format!("{kind}: {message}")));
         }
         Ok(()) if cookie_header().is_some() => login_status::report(TRACKER, Ok(())),
-        Ok(()) => login_status::report(TRACKER, Err("site did not return a session (wrong login or password?)".into())),
+        Ok(()) => login_status::report(
+            TRACKER,
+            Err("site did not return a session (wrong login or password?)".into()),
+        ),
     }
 }
 
@@ -315,7 +357,6 @@ pub fn login_checker() -> login_status::Checker {
 /// Returns Err((message, kind)) on transport errors; logical failures are logged here.
 async fn login_flow(host: &str, user: &str, pass: &str) -> Result<(), (String, &'static str)> {
     let client = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .no_proxy()
@@ -323,7 +364,12 @@ async fn login_flow(host: &str, user: &str, pass: &str) -> Result<(), (String, &
         .map_err(|e| (e.to_string(), "RequestError"))?;
 
     let login_url = format!("{host}/account/login");
-    let get_resp = client.get(&login_url).header("User-Agent", USER_AGENT).send().await.map_err(req_err)?;
+    let get_resp = client
+        .get(&login_url)
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await
+        .map_err(req_err)?;
     let get_headers = get_resp.headers().clone();
     let page_html = get_resp.text().await.map_err(req_err)?;
 
@@ -352,7 +398,11 @@ async fn login_flow(host: &str, user: &str, pass: &str) -> Result<(), (String, &
     form.insert("LoginForm[pass]".into(), String::new());
     let pairs: Vec<(String, String)> = form.into_iter().collect();
 
-    let mut post = client.post(&login_url).header("User-Agent", USER_AGENT).header("Referer", &login_url).form(&pairs);
+    let mut post = client
+        .post(&login_url)
+        .header("User-Agent", USER_AGENT)
+        .header("Referer", &login_url)
+        .form(&pairs);
     if !util::is_blank(&all_cookies) {
         post = post.header("Cookie", &all_cookies);
     }
@@ -373,7 +423,11 @@ async fn login_flow(host: &str, user: &str, pass: &str) -> Result<(), (String, &
 }
 
 fn req_err(e: reqwest::Error) -> (String, &'static str) {
-    let kind = if e.is_timeout() { "TimeoutError" } else { "RequestError" };
+    let kind = if e.is_timeout() {
+        "TimeoutError"
+    } else {
+        "RequestError"
+    };
     (e.to_string(), kind)
 }
 
@@ -389,7 +443,11 @@ pub fn looks_like_login_form(body: &str) -> bool {
 /// Merge `Set-Cookie` name=value pairs from `headers` into `existing` ("a=1; b=2").
 pub fn merge_set_cookie(existing: &str, headers: &HeaderMap) -> String {
     let mut result = existing.to_string();
-    for line in headers.get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()) {
+    for line in headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+    {
         if util::is_blank(line) {
             continue;
         }
@@ -427,7 +485,10 @@ pub fn merge_cookie_strings(a: &str, b: &str) -> String {
     };
     add(a);
     add(b);
-    map.values().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
+    map.values()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[derive(Deserialize, Default)]

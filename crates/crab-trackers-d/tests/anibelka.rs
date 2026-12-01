@@ -39,7 +39,10 @@ fn parse_listing_html_fixture_skips_service_topics() {
 fn listing_fixtures_all_sections_parse() {
     for id in categories::ids() {
         let html = support::read(&format!("Anibelka/forum_f{id}.html"));
-        assert!(!parser::parse_listing_html(&html).is_empty(), "section {id}");
+        assert!(
+            !parser::parse_listing_html(&html).is_empty(),
+            "section {id}"
+        );
     }
 }
 
@@ -51,7 +54,10 @@ fn parse_topic_html_rus_fixture_picks_torrent_not_poster() {
     assert_eq!(info.size_name, "4.75 ГБ");
     assert_eq!(info.sid, 5);
     assert_eq!(info.pir, 0);
-    assert_eq!(info.create_time, Utc.with_ymd_and_hms(2026, 7, 23, 5, 56, 0).unwrap());
+    assert_eq!(
+        info.create_time,
+        Utc.with_ymd_and_hms(2026, 7, 23, 5, 56, 0).unwrap()
+    );
 }
 
 #[test]
@@ -89,7 +95,11 @@ fn parse_title_cases() {
     ];
     for (title, name, orig, year) in cases {
         let (n, o, y) = parser::parse_title(title);
-        assert_eq!((n.as_str(), o.as_str(), y), (*name, *orig, *year), "{title}");
+        assert_eq!(
+            (n.as_str(), o.as_str(), y),
+            (*name, *orig, *year),
+            "{title}"
+        );
     }
 }
 
@@ -101,12 +111,20 @@ fn category_tag_reads_prefix() {
 
 #[test]
 fn parse_ru_date_moscow_to_utc() {
-    assert_eq!(parser::parse_ru_date("23 июл 2026, 08:56"), Utc.with_ymd_and_hms(2026, 7, 23, 5, 56, 0).unwrap());
+    assert_eq!(
+        parser::parse_ru_date("23 июл 2026, 08:56"),
+        Utc.with_ymd_and_hms(2026, 7, 23, 5, 56, 0).unwrap()
+    );
     assert!(time::is_min(&parser::parse_ru_date("вчера")));
     assert!(time::is_min(&parser::parse_ru_date("")));
     assert!(time::is_min(&parser::parse_ru_date("32 abc 2026")));
-    for mon in ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"] {
-        assert!(!time::is_min(&parser::parse_ru_date(&format!("01 {mon} 2026, 00:00"))), "{mon}");
+    for mon in [
+        "янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
+    ] {
+        assert!(
+            !time::is_min(&parser::parse_ru_date(&format!("01 {mon} 2026, 00:00"))),
+            "{mon}"
+        );
     }
 }
 
@@ -119,7 +137,8 @@ fn last_page_from_html_fixture_is_40() {
 
 #[test]
 fn last_page_from_html_ignores_script_start_numbers() {
-    let html = support::read("Anibelka/forum_f33.html") + "<script>var junk='?start=99999'; location='?start=88888';</script>";
+    let html = support::read("Anibelka/forum_f33.html")
+        + "<script>var junk='?start=99999'; location='?start=88888';</script>";
     assert_eq!(parser::last_page_from_html(&html), 40);
 }
 
@@ -139,7 +158,13 @@ fn build_torrent_sets_anime_fields() {
         topic_id: "1849".into(),
         title: "[rus] Фермерская жизнь в ином мире / Isekai Nonbiri Nouka [2TV][2023-2026, повседневность]".into(),
     };
-    let info = AnibelkaTopicInfo { torrent_id: "7316".into(), size_name: "4.75 ГБ".into(), sid: 5, pir: 0, create_time: Utc::now() };
+    let info = AnibelkaTopicInfo {
+        torrent_id: "7316".into(),
+        size_name: "4.75 ГБ".into(),
+        sid: 5,
+        pir: 0,
+        create_time: Utc::now(),
+    };
     let magnet = "magnet:?xt=urn:btih:a2e092da06e84fe18b9dc5ca20bf5cc896fceaeb";
 
     let rec = parser::build_torrent(HOST, &item, &info, magnet).expect("record");
@@ -155,10 +180,18 @@ fn build_torrent_sets_anime_fields() {
 
 #[test]
 fn sync_sources_never_log_in() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("anibelka");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("anibelka");
     for file in ["mod.rs", "parser.rs"] {
         let src = std::fs::read_to_string(dir.join(file)).expect("source file");
-        for forbidden in ["take_login", "ucp.php?mode=login", "login_u", "login_p", ".cookie("] {
+        for forbidden in [
+            "take_login",
+            "ucp.php?mode=login",
+            "login_u",
+            "login_p",
+            ".cookie(",
+        ] {
             assert!(!src.contains(forbidden), "{file} contains {forbidden}");
         }
     }
@@ -172,7 +205,16 @@ fn parse_listing_html_empty_returns_empty() {
 
 #[test]
 fn urls() {
-    assert_eq!(parser::forum_url("https://h/", "33", 0), "https://h/viewforum.php?f=33");
-    assert_eq!(parser::forum_url("https://h", "33", 2), "https://h/viewforum.php?f=33&start=30");
-    assert_eq!(parser::torrent_download_url("https://h", "7"), "https://h/download/file.php?id=7");
+    assert_eq!(
+        parser::forum_url("https://h/", "33", 0),
+        "https://h/viewforum.php?f=33"
+    );
+    assert_eq!(
+        parser::forum_url("https://h", "33", 2),
+        "https://h/viewforum.php?f=33&start=30"
+    );
+    assert_eq!(
+        parser::torrent_download_url("https://h", "7"),
+        "https://h/download/file.php?id=7"
+    );
 }

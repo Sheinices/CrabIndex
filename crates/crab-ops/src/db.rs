@@ -20,7 +20,10 @@ pub async fn save() -> String {
     if !util::is_blank(conf().syncapi.as_deref().unwrap_or("")) {
         return "syncapi".into();
     }
-    if SAVE_DB_WORK.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+    if SAVE_DB_WORK
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return "work".into();
     }
     tokio::task::spawn_blocking(|| {

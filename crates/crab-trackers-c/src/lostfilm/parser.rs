@@ -16,10 +16,8 @@ use crab_core::{rx, time};
 pub const TRACKER: &str = "lostfilm";
 
 const HOR_BREAKER: &str = "class=\"hor-breaker dashed\"";
-const EPISODE_LINK_RE: &str =
-    r#"(?i)<a\s[^>]*href="[^"]*?(/series/([^/"]+)/season_(\d+)/episode_(\d+)/)[^"]*"[^>]*>([\s\S]*?)</a>"#;
-const NEW_MOVIE_RE: &str =
-    r#"(?i)<a\s+class="new-movie"\s+href="(?:https?://[^"]+)?(/series/[^"]+)"[^>]*title="([^"]*)"[^>]*>([\s\S]*?)</a>"#;
+const EPISODE_LINK_RE: &str = r#"(?i)<a\s[^>]*href="[^"]*?(/series/([^/"]+)/season_(\d+)/episode_(\d+)/)[^"]*"[^>]*>([\s\S]*?)</a>"#;
+const NEW_MOVIE_RE: &str = r#"(?i)<a\s+class="new-movie"\s+href="(?:https?://[^"]+)?(/series/[^"]+)"[^>]*title="([^"]*)"[^>]*>([\s\S]*?)</a>"#;
 const SINFO_RE: &str = r"(?i)(\d+)\s*сезон\s*(\d+)\s*серия";
 const DATE_RE: &str = r"(\d{2}\.\d{2}\.\d{4})";
 
@@ -32,7 +30,9 @@ pub struct HorBreakerNameMap {
 
 impl HorBreakerNameMap {
     pub fn get(&self, key: &str) -> Option<(String, String)> {
-        self.inner.get(&key.to_lowercase()).map(|(_, n, o)| (n.clone(), o.clone()))
+        self.inner
+            .get(&key.to_lowercase())
+            .map(|(_, n, o)| (n.clone(), o.clone()))
     }
     pub fn contains_key(&self, key: &str) -> bool {
         self.inner.contains_key(&key.to_lowercase())
@@ -49,7 +49,8 @@ impl HorBreakerNameMap {
     fn insert_if_absent(&mut self, key: &str, pair: &(String, String)) {
         let lk = key.to_lowercase();
         if !self.inner.contains_key(&lk) {
-            self.inner.insert(lk, (key.to_string(), pair.0.clone(), pair.1.clone()));
+            self.inner
+                .insert(lk, (key.to_string(), pair.0.clone(), pair.1.clone()));
         }
     }
 }
@@ -63,11 +64,19 @@ fn row_href(row: &str) -> String {
 }
 
 fn row_div(row: &str, class: &str) -> String {
-    rx::group_i(row, &format!(r#"<div class="{class}">([^<]+)</div>"#), 1).trim().to_string()
+    rx::group_i(row, &format!(r#"<div class="{class}">([^<]+)</div>"#), 1)
+        .trim()
+        .to_string()
 }
 
 fn row_date(row: &str) -> String {
-    rx::group_i(row, r#"<div class="right-part">(\d{2}\.\d{2}\.\d{4})</div>"#, 1).trim().to_string()
+    rx::group_i(
+        row,
+        r#"<div class="right-part">(\d{2}\.\d{2}\.\d{4})</div>"#,
+        1,
+    )
+    .trim()
+    .to_string()
 }
 
 fn serie_slug(url_path: &str) -> String {
@@ -89,7 +98,11 @@ pub fn build_hor_breaker_name_map(html: &str) -> HorBreakerNameMap {
         let url = row_href(row);
         let name = row_div(row, "name-ru");
         let originalname = row_div(row, "name-en");
-        if url.is_empty() || !url.starts_with("series/") || name.is_empty() || originalname.is_empty() {
+        if url.is_empty()
+            || !url.starts_with("series/")
+            || name.is_empty()
+            || originalname.is_empty()
+        {
             continue;
         }
         let key = url.trim_end_matches('/');
@@ -131,7 +144,10 @@ pub fn parse_relased_and_name_from_html(html: &str) -> (i32, Option<String>) {
     if html.is_empty() {
         return (0, None);
     }
-    let caps = rx::groups(html, r#"itemprop="dateCreated"\s+content="(\d{4})-\d{2}-\d{2}""#);
+    let caps = rx::groups(
+        html,
+        r#"itemprop="dateCreated"\s+content="(\d{4})-\d{2}-\d{2}""#,
+    );
     if caps[0].is_empty() {
         return (0, None);
     }
@@ -168,7 +184,9 @@ pub fn is_preferred_quality(quality: &str) -> bool {
     if q.is_empty() {
         return false;
     }
-    PREFERRED_QUALITIES.iter().any(|p| p.eq_ignore_ascii_case(&q))
+    PREFERRED_QUALITIES
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case(&q))
 }
 
 /// 1080/720 → 1080p/720p, sd → SD, mp4 → 720p; anything else unchanged.
@@ -192,11 +210,14 @@ pub fn normalize_quality(quality: &str) -> String {
 }
 
 fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
-    haystack.to_lowercase().find(&needle.to_lowercase()).and_then(|i| {
-        // map back to a char boundary in the original string (lowercasing may change byte lengths)
-        let prefix_chars = haystack.to_lowercase()[..i].chars().count();
-        haystack.char_indices().nth(prefix_chars).map(|(b, _)| b)
-    })
+    haystack
+        .to_lowercase()
+        .find(&needle.to_lowercase())
+        .and_then(|i| {
+            // map back to a char boundary in the original string (lowercasing may change byte lengths)
+            let prefix_chars = haystack.to_lowercase()[..i].chars().count();
+            haystack.char_indices().nth(prefix_chars).map(|(b, _)| b)
+        })
 }
 
 /// Short Russian series name for name/title fields (og:title is often a long description).
@@ -218,7 +239,10 @@ pub fn shorten_series_name(title: &str) -> String {
         }
     }
 
-    let caps = rx::groups(&s, r"^(.+?)\s*/\s*[^/]+?\s*/\s*\d+\s*сезон\s*\d+\s*серия\s*\[\d{4}(?:,[^\]]*)?\]\s*$");
+    let caps = rx::groups(
+        &s,
+        r"^(.+?)\s*/\s*[^/]+?\s*/\s*\d+\s*сезон\s*\d+\s*серия\s*\[\d{4}(?:,[^\]]*)?\]\s*$",
+    );
     if !caps[0].is_empty() {
         s = caps[1].trim().to_string();
         let n = s.chars().count();
@@ -246,7 +270,9 @@ pub fn shorten_series_name(title: &str) -> String {
 
 /// True when name and originalname differ (Russian title present) - a good FileDB bucket.
 pub fn has_ru_name(name: &str, originalname: &str) -> bool {
-    !is_blank(name) && !is_blank(originalname) && name.trim().to_lowercase() != originalname.trim().to_lowercase()
+    !is_blank(name)
+        && !is_blank(originalname)
+        && name.trim().to_lowercase() != originalname.trim().to_lowercase()
 }
 
 pub fn has_ru_name_t(t: &TorrentDetails) -> bool {
@@ -266,7 +292,10 @@ fn play_id(html: &str, fname: &str) -> Option<String> {
     if !long[0].is_empty() {
         return Some(long[1].clone());
     }
-    let three = rx::groups_i(html, &format!(r#"{fname}\s*\(\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]"#));
+    let three = rx::groups_i(
+        html,
+        &format!(r#"{fname}\s*\(\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]\s*,\s*['"](\d+)['"]"#),
+    );
     if !three[0].is_empty() {
         if let (Ok(season), Ok(episode)) = (three[2].parse::<i32>(), three[3].parse::<i32>()) {
             return Some(format!("{}{:03}{:03}", three[1], season, episode));
@@ -301,7 +330,10 @@ pub fn is_episode_path_url(url: &str) -> bool {
     if url.is_empty() {
         return false;
     }
-    rx::is_match_i(strip_url_fragment(url), r"/series/[^/]+/season_\d+/episode_\d+/?")
+    rx::is_match_i(
+        strip_url_fragment(url),
+        r"/series/[^/]+/season_\d+/episode_\d+/?",
+    )
 }
 
 pub fn append_quality_to_title(title: &str, quality: &str) -> String {
@@ -332,7 +364,12 @@ pub fn apply_magnet_cache(incoming: &mut TorrentDetails, cached: &TorrentDetails
 }
 
 /// Clone an episode row for one quality with a `#quality` url suffix.
-pub fn clone_with_quality(source: &TorrentDetails, magnet: &str, quality: &str, size_name: &str) -> TorrentDetails {
+pub fn clone_with_quality(
+    source: &TorrentDetails,
+    magnet: &str,
+    quality: &str,
+    size_name: &str,
+) -> TorrentDetails {
     let q = normalize_quality(quality);
     let bare = strip_url_fragment(&source.url);
     TorrentDetails {
@@ -359,7 +396,11 @@ pub fn canonical_lostfilm_path(url: &str) -> String {
     }
     let u = url.trim();
     let caps = rx::groups_i(u, r"https?://[^/]+(/.*)$");
-    let path = if caps[0].is_empty() { u.to_string() } else { caps[1].clone() };
+    let path = if caps[0].is_empty() {
+        u.to_string()
+    } else {
+        caps[1].clone()
+    };
     path.replace('\\', "/").to_lowercase()
 }
 
@@ -393,7 +434,10 @@ pub fn parse_v_page_quality_link_urls(search_html: &str) -> Vec<(String, String)
     }
     let flat = rx::replace(search_html, r"[\n\r\t]+", " ");
     let mut results = Vec::new();
-    for m in rx::all_groups_i(&flat, r#"<div\s+class="inner-box--link\s+main"[^>]*><a\s+href="([^"]+)"[^>]*>([^<]+)</a></div>"#) {
+    for m in rx::all_groups_i(
+        &flat,
+        r#"<div\s+class="inner-box--link\s+main"[^>]*><a\s+href="([^"]+)"[^>]*>([^<]+)</a></div>"#,
+    ) {
         let link_text = &m[2];
         let mut quality = rx::group_i(link_text, r"(2160p|1080p)", 1);
         if quality.is_empty() {
@@ -442,7 +486,14 @@ fn parse_date_or_now(date_str: &str) -> (Option<DateTime<Utc>>, DateTime<Utc>) {
     (parsed, ct)
 }
 
-fn serial_row(url: String, title: String, create_time: DateTime<Utc>, name: String, originalname: String, relased: i32) -> TorrentDetails {
+fn serial_row(
+    url: String,
+    title: String,
+    create_time: DateTime<Utc>,
+    name: String,
+    originalname: String,
+    relased: i32,
+) -> TorrentDetails {
     TorrentDetails {
         trackerName: TRACKER.into(),
         types: vec!["serial".into()],
@@ -458,7 +509,13 @@ fn serial_row(url: String, title: String, create_time: DateTime<Utc>, name: Stri
 }
 
 /// Episode links `<a href=".../series/Slug/season_N/episode_M/">… N сезон M серия … dd.MM.yyyy</a>`.
-pub fn collect_from_episode_links(html: &str, host: &str, list: &mut Vec<TorrentDetails>, _page: i32, map: Option<&HorBreakerNameMap>) {
+pub fn collect_from_episode_links(
+    html: &str,
+    host: &str,
+    list: &mut Vec<TorrentDetails>,
+    _page: i32,
+    map: Option<&HorBreakerNameMap>,
+) {
     let mut seen: IndexSet<String> = IndexSet::new();
     for m in rx::all_groups(html, EPISODE_LINK_RE) {
         let url_path = m[1].trim_start_matches('/').to_string();
@@ -483,7 +540,10 @@ pub fn collect_from_episode_links(html: &str, host: &str, list: &mut Vec<Torrent
         let mut originalname = serie_name.replace('_', " ");
         let mut name = originalname.clone();
         if let Some(map) = map {
-            if let Some((n, o)) = map.get(url_path.trim_end_matches('/')).or_else(|| map.get(&format!("series/{serie_name}"))) {
+            if let Some((n, o)) = map
+                .get(url_path.trim_end_matches('/'))
+                .or_else(|| map.get(&format!("series/{serie_name}")))
+            {
                 name = n;
                 originalname = o;
             }
@@ -502,13 +562,22 @@ pub fn collect_from_episode_links(html: &str, host: &str, list: &mut Vec<Torrent
 fn new_movie_sinfo_and_date(block: &str) -> (String, String) {
     let sinfo = rx::group_i(block, r#"<div\s+class="title"[^>]*>\s*([^<]+)\s*</div>"#, 1);
     let sinfo = html_decode(&collapse_ws(&sinfo));
-    let dates = rx::all_groups_i(block, r#"<div\s+class="date"[^>]*>(\d{2}\.\d{2}\.\d{4})</div>"#);
+    let dates = rx::all_groups_i(
+        block,
+        r#"<div\s+class="date"[^>]*>(\d{2}\.\d{2}\.\d{4})</div>"#,
+    );
     let date_str = dates.last().map(|d| d[1].clone()).unwrap_or_default();
     (sinfo, date_str)
 }
 
 /// `<a class="new-movie" href="/series/…" title="…">` cards.
-pub fn collect_from_new_movie(html: &str, host: &str, list: &mut Vec<TorrentDetails>, page: i32, map: Option<&HorBreakerNameMap>) {
+pub fn collect_from_new_movie(
+    html: &str,
+    host: &str,
+    list: &mut Vec<TorrentDetails>,
+    page: i32,
+    map: Option<&HorBreakerNameMap>,
+) {
     for m in rx::all_groups(html, NEW_MOVIE_RE) {
         let url_path = m[1].trim_start_matches('/').to_string();
         let name_from_attr = shorten_series_name(&html_decode(m[2].trim()));
@@ -530,9 +599,16 @@ pub fn collect_from_new_movie(html: &str, host: &str, list: &mut Vec<TorrentDeta
             continue;
         }
         let mut originalname = serie_name.replace('_', " ");
-        let mut series_name = if !is_blank(&name_from_attr) { name_from_attr.clone() } else { originalname.clone() };
+        let mut series_name = if !is_blank(&name_from_attr) {
+            name_from_attr.clone()
+        } else {
+            originalname.clone()
+        };
         if let Some(map) = map {
-            if let Some((n, o)) = map.get(url_path.trim_end_matches('/')).or_else(|| map.get(&format!("series/{serie_name}"))) {
+            if let Some((n, o)) = map
+                .get(url_path.trim_end_matches('/'))
+                .or_else(|| map.get(&format!("series/{serie_name}")))
+            {
                 series_name = n;
                 originalname = o;
             }
@@ -556,7 +632,12 @@ pub fn collect_from_hor_breaker(html: &str, host: &str, list: &mut Vec<TorrentDe
         let name = row_div(row, "name-ru");
         let originalname = row_div(row, "name-en");
         let date_str = row_date(row);
-        if url.is_empty() || !url.starts_with("series/") || name.is_empty() || originalname.is_empty() || sinfo.is_empty() {
+        if url.is_empty()
+            || !url.starts_with("series/")
+            || name.is_empty()
+            || originalname.is_empty()
+            || sinfo.is_empty()
+        {
             continue;
         }
         let (parsed, create_time) = parse_date_or_now(&date_str);
@@ -611,7 +692,12 @@ pub fn movie_rows(html: &str) -> Vec<MovieRow> {
         if name.is_empty() || originalname.is_empty() || date_str.is_empty() {
             continue;
         }
-        out.push(MovieRow { name, originalname, date_str, url });
+        out.push(MovieRow {
+            name,
+            originalname,
+            date_str,
+            url,
+        });
     }
     out
 }
@@ -677,7 +763,11 @@ pub fn parse_new_page_dates(html: &str, host: &str) -> Vec<NewPageItem> {
             continue;
         }
         let originalname = serie_slug(&url_path).replace('_', " ");
-        let series_name = if !is_blank(&name_from_attr) { name_from_attr } else { originalname.clone() };
+        let series_name = if !is_blank(&name_from_attr) {
+            name_from_attr
+        } else {
+            originalname.clone()
+        };
         let full_url = format!("{host}/{url_path}");
         if !result.iter().any(|i| i.url == full_url) {
             result.push(NewPageItem {
@@ -696,7 +786,13 @@ pub fn parse_new_page_dates(html: &str, host: &str) -> Vec<NewPageItem> {
         let name = row_div(row, "name-ru");
         let originalname = row_div(row, "name-en");
         let date_str = row_date(row);
-        if url.is_empty() || !url.starts_with("series/") || name.is_empty() || originalname.is_empty() || sinfo.is_empty() || date_str.is_empty() {
+        if url.is_empty()
+            || !url.starts_with("series/")
+            || name.is_empty()
+            || originalname.is_empty()
+            || sinfo.is_empty()
+            || date_str.is_empty()
+        {
             continue;
         }
         let (_, ct) = parse_date_or_now(&date_str);
@@ -707,7 +803,11 @@ pub fn parse_new_page_dates(html: &str, host: &str) -> Vec<NewPageItem> {
         let full_url = format!("{host}/{url}");
         if !result.iter().any(|i| i.url == full_url) {
             result.push(NewPageItem {
-                title: format!("{} / {} / {sinfo} [{relased}]", html_decode(&name), html_decode(&originalname)),
+                title: format!(
+                    "{} / {} / {sinfo} [{relased}]",
+                    html_decode(&name),
+                    html_decode(&originalname)
+                ),
                 dateStr: date_str,
                 relased,
                 url: full_url,
@@ -725,14 +825,20 @@ mod tests {
 
     #[test]
     fn shorten_patterns() {
-        assert_eq!(shorten_series_name("Пони / Ponies / 1 сезон 2 серия [2026, 1080p]"), "Пони");
+        assert_eq!(
+            shorten_series_name("Пони / Ponies / 1 сезон 2 серия [2026, 1080p]"),
+            "Пони"
+        );
         assert_eq!(shorten_series_name("Пони (Ponies)"), "Пони");
         assert_eq!(shorten_series_name("  "), "");
     }
 
     #[test]
     fn append_quality() {
-        assert_eq!(append_quality_to_title("A [2026]", "1080"), "A [2026, 1080p]");
+        assert_eq!(
+            append_quality_to_title("A [2026]", "1080"),
+            "A [2026, 1080p]"
+        );
         assert_eq!(append_quality_to_title("A", "2160p"), "A [2160p]");
         assert_eq!(append_quality_to_title("A", ""), "A");
     }
@@ -740,7 +846,10 @@ mod tests {
     #[test]
     fn relased_and_name() {
         let html = r#"<meta property="og:title" content="Капли Бога (Drops of God). Сериал Капли Бога"><span itemprop="dateCreated" content="2023-09-14">"#;
-        assert_eq!(parse_relased_and_name_from_html(html), (2023, Some("Капли Бога".to_string())));
+        assert_eq!(
+            parse_relased_and_name_from_html(html),
+            (2023, Some("Капли Бога".to_string()))
+        );
         assert_eq!(parse_relased_and_name_from_html("<html>"), (0, None));
     }
 }

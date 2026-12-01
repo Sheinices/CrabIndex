@@ -36,7 +36,11 @@ fn find_git_dir() -> Option<PathBuf> {
             let text = std::fs::read_to_string(&candidate).ok()?;
             let rel = text.trim().strip_prefix("gitdir:")?.trim();
             let p = Path::new(rel);
-            return Some(if p.is_absolute() { p.to_path_buf() } else { dir.join(p) });
+            return Some(if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                dir.join(p)
+            });
         }
         if !dir.pop() {
             return None;
@@ -45,7 +49,10 @@ fn find_git_dir() -> Option<PathBuf> {
 }
 
 fn read_trim(p: &Path) -> Option<String> {
-    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Resolve a ref (`refs/heads/main`) to a full sha via loose refs or packed-refs.
@@ -92,7 +99,9 @@ fn tag_at_from_files(git_dir: &Path, sha: &str) -> Option<String> {
             }
             continue;
         }
-        let Some((s, r)) = l.split_once(' ') else { continue };
+        let Some((s, r)) = l.split_once(' ') else {
+            continue;
+        };
         last_tag = r.strip_prefix("refs/tags/").map(|t| t.to_string());
         if s == sha && last_tag.is_some() {
             return last_tag;
@@ -102,7 +111,15 @@ fn tag_at_from_files(git_dir: &Path, sha: &str) -> Option<String> {
 }
 
 fn sanitize_branch(b: &str) -> String {
-    b.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect()
+    b.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 fn compute_version(sha: &str, branch: &str, exact_tag: Option<String>) -> String {
@@ -110,7 +127,11 @@ fn compute_version(sha: &str, branch: &str, exact_tag: Option<String>) -> String
         return tag.trim_start_matches('v').to_string();
     }
     let pkg = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
-    let suffix = if sha.is_empty() { String::new() } else { format!("+{sha}") };
+    let suffix = if sha.is_empty() {
+        String::new()
+    } else {
+        format!("+{sha}")
+    };
     if let Some(latest) = git(&["describe", "--tags", "--abbrev=0"]) {
         return format!("{}-next{suffix}", latest.trim_start_matches('v'));
     }
@@ -128,7 +149,9 @@ fn env_override(name: &str) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    let git_dir = git(&["rev-parse", "--absolute-git-dir"]).map(PathBuf::from).or_else(find_git_dir);
+    let git_dir = git(&["rev-parse", "--absolute-git-dir"])
+        .map(PathBuf::from)
+        .or_else(find_git_dir);
     if let Some(dir) = &git_dir {
         for f in ["HEAD", "packed-refs", "refs/tags", "refs/heads"] {
             let p = dir.join(f);
@@ -152,9 +175,13 @@ fn main() {
         let dir = git_dir.as_deref()?;
         tag_at_from_files(dir, full_sha.as_deref()?)
     });
-    let build_date = env_override("CRABINDEX_BUILD_DATE")
-        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string());
-    let version = env_override("CRABINDEX_VERSION").unwrap_or_else(|| compute_version(&sha, &branch, exact_tag));
+    let build_date = env_override("CRABINDEX_BUILD_DATE").unwrap_or_else(|| {
+        chrono::Utc::now()
+            .format("%Y-%m-%d %H:%M:%S UTC")
+            .to_string()
+    });
+    let version = env_override("CRABINDEX_VERSION")
+        .unwrap_or_else(|| compute_version(&sha, &branch, exact_tag));
 
     println!("cargo:rustc-env=CRABINDEX_VERSION={version}");
     println!("cargo:rustc-env=CRABINDEX_GIT_SHA={sha}");

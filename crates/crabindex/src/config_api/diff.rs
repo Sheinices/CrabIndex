@@ -39,7 +39,11 @@ pub fn redact_sensitive(v: &mut Value) {
     }
 }
 
-pub fn compute_config_diff(current: &Value, proposed: &Value, redact: bool) -> Vec<ConfigDiffEntry> {
+pub fn compute_config_diff(
+    current: &Value,
+    proposed: &Value,
+    redact: bool,
+) -> Vec<ConfigDiffEntry> {
     let mut current = current.clone();
     let mut proposed = normalize_config_value(proposed);
     if redact {
@@ -80,7 +84,11 @@ fn trim_dot(s: &str) -> String {
     s.trim_end_matches('.').to_string()
 }
 
-pub fn compute_diff(current: Option<&Value>, proposed: Option<&Value>, prefix: &str) -> Vec<ConfigDiffEntry> {
+pub fn compute_diff(
+    current: Option<&Value>,
+    proposed: Option<&Value>,
+    prefix: &str,
+) -> Vec<ConfigDiffEntry> {
     let mut diffs = Vec::new();
     let (cur, prop) = match (current, proposed) {
         (None, None) => return diffs,
@@ -103,7 +111,11 @@ pub fn compute_diff(current: Option<&Value>, proposed: Option<&Value>, prefix: &
             }
         }
         for key in keys {
-            let child = if prefix.is_empty() { key.clone() } else { format!("{prefix}{key}") };
+            let child = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}{key}")
+            };
             let cv = co.get(key);
             let pv = po.get(key);
             match (cv, pv) {
@@ -132,19 +144,43 @@ pub fn compute_diff(current: Option<&Value>, proposed: Option<&Value>, prefix: &
     if let (Value::Array(ca), Value::Array(pa)) = (cur, prop) {
         let path = trim_dot(prefix);
         if !array_value_equals(&path, ca, pa) {
-            diffs.push(entry(path, Some(cur), Some(prop), is_sensitive_path(prefix), "changed"));
+            diffs.push(entry(
+                path,
+                Some(cur),
+                Some(prop),
+                is_sensitive_path(prefix),
+                "changed",
+            ));
         }
         return diffs;
     }
 
     if !token_value_equals(Some(cur), Some(prop)) {
-        diffs.push(entry(trim_dot(prefix), Some(cur), Some(prop), is_sensitive_path(prefix), "changed"));
+        diffs.push(entry(
+            trim_dot(prefix),
+            Some(cur),
+            Some(prop),
+            is_sensitive_path(prefix),
+            "changed",
+        ));
     }
     diffs
 }
 
-fn entry(path: String, old: Option<&Value>, new: Option<&Value>, sensitive: bool, change: &str) -> ConfigDiffEntry {
-    ConfigDiffEntry { path, old_value: Some(format_token(old)), new_value: Some(format_token(new)), sensitive, change: change.into() }
+fn entry(
+    path: String,
+    old: Option<&Value>,
+    new: Option<&Value>,
+    sensitive: bool,
+    change: &str,
+) -> ConfigDiffEntry {
+    ConfigDiffEntry {
+        path,
+        old_value: Some(format_token(old)),
+        new_value: Some(format_token(new)),
+        sensitive,
+        change: change.into(),
+    }
 }
 
 fn deep_equals(a: &Value, b: &Value) -> bool {
@@ -156,9 +192,13 @@ fn deep_equals(a: &Value, b: &Value) -> bool {
                 x == y
             }
         }
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| deep_equals(a, b)),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| deep_equals(a, b))
+        }
         (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).map(|w| deep_equals(v, w)).unwrap_or(false))
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).map(|w| deep_equals(v, w)).unwrap_or(false))
         }
         _ => a == b,
     }
@@ -182,7 +222,10 @@ fn token_value_equals(a: Option<&Value>, b: Option<&Value>) -> bool {
         return true;
     }
     match (a, b) {
-        (Some(Value::Number(n)), Some(Value::String(s))) | (Some(Value::String(s)), Some(Value::Number(n))) if !n.is_f64() => {
+        (Some(Value::Number(n)), Some(Value::String(s)))
+        | (Some(Value::String(s)), Some(Value::Number(n)))
+            if !n.is_f64() =>
+        {
             match (s.parse::<i64>(), n.as_i64()) {
                 (Ok(x), Some(y)) => x == y,
                 _ => false,
@@ -198,7 +241,10 @@ fn array_value_equals(path: &str, a: &[Value], b: &[Value]) -> bool {
     }
     if is_tracker_slug_list(path) {
         let norm = |v: &[Value]| {
-            let mut s: Vec<String> = v.iter().map(|x| scalar_to_string(x).to_lowercase()).collect();
+            let mut s: Vec<String> = v
+                .iter()
+                .map(|x| scalar_to_string(x).to_lowercase())
+                .collect();
             s.sort();
             s
         };
@@ -246,7 +292,11 @@ mod tests {
 
     #[test]
     fn scalar_changes() {
-        let d = compute_diff(Some(&json!({"a": 1, "b": "x", "c": true})), Some(&json!({"a": "1", "b": "y", "c": false})), "");
+        let d = compute_diff(
+            Some(&json!({"a": 1, "b": "x", "c": true})),
+            Some(&json!({"a": "1", "b": "y", "c": false})),
+            "",
+        );
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].path, "b");
         assert_eq!(d[1].old_value.as_deref(), Some("True"));
@@ -260,13 +310,16 @@ mod tests {
             Some(&json!({"Rutor": {"login": {"u": "b"}}, "new": null, "x": [1]})),
             "",
         );
-        assert_eq!(d[0], ConfigDiffEntry {
-            path: "Rutor.login.u".into(),
-            old_value: Some("a".into()),
-            new_value: Some("b".into()),
-            sensitive: true,
-            change: "changed".into()
-        });
+        assert_eq!(
+            d[0],
+            ConfigDiffEntry {
+                path: "Rutor.login.u".into(),
+                old_value: Some("a".into()),
+                new_value: Some("b".into()),
+                sensitive: true,
+                change: "changed".into()
+            }
+        );
         assert_eq!(d[1].change, "removed");
         assert_eq!(d[1].new_value.as_deref(), Some("-"));
         // "new": null vs missing → both empty scalars → no diff
@@ -278,9 +331,17 @@ mod tests {
 
     #[test]
     fn tracker_lists_compare_as_sets() {
-        let d = compute_diff(Some(&json!({"disable_trackers": ["rutor", "kinozal"]})), Some(&json!({"disable_trackers": ["Kinozal", "rutor"]})), "");
+        let d = compute_diff(
+            Some(&json!({"disable_trackers": ["rutor", "kinozal"]})),
+            Some(&json!({"disable_trackers": ["Kinozal", "rutor"]})),
+            "",
+        );
         assert!(d.is_empty());
-        let d = compute_diff(Some(&json!({"tsuri": ["a", "b"]})), Some(&json!({"tsuri": ["b", "a"]})), "");
+        let d = compute_diff(
+            Some(&json!({"tsuri": ["a", "b"]})),
+            Some(&json!({"tsuri": ["b", "a"]})),
+            "",
+        );
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].path, "tsuri");
     }

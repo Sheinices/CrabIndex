@@ -13,6 +13,7 @@ use crab_core::models::TorrentDetails;
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
 use crab_core::trackers::login_status;
+use crab_core::trackers::parse_status::ListingAttempt;
 use crab_core::trackers::{self, ParseLock};
 use crab_core::{conf, rx, util};
 use serde::Deserialize;
@@ -33,13 +34,19 @@ static PARSE_LOCK: ParseLock = ParseLock::new();
 static LOGIN_BUSY: AtomicBool = AtomicBool::new(false);
 
 fn kv(pairs: &[(&str, String)]) -> Vec<(String, String)> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect()
 }
 
 /// Minimal GET headers (Origin / Sec-Fetch-* can trigger the WAF).
 fn selezen_headers() -> Vec<(String, String)> {
     vec![
-        ("Accept".into(), "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into()),
+        (
+            "Accept".into(),
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into(),
+        ),
         ("Accept-Language".into(), "en-US,en;q=0.9".into()),
     ]
 }
@@ -57,8 +64,15 @@ impl Drop for LoginRelease {
 
 /// Log in and cache the PHPSESSID cookie; concurrent calls are rejected, not queued.
 async fn take_login() -> bool {
-    if LOGIN_BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-        parser_log::write_kv(TRACKER_NAME, "TakeLogin skipped", &kv(&[("reason", "login already in progress".into())]));
+    if LOGIN_BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        parser_log::write_kv(
+            TRACKER_NAME,
+            "TakeLogin skipped",
+            &kv(&[("reason", "login already in progress".into())]),
+        );
         return false;
     }
     let _release = LoginRelease;
@@ -70,24 +84,51 @@ async fn take_login() -> bool {
 
     let c = conf();
     let host = c.Selezen.host.trim_end_matches('/').to_string();
-    let (u, p) = (c.Selezen.login.u.clone().unwrap_or_default(), c.Selezen.login.p.clone().unwrap_or_default());
+    let (u, p) = (
+        c.Selezen.login.u.clone().unwrap_or_default(),
+        c.Selezen.login.p.clone().unwrap_or_default(),
+    );
     if util::is_blank(&u) || util::is_blank(&p) {
-        parser_log::write_kv(TRACKER_NAME, "TakeLogin failed", &kv(&[("reason", "credentials not configured".into())]));
-        login_status::report(TRACKER_NAME, Err("credentials not configured (login.u / login.p)".into()));
+        parser_log::write_kv(
+            TRACKER_NAME,
+            "TakeLogin failed",
+            &kv(&[("reason", "credentials not configured".into())]),
+        );
+        login_status::report(
+            TRACKER_NAME,
+            Err("credentials not configured (login.u / login.p)".into()),
+        );
         return false;
     }
 
-    let form = [("login_name", u.clone()), ("login_password", p), ("login_not_save", "1".into()), ("login", "submit".into())];
+    let form = [
+        ("login_name", u.clone()),
+        ("login_password", p),
+        ("login_not_save", "1".into()),
+        ("login", "submit".into()),
+    ];
     // Behind Cloudflare the plain POST gets 403: skip it once the host is known to be guarded.
-    let guarded = url::Url::parse(&host).ok().and_then(|x| x.host_str().map(net::cf::is_guarded)).unwrap_or(false);
+    let guarded = url::Url::parse(&host)
+        .ok()
+        .and_then(|x| x.host_str().map(net::cf::is_guarded))
+        .unwrap_or(false);
     if guarded || !take_login_direct(&host, &form).await {
         if let Some(cookie) = take_login_browser(&host, &u, &form).await {
             common::cache_set(COOKIE_KEY, cookie, Duration::from_secs(24 * 3600));
-            parser_log::write_kv(TRACKER_NAME, "TakeLogin success", &kv(&[("host", host), ("via", "browser".into())]));
+            parser_log::write_kv(
+                TRACKER_NAME,
+                "TakeLogin success",
+                &kv(&[("host", host), ("via", "browser".into())]),
+            );
             login_status::report(TRACKER_NAME, Ok(()));
             return true;
         }
-        login_status::report(TRACKER_NAME, Err("login failed: direct POST and browser login both refused (see selezen.log)".into()));
+        login_status::report(
+            TRACKER_NAME,
+            Err(
+                "login failed: direct POST and browser login both refused (see selezen.log)".into(),
+            ),
+        );
         return false;
     }
     login_status::report(TRACKER_NAME, Ok(()));
@@ -103,7 +144,10 @@ pub fn login_checker() -> login_status::Checker {
             if take_login().await {
                 Ok(())
             } else {
-                Err(login_status::get(TRACKER_NAME).map(|s| s.error).filter(|e| !e.is_empty()).unwrap_or_else(|| "login failed".into()))
+                Err(login_status::get(TRACKER_NAME)
+                    .map(|s| s.error)
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or_else(|| "login failed".into()))
             }
         })
     })
@@ -112,11 +156,16 @@ pub fn login_checker() -> login_status::Checker {
 /// Plain POST login. `true` = logged in (cookie cached); `false` = blocked (403/503 or network
 /// error, worth retrying in the browser) or rejected.
 async fn take_login_direct(host: &str, form: &[(&str, String); 4]) -> bool {
-    let Some(client) = common::login_client(15) else { return false };
+    let Some(client) = common::login_client(15) else {
+        return false;
+    };
     let resp = client
         .post(host)
         .header("User-Agent", SELEZEN_USER_AGENT)
-        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
         .header("Referer", format!("{host}/"))
         .header("Origin", host)
         .form(form)
@@ -132,19 +181,34 @@ async fn take_login_direct(host: &str, form: &[(&str, String); 4]) -> bool {
                 .last()
                 .unwrap_or_default();
             if !util::is_blank(&sess) {
-                common::cache_set(COOKIE_KEY, format!("PHPSESSID={sess}; _ym_isad=2;"), Duration::from_secs(24 * 3600));
-                parser_log::write_kv(TRACKER_NAME, "TakeLogin success", &kv(&[("host", host.to_string())]));
+                common::cache_set(
+                    COOKIE_KEY,
+                    format!("PHPSESSID={sess}; _ym_isad=2;"),
+                    Duration::from_secs(24 * 3600),
+                );
+                parser_log::write_kv(
+                    TRACKER_NAME,
+                    "TakeLogin success",
+                    &kv(&[("host", host.to_string())]),
+                );
                 return true;
             }
             parser_log::write_kv(
                 TRACKER_NAME,
                 "TakeLogin failed",
-                &kv(&[("reason", "no PHPSESSID in response".into()), ("statusCode", resp.status().as_u16().to_string())]),
+                &kv(&[
+                    ("reason", "no PHPSESSID in response".into()),
+                    ("statusCode", resp.status().as_u16().to_string()),
+                ]),
             );
         }
         Err(e) => {
             let kind = if e.is_timeout() { "timeout" } else { "request" };
-            parser_log::write_kv(TRACKER_NAME, "TakeLogin error", &kv(&[("message", e.to_string()), ("type", kind.into())]));
+            parser_log::write_kv(
+                TRACKER_NAME,
+                "TakeLogin error",
+                &kv(&[("message", e.to_string()), ("type", kind.into())]),
+            );
         }
     }
     false
@@ -153,26 +217,48 @@ async fn take_login_direct(host: &str, form: &[(&str, String); 4]) -> bool {
 /// DLE login form submitted from the FlareSolverr session of the host (passes Cloudflare).
 /// Success = the returned page shows `>{login}<`; the session cookies come from the browser jar.
 async fn take_login_browser(host: &str, login: &str, form: &[(&str, String); 4]) -> Option<String> {
-    let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form.iter().map(|(k, v)| (*k, v.as_str()))).finish();
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form.iter().map(|(k, v)| (*k, v.as_str())))
+        .finish();
     let Some(r) = net::cf::post_form(&format!("{host}/"), &body).await else {
-        parser_log::write_kv(TRACKER_NAME, "TakeLogin failed", &kv(&[("reason", "browser login: FlareSolverr disabled or unavailable".into())]));
+        parser_log::write_kv(
+            TRACKER_NAME,
+            "TakeLogin failed",
+            &kv(&[(
+                "reason",
+                "browser login: FlareSolverr disabled or unavailable".into(),
+            )]),
+        );
         return None;
     };
     let cookie = r
         .cookies
         .iter()
-        .filter(|(k, _)| matches!(k.as_str(), "PHPSESSID" | "dle_user_id" | "dle_password" | "dle_newpm"))
+        .filter(|(k, _)| {
+            matches!(
+                k.as_str(),
+                "PHPSESSID" | "dle_user_id" | "dle_password" | "dle_newpm"
+            )
+        })
         .map(|(k, v)| format!("{k}={v}; "))
         .collect::<String>();
     if r.body.contains(&format!(">{login}<")) && cookie.contains("PHPSESSID=") {
         return Some(cookie.trim_end().to_string());
     }
-    let reason = if r.body.contains("Ошибка авторизации") || r.body.contains("login_name") {
+    let reason = if r.body.contains("Ошибка авторизации") || r.body.contains("login_name")
+    {
         "browser login: site rejected login/password (login.u is the site nickname)"
     } else {
         "browser login: login not found in response"
     };
-    parser_log::write_kv(TRACKER_NAME, "TakeLogin failed", &kv(&[("reason", reason.into()), ("statusCode", r.status.to_string())]));
+    parser_log::write_kv(
+        TRACKER_NAME,
+        "TakeLogin failed",
+        &kv(&[
+            ("reason", reason.into()),
+            ("statusCode", r.status.to_string()),
+        ]),
+    );
     None
 }
 
@@ -183,7 +269,13 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
         let c = conf();
         let base_url = format!("{}/relizy-ot-selezen/", c.Selezen.host);
         let mut start_page = if parse_from > 0 { parse_from } else { 1 };
-        let mut end_page = if parse_to > 0 { parse_to } else if parse_from > 0 { parse_from } else { 1 };
+        let mut end_page = if parse_to > 0 {
+            parse_to
+        } else if parse_from > 0 {
+            parse_from
+        } else {
+            1
+        };
         if start_page > end_page {
             std::mem::swap(&mut start_page, &mut end_page);
         }
@@ -203,13 +295,22 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
         let (mut tp, mut ta, mut tu, mut ts, mut tf) = (0, 0, 0, 0, 0);
         for page in start_page..=end_page {
             if page > start_page {
-                tokio::time::sleep(Duration::from_millis(conf().Selezen.parse_delay().max(0) as u64)).await;
+                tokio::time::sleep(Duration::from_millis(
+                    conf().Selezen.parse_delay().max(0) as u64
+                ))
+                .await;
             }
             if page > 1 {
                 parser_log::write_kv(
                     TRACKER_NAME,
                     "Parsing page",
-                    &kv(&[("page", page.to_string()), ("url", format!("{}/relizy-ot-selezen/page/{page}/", conf().Selezen.host))]),
+                    &kv(&[
+                        ("page", page.to_string()),
+                        (
+                            "url",
+                            format!("{}/relizy-ot-selezen/page/{page}/", conf().Selezen.host),
+                        ),
+                    ]),
                 );
             }
             let (p, a, u, s, f) = parse_page(page).await;
@@ -256,15 +357,23 @@ fn lookup(db: &ShardMap, t: &TorrentDetails) -> Option<TorrentDetails> {
 }
 
 async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
+    let attempt = ListingAttempt::new(TRACKER_NAME, None);
     let c = conf();
-    if cookie().is_none() && c.Selezen.cookie.as_deref().unwrap_or("").is_empty() && !take_login().await {
+    if cookie().is_none()
+        && c.Selezen.cookie.as_deref().unwrap_or("").is_empty()
+        && !take_login().await
+    {
         return (0, 0, 0, 0, 0);
     }
 
     // A fresh login beats the pasted cookie (it may be stale or bound to another IP).
     let cookie = cookie().or_else(|| c.Selezen.cookie.clone().filter(|s| !s.trim().is_empty()));
     let host = c.Selezen.host.trim_end_matches('/').to_string();
-    let list_url = if page <= 1 { format!("{host}/relizy-ot-selezen/") } else { format!("{host}/relizy-ot-selezen/page/{page}/") };
+    let list_url = if page <= 1 {
+        format!("{host}/relizy-ot-selezen/")
+    } else {
+        format!("{host}/relizy-ot-selezen/page/{page}/")
+    };
     let req = Req::new()
         .cookie_opt(cookie.clone())
         .referer(format!("{host}/"))
@@ -281,10 +390,21 @@ async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
             } else if resp.status == 500 && resp.headers.is_empty() {
                 "null response".to_string()
             } else {
-                let phrase = reqwest::StatusCode::from_u16(resp.status).ok().and_then(|s| s.canonical_reason()).unwrap_or("");
+                let phrase = reqwest::StatusCode::from_u16(resp.status)
+                    .ok()
+                    .and_then(|s| s.canonical_reason())
+                    .unwrap_or("");
                 format!("HTTP {} {phrase}", resp.status)
             };
-            parser_log::write_kv(TRACKER_NAME, "Page parse failed", &kv(&[("page", page.to_string()), ("url", list_url), ("reason", reason)]));
+            parser_log::write_kv(
+                TRACKER_NAME,
+                "Page parse failed",
+                &kv(&[
+                    ("page", page.to_string()),
+                    ("url", list_url),
+                    ("reason", reason),
+                ]),
+            );
             return (0, 0, 0, 0, 0);
         }
     };
@@ -294,13 +414,26 @@ async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
         // the next run uses the fresh cookie.
         common::cache_remove(COOKIE_KEY);
         take_login().await;
-        parser_log::write_kv(TRACKER_NAME, "Page parse failed", &kv(&[("page", page.to_string()), ("reason", "login not found in response".into())]));
+        parser_log::write_kv(
+            TRACKER_NAME,
+            "Page parse failed",
+            &kv(&[
+                ("page", page.to_string()),
+                ("reason", "login not found in response".into()),
+            ]),
+        );
         return (0, 0, 0, 0, 0);
     }
 
+    attempt.finish(true);
     let torrents = parser::parse_torrents_from_list_page(&html);
     let parsed = torrents.len() as i32;
-    let (added, updated, skipped, failed) = (AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0));
+    let (added, updated, skipped, failed) = (
+        AtomicI32::new(0),
+        AtomicI32::new(0),
+        AtomicI32::new(0),
+        AtomicI32::new(0),
+    );
 
     if !torrents.is_empty() {
         let counters = (&added, &updated, &skipped, &failed);
@@ -308,7 +441,9 @@ async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
         common::add_or_update_async(torrents, lookup, |mut t, cached| async move {
             let (added, updated, skipped, failed) = counters;
             let fullnews = net::get(&t.url, req).await;
-            if let Some(magnet) = parser::extract_magnet_from_detail_page(fullnews.as_deref()).filter(|m| !util::is_blank(m)) {
+            if let Some(magnet) = parser::extract_magnet_from_detail_page(fullnews.as_deref())
+                .filter(|m| !util::is_blank(m))
+            {
                 t.magnet = magnet.clone();
                 match cached {
                     Some(tc) => {
@@ -333,7 +468,13 @@ async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
         .await;
     }
 
-    let res = (parsed, added.load(Ordering::SeqCst), updated.load(Ordering::SeqCst), skipped.load(Ordering::SeqCst), failed.load(Ordering::SeqCst));
+    let res = (
+        parsed,
+        added.load(Ordering::SeqCst),
+        updated.load(Ordering::SeqCst),
+        skipped.load(Ordering::SeqCst),
+        failed.load(Ordering::SeqCst),
+    );
     if parsed > 0 {
         parser_log::write_kv(
             TRACKER_NAME,

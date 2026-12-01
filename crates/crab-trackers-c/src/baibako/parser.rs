@@ -27,7 +27,8 @@ const SERIAL_PATTERNS_LOWER: [&str; 8] = [
     r"\d+[\-й]?\s*сезон\s+полностью",
     r"сезон\s+\d+",
 ];
-const DOWNLOAD_ID_RE: &str = r#"(?i)href=["']/?(?:download\.php\?id=|download\.php&amp;id=)([0-9]+)["']"#;
+const DOWNLOAD_ID_RE: &str =
+    r#"(?i)href=["']/?(?:download\.php\?id=|download\.php&amp;id=)([0-9]+)["']"#;
 const TITLE_FORMAT_RE: &str = r"([^/\(]+)[^/]+/([^/\(]+)";
 const QUALITY_FILTER_RE: &str = "(1080p|720p)";
 
@@ -52,7 +53,9 @@ impl AsMut<TorrentDetails> for BaibakoDetails {
 
 fn extract_and_clean(text: &str, pattern: &str) -> String {
     let res = rx::group_i(text, pattern, 1);
-    rx::replace(res.trim(), "[\\n\\r\\t ]+", " ").trim().to_string()
+    rx::replace(res.trim(), "[\\n\\r\\t ]+", " ")
+        .trim()
+        .to_string()
 }
 
 pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<BaibakoDetails> {
@@ -62,7 +65,10 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<Ba
         if is_blank(row) {
             continue;
         }
-        let date = extract_and_clean(row, "<small>(?:Загружена|Обновлена): ([0-9]+ [^ ]+ [0-9]{4}) в [^<]+</small>");
+        let date = extract_and_clean(
+            row,
+            "<small>(?:Загружена|Обновлена): ([0-9]+ [^ ]+ [0-9]{4}) в [^<]+</small>",
+        );
         let create_time = match tparse::parse_create_time(&date, "dd.MM.yyyy") {
             Some(t) => t,
             None => {
@@ -73,14 +79,20 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<Ba
             }
         };
 
-        let g = rx::groups(row, "<a href=\"/?(details.php\\?id=[0-9]+)[^\"]+\">([^<]+)</a>");
+        let g = rx::groups(
+            row,
+            "<a href=\"/?(details.php\\?id=[0-9]+)[^\"]+\">([^<]+)</a>",
+        );
         let url = g[1].clone();
         let title = g[2].clone();
         if is_blank(&url) || is_blank(&title) {
             continue;
         }
 
-        let title = title.replace("(Обновляемая)", "").replace("(Золото)", "").replace("(Оновлюється)", "");
+        let title = title
+            .replace("(Обновляемая)", "")
+            .replace("(Золото)", "")
+            .replace("(Оновлюється)", "");
         let title = rx::replace(&title, "/( +| )?$", "").trim().to_string();
         if !rx::is_match(&title, QUALITY_FILTER_RE) {
             continue;
@@ -95,7 +107,12 @@ pub fn parse_torrent_list_from_html(html: &str, host: &str, page: i32) -> Vec<Ba
             originalname = g[2].trim().to_string();
         }
         if is_blank(&name) {
-            name = rx::split_i(&title, r"(\[|\/|\(|\|)").into_iter().next().unwrap_or_default().trim().to_string();
+            name = rx::split_i(&title, r"(\[|\/|\(|\|)")
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
         }
         if is_blank(&name) {
             continue;
@@ -137,7 +154,10 @@ pub fn is_valid_bencoded_torrent(data: Option<&[u8]>) -> bool {
 
 pub fn detect_content_type(title: &str) -> Vec<String> {
     let lower = title.to_lowercase();
-    let serial = rx::is_match(title, SERIAL_PATTERN_1) || SERIAL_PATTERNS_LOWER.iter().any(|p| rx::is_match(&lower, p));
+    let serial = rx::is_match(title, SERIAL_PATTERN_1)
+        || SERIAL_PATTERNS_LOWER
+            .iter()
+            .any(|p| rx::is_match(&lower, p));
     vec![if serial { TYPE_SERIAL } else { TYPE_MOVIE }.to_string()]
 }
 
@@ -164,7 +184,10 @@ mod tests {
 
     #[test]
     fn content_types() {
-        assert_eq!(detect_content_type("Name / Orig /s01e02 720p"), vec!["serial"]);
+        assert_eq!(
+            detect_content_type("Name / Orig /s01e02 720p"),
+            vec!["serial"]
+        );
         assert_eq!(detect_content_type("Фильм / Movie 1080p"), vec!["movie"]);
         assert!(is_valid_bencoded_torrent(Some(b"d8:announce")));
         assert!(!is_valid_bencoded_torrent(Some(b"<html>")));

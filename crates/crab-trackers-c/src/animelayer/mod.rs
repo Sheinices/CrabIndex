@@ -8,6 +8,7 @@
 
 pub mod parser;
 
+use crab_core::trackers::parse_status::ListingAttempt;
 use std::time::{Duration, Instant};
 
 use axum::extract::Query;
@@ -22,7 +23,9 @@ use crab_core::trackers::{self, ParseLock};
 use crab_core::util::is_blank;
 use crab_core::{conf, fdb, rx};
 
-use crate::common::{b, cached, group_by_key, int_param, kv, login_client, read_capped, secs, Expiring};
+use crate::common::{
+    b, cached, group_by_key, int_param, kv, login_client, read_capped, secs, Expiring,
+};
 use parser::TRACKER;
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
@@ -76,11 +79,17 @@ fn log_kv(msg: &str, data: Vec<(String, String)>) {
 
 fn invalidate_cookie() {
     COOKIE_CACHE.remove();
-    log_kv("Cookie invalidated", kv!("reason" => "likely expired during parsing"));
+    log_kv(
+        "Cookie invalidated",
+        kv!("reason" => "likely expired during parsing"),
+    );
 }
 
 fn has_anonymous_markers(html: &str) -> bool {
-    !is_blank(html) && (html.contains("id=\"loginForm\"") || html.contains("/auth/login/") || html.contains("/auth/register/"))
+    !is_blank(html)
+        && (html.contains("id=\"loginForm\"")
+            || html.contains("/auth/login/")
+            || html.contains("/auth/register/"))
 }
 
 /// First non-whitespace byte of the first 64 is `<`.
@@ -100,7 +109,12 @@ async fn validate_cookie(cookie: &str) -> bool {
         return false;
     }
     let test_url = format!("{}/torrents/anime/", base_host());
-    let Some(html) = net::get(&test_url, &Req::new().cookie(cookie).useproxy(useproxy()).http2()).await else {
+    let Some(html) = net::get(
+        &test_url,
+        &Req::new().cookie(cookie).useproxy(useproxy()).http2(),
+    )
+    .await
+    else {
         log_kv("Cookie validation failed", kv!("reason" => "null response"));
         return false;
     };
@@ -123,54 +137,93 @@ fn http_status_name(code: u16) -> String {
 /// POST `/auth/login/` and cache `layer_hash;layer_id[;PHPSESSID]` for a day.
 pub async fn take_login() -> bool {
     let Ok(_guard) = LOGIN_SEMAPHORE.try_lock() else {
-        log_kv("TakeLogin skipped", kv!("reason" => "login already in progress"));
+        log_kv(
+            "TakeLogin skipped",
+            kv!("reason" => "login already in progress"),
+        );
         return false;
     };
     let Some((user, pass)) = login_creds() else {
-        log_kv("TakeLogin failed", kv!("reason" => "credentials not configured"));
+        log_kv(
+            "TakeLogin failed",
+            kv!("reason" => "credentials not configured"),
+        );
         return false;
     };
     match take_login_inner(&user, &pass).await {
         Ok(v) => v,
         Err((msg, ty)) => {
-            log_kv("TakeLogin error", kv!("message" => msg, "type" => ty, "stackTrace" => ""));
+            log_kv(
+                "TakeLogin error",
+                kv!("message" => msg, "type" => ty, "stackTrace" => ""),
+            );
             false
         }
     }
 }
 
 async fn take_login_inner(user: &str, pass: &str) -> Result<bool, (String, String)> {
-    let client = login_client(10).ok_or_else(|| ("client build failed".to_string(), "http".to_string()))?;
+    let client =
+        login_client(10).ok_or_else(|| ("client build failed".to_string(), "http".to_string()))?;
     let config_host = conf().Animelayer.host.clone();
     let base = ensure_https(&config_host);
     let login_url = format!("{base}/auth/login/");
-    log_kv("Attempting login", kv!("url" => login_url, "configHost" => config_host, "resolvedHost" => base, "user" => user));
+    log_kv(
+        "Attempting login",
+        kv!("url" => login_url, "configHost" => config_host, "resolvedHost" => base, "user" => user),
+    );
 
     let resp = client
         .post(&login_url)
-        .header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-        .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header(
+            "user-agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        )
+        .header(
+            "accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        )
         .header("accept-language", "en-US,en;q=0.5")
         .form(&[("login", user), ("password", pass)])
         .send()
         .await
-        .map_err(|e| (e.to_string(), if e.is_timeout() { "timeout" } else { "http" }.to_string()))?;
+        .map_err(|e| {
+            (
+                e.to_string(),
+                if e.is_timeout() { "timeout" } else { "http" }.to_string(),
+            )
+        })?;
 
     let status = resp.status().as_u16();
-    log_kv("Login response received", kv!("statusCode" => status, "status" => http_status_name(status)));
+    log_kv(
+        "Login response received",
+        kv!("statusCode" => status, "status" => http_status_name(status)),
+    );
 
     let all_cookies: Vec<String> = resp
         .headers()
         .get_all("set-cookie")
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .flat_map(|h| h.split(", ").map(|p| p.trim().to_string()).collect::<Vec<_>>())
+        .flat_map(|h| {
+            h.split(", ")
+                .map(|p| p.trim().to_string())
+                .collect::<Vec<_>>()
+        })
         .filter(|p| !is_blank(p))
         .collect();
 
     if (300..400).contains(&status) && all_cookies.is_empty() {
-        let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("none").to_string();
-        log_kv("Redirect response but no cookies found", kv!("statusCode" => status, "location" => location));
+        let location = resp
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("none")
+            .to_string();
+        log_kv(
+            "Redirect response but no cookies found",
+            kv!("statusCode" => status, "location" => location),
+        );
     }
 
     if !all_cookies.is_empty() {
@@ -178,7 +231,8 @@ async fn take_login_inner(user: &str, pass: &str) -> Result<bool, (String, Strin
             "Cookies found in response",
             kv!("cookieCount" => all_cookies.len(), "cookies" => all_cookies.iter().take(3).cloned().collect::<Vec<_>>().join(" | ")),
         );
-        let (mut layer_hash, mut layer_id, mut phpsessid) = (String::new(), String::new(), String::new());
+        let (mut layer_hash, mut layer_id, mut phpsessid) =
+            (String::new(), String::new(), String::new());
         for line in all_cookies.iter().filter(|c| !is_blank(c)) {
             if line.contains("layer_hash=") {
                 let v = rx::group(line, "layer_hash=([^;]+)(;|$)", 1);
@@ -224,7 +278,10 @@ async fn take_login_inner(user: &str, pass: &str) -> Result<bool, (String, Strin
                 s
             }
             Err(e) => {
-                log_kv("Failed to read response body", kv!("statusCode" => status, "message" => e, "type" => "http"));
+                log_kv(
+                    "Failed to read response body",
+                    kv!("statusCode" => status, "message" => e, "type" => "http"),
+                );
                 String::new()
             }
         };
@@ -248,7 +305,10 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
             if validate_cookie(&c).await {
                 COOKIE_CACHE.set(c, COOKIE_TTL);
             } else {
-                log_kv("Static cookie is invalid", kv!("reason" => "anonymous page markers found"));
+                log_kv(
+                    "Static cookie is invalid",
+                    kv!("reason" => "anonymous page markers found"),
+                );
                 need_login = true;
             }
         }
@@ -258,11 +318,17 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
         if login_creds().is_some() {
             if take_login().await {
                 let Some(cookie) = COOKIE_CACHE.get().filter(|c| !is_blank(c)) else {
-                    log_kv("Authorization failed", kv!("reason" => "login succeeded but no cookie retrieved"));
+                    log_kv(
+                        "Authorization failed",
+                        kv!("reason" => "login succeeded but no cookie retrieved"),
+                    );
                     return "work_login".into();
                 };
                 if !validate_cookie(&cookie).await {
-                    log_kv("Authorization failed", kv!("reason" => "login cookie validation failed"));
+                    log_kv(
+                        "Authorization failed",
+                        kv!("reason" => "login cookie validation failed"),
+                    );
                     invalidate_cookie();
                     return "work_login".into();
                 }
@@ -271,7 +337,10 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
                 return "work_login".into();
             }
         } else {
-            log_kv("Authorization failed", kv!("reason" => "no cookie or credentials provided"));
+            log_kv(
+                "Authorization failed",
+                kv!("reason" => "no cookie or credentials provided"),
+            );
             return "Failed to authorize, please provide either cookie or credentials".into();
         }
     }
@@ -318,7 +387,10 @@ async fn parse_page_with_retry(page: i32) -> Counts {
     if result.0 > 0 {
         return result;
     }
-    log_kv("Page parse returned zeros, attempting cookie refresh", kv!("page" => page, "retryAttempt" => 1));
+    log_kv(
+        "Page parse returned zeros, attempting cookie refresh",
+        kv!("page" => page, "retryAttempt" => 1),
+    );
     invalidate_cookie();
 
     let new_cookie: Option<String>;
@@ -326,7 +398,10 @@ async fn parse_page_with_retry(page: i32) -> Counts {
         log_kv("Using static cookie from config", kv!());
         let sc = sc.trim().to_string();
         if !validate_cookie(&sc).await {
-            log_kv("Static cookie is invalid, aborting page parse", kv!("page" => page, "reason" => "anonymous page markers found"));
+            log_kv(
+                "Static cookie is invalid, aborting page parse",
+                kv!("page" => page, "reason" => "anonymous page markers found"),
+            );
             return (0, 0, 0, 0, 0);
         }
         COOKIE_CACHE.set(sc.clone(), COOKIE_TTL);
@@ -351,24 +426,46 @@ async fn parse_page_with_retry(page: i32) -> Counts {
 }
 
 async fn parse_page(page: i32, cookie: &str) -> Counts {
+    let attempt = ListingAttempt::new(TRACKER, None);
     let base = base_host();
-    let url = format!("{base}/torrents/anime/{}", if page > 1 { format!("?page={page}") } else { String::new() });
-    let Some(html) = net::get(&url, &Req::new().cookie(cookie).useproxy(useproxy()).http2()).await else {
-        log_kv("Page parse failed", kv!("page" => page, "url" => url, "reason" => "null response"));
+    let url = format!(
+        "{base}/torrents/anime/{}",
+        if page > 1 {
+            format!("?page={page}")
+        } else {
+            String::new()
+        }
+    );
+    let Some(html) = net::get(
+        &url,
+        &Req::new().cookie(cookie).useproxy(useproxy()).http2(),
+    )
+    .await
+    else {
+        log_kv(
+            "Page parse failed",
+            kv!("page" => page, "url" => url, "reason" => "null response"),
+        );
         return (0, 0, 0, 0, 0);
     };
     if !html.contains("id=\"wrapper\"") {
         let is_login_form = html.contains("id=\"loginForm\"") || html.contains("/auth/login/");
-        log_kv("Page parse failed", kv!("page" => page, "url" => url, "reason" => "invalid content", "likelyExpiredCookie" => b(is_login_form)));
+        log_kv(
+            "Page parse failed",
+            kv!("page" => page, "url" => url, "reason" => "invalid content", "likelyExpiredCookie" => b(is_login_form)),
+        );
         return (0, 0, 0, 0, 0);
     }
 
+    attempt.finish(true);
     let torrents = parser::parse_torrent_list_from_html(&html, &base, page);
     let parsed = torrents.len() as i32;
     let (mut added, mut updated, mut skipped, mut failed) = (0, 0, 0, 0);
 
     for (key, group) in group_by_key(torrents) {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for mut t in group {
             let existing = cached(&w, &t.url);
             if let Some(c) = existing.as_ref().filter(|c| c.title == t.title) {
@@ -380,7 +477,10 @@ async fn parse_page(page: i32, cookie: &str) -> Counts {
             let r = Req::new()
                 .cookie(cookie)
                 .referer(t.url.clone())
-                .header("accept", "application/x-bittorrent,application/octet-stream,*/*")
+                .header(
+                    "accept",
+                    "application/x-bittorrent,application/octet-stream,*/*",
+                )
                 .useproxy(useproxy())
                 .timeout(30);
             let torrent = net::download(&format!("{}download/", t.url), &r).await;
@@ -432,7 +532,10 @@ struct ParseQ {
 
 pub fn router() -> Router {
     Router::new()
-        .route("/cron/animelayer/takelogin", get(h_take_login).post(h_take_login))
+        .route(
+            "/cron/animelayer/takelogin",
+            get(h_take_login).post(h_take_login),
+        )
         .route("/cron/animelayer/parse", get(h_parse).post(h_parse))
 }
 
@@ -450,9 +553,15 @@ mod tests {
 
     #[test]
     fn https_rules() {
-        assert_eq!(ensure_https("http://animelayer.ru"), "https://animelayer.ru");
+        assert_eq!(
+            ensure_https("http://animelayer.ru"),
+            "https://animelayer.ru"
+        );
         assert_eq!(ensure_https("animelayer.ru"), "https://animelayer.ru");
-        assert_eq!(ensure_https("https://animelayer.ru"), "https://animelayer.ru");
+        assert_eq!(
+            ensure_https("https://animelayer.ru"),
+            "https://animelayer.ru"
+        );
     }
 
     #[test]

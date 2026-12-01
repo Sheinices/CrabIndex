@@ -18,7 +18,10 @@ pub fn val_str(v: Option<&Value>) -> Option<String> {
 /// Integer, also from a numeric string.
 pub fn val_i32(v: Option<&Value>) -> Option<i32> {
     match v? {
-        Value::Number(n) => n.as_i64().map(|i| i as i32).or_else(|| n.as_f64().map(|f| f as i32)),
+        Value::Number(n) => n
+            .as_i64()
+            .map(|i| i as i32)
+            .or_else(|| n.as_f64().map(|f| f as i32)),
         Value::String(s) => s.trim().parse::<i32>().ok(),
         Value::Bool(b) => Some(*b as i32),
         _ => None,
@@ -29,11 +32,16 @@ pub fn val_i32(v: Option<&Value>) -> Option<i32> {
 pub fn val_bool(v: Option<&Value>) -> Option<bool> {
     match v? {
         Value::Bool(b) => Some(*b),
-        Value::String(s) => s.trim().parse::<bool>().ok().or_else(|| match s.trim().to_ascii_lowercase().as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        }),
+        Value::String(s) => {
+            s.trim()
+                .parse::<bool>()
+                .ok()
+                .or_else(|| match s.trim().to_ascii_lowercase().as_str() {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                })
+        }
         Value::Number(n) => n.as_f64().map(|f| f != 0.0),
         _ => None,
     }

@@ -37,9 +37,15 @@ pub fn lang_packs() -> Value {
             if path.extension().and_then(|x| x.to_str()) != Some("json") {
                 continue;
             }
-            let Some(code) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&text) else { continue };
+            let Some(code) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
             let name = map
                 .remove("_name")
                 .and_then(|v| v.as_str().map(str::to_owned))
@@ -60,11 +66,20 @@ pub fn mark_started() {
 }
 
 fn tracker_display_name(slug: &str) -> &'static str {
-    TRACKER_BLOCK_NAMES.iter().find(|n| n.eq_ignore_ascii_case(slug)).copied().unwrap_or("")
+    TRACKER_BLOCK_NAMES
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(slug))
+        .copied()
+        .unwrap_or("")
 }
 
 fn read_checkpoint(path: &str) -> Option<i64> {
-    std::fs::read_to_string(path).ok()?.trim_start_matches('\u{feff}').trim().parse().ok()
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Sync checkpoint (file time) as an ISO-8601 UTC string; `None` when unset.
@@ -87,10 +102,19 @@ fn sum_stats_torrents(stats_json: &str) -> Option<i64> {
 pub fn overview(c: &AppOptions) -> Value {
     let now = Utc::now();
     let master = &crab_core::fdb::MASTER_DB;
-    let last_update = master.iter().map(|e| e.value().updateTime).max().map(|d| d.format("%d.%m.%Y %H:%M").to_string());
-    let active_jobs: Vec<Value> = crab_core::trackers::get_active_jobs().iter().map(|j| job_json(j, now)).collect();
-    let with_parse_all: HashSet<&'static str> =
-        crab_core::trackers::parse_all_starters().iter().map(|s| s.tracker_name()).collect();
+    let last_update = master
+        .iter()
+        .map(|e| e.value().updateTime)
+        .max()
+        .map(|d| d.format("%d.%m.%Y %H:%M").to_string());
+    let active_jobs: Vec<Value> = crab_core::trackers::get_active_jobs()
+        .iter()
+        .map(|j| job_json(j, now))
+        .collect();
+    let with_parse_all: HashSet<&'static str> = crab_core::trackers::parse_all_starters()
+        .iter()
+        .map(|s| s.tracker_name())
+        .collect();
     let trackers: Vec<Value> = TRACKER_SLUGS
         .iter()
         .map(|slug| {
@@ -103,7 +127,10 @@ pub fn overview(c: &AppOptions) -> Value {
             let login = if crate::health::AUTH_TRACKERS.contains(slug) {
                 let ts = c.tracker(slug);
                 let configured = ts
-                    .map(|t| !crab_core::util::is_blank(t.cookie.as_deref().unwrap_or("")) || !crab_core::util::is_blank(t.login_u()))
+                    .map(|t| {
+                        !crab_core::util::is_blank(t.cookie.as_deref().unwrap_or(""))
+                            || !crab_core::util::is_blank(t.login_u())
+                    })
                     .unwrap_or(false);
                 json!({
                     "required": true,
@@ -173,7 +200,9 @@ pub fn is_valid_log_name(name: &str) -> bool {
         && name.len() <= 128
         && name.ends_with(".log")
         && !name.starts_with('.')
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
 }
 
 fn modified_utc(meta: &std::fs::Metadata) -> Option<String> {
@@ -203,11 +232,21 @@ pub fn fdb_log_update(body: &Value) -> Result<Value, String> {
     let mut v = crate::config_api::validator::options_to_value(&crate::conf());
     let obj = v.as_object_mut().ok_or("конфиг не является объектом")?;
     if let Some(b) = body.get("enabled") {
-        obj.insert("logFdb".into(), Value::Bool(b.as_bool().ok_or("enabled: ожидается true или false")?));
+        obj.insert(
+            "logFdb".into(),
+            Value::Bool(b.as_bool().ok_or("enabled: ожидается true или false")?),
+        );
     }
-    for (key, field) in [("retentionDays", "logFdbRetentionDays"), ("maxSizeMb", "logFdbMaxSizeMb"), ("maxFiles", "logFdbMaxFiles")] {
+    for (key, field) in [
+        ("retentionDays", "logFdbRetentionDays"),
+        ("maxSizeMb", "logFdbMaxSizeMb"),
+        ("maxFiles", "logFdbMaxFiles"),
+    ] {
         if let Some(x) = body.get(key) {
-            let n = x.as_i64().filter(|n| (0..=1_000_000).contains(n)).ok_or_else(|| format!("{key}: ожидается целое число от 0"))?;
+            let n = x
+                .as_i64()
+                .filter(|n| (0..=1_000_000).contains(n))
+                .ok_or_else(|| format!("{key}: ожидается целое число от 0"))?;
             obj.insert(field.into(), json!(n));
         }
     }
@@ -219,7 +258,9 @@ pub fn fdb_log_update(body: &Value) -> Result<Value, String> {
 }
 
 pub fn list_logs(dir: &Path) -> Vec<Value> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
     let mut items: Vec<(String, Value)> = rd
         .flatten()
         .filter_map(|e| {
@@ -231,7 +272,10 @@ pub fn list_logs(dir: &Path) -> Vec<Value> {
             if !meta.is_file() {
                 return None;
             }
-            Some((name.clone(), json!({ "name": name, "size": meta.len(), "modified": modified_utc(&meta) })))
+            Some((
+                name.clone(),
+                json!({ "name": name, "size": meta.len(), "modified": modified_utc(&meta) }),
+            ))
         })
         .collect();
     items.sort_by(|a, b| a.0.cmp(&b.0));
@@ -278,13 +322,20 @@ pub fn tail_lines(path: &Path, n: usize) -> std::io::Result<Vec<String>> {
         lines.remove(0); // partial first line
     }
     let skip = lines.len().saturating_sub(n);
-    Ok(lines[skip..].iter().map(|l| l.trim_end_matches('\r').to_string()).collect())
+    Ok(lines[skip..]
+        .iter()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect())
 }
 
 /// `lines` query parameter clamped to 1..=MAX_TAIL_LINES.
 pub fn tail_count(raw_query: Option<&str>) -> usize {
     raw_query
-        .and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "lines").map(|(_, v)| v.into_owned()))
+        .and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "lines")
+                .map(|(_, v)| v.into_owned())
+        })
         .and_then(|v| v.trim().parse::<usize>().ok())
         .map(|n| n.clamp(1, MAX_TAIL_LINES))
         .unwrap_or(DEFAULT_TAIL_LINES)
@@ -306,8 +357,20 @@ mod tests {
         for ok in ["rutor.log", "fdb.2025-01-02.log", "sync_spidr.log", "a.log"] {
             assert!(is_valid_log_name(ok), "{ok}");
         }
-        for bad in [".log", "..log", ".hidden.log", "../x.log", "a/b.log", "A.log", "x.txt", "x.log.gz", "x .log", "x%2f.log", "", "..%2f.log"]
-        {
+        for bad in [
+            ".log",
+            "..log",
+            ".hidden.log",
+            "../x.log",
+            "a/b.log",
+            "A.log",
+            "x.txt",
+            "x.log.gz",
+            "x .log",
+            "x%2f.log",
+            "",
+            "..%2f.log",
+        ] {
             assert!(!is_valid_log_name(bad), "{bad}");
         }
     }
@@ -319,7 +382,10 @@ mod tests {
         std::fs::write(d.join("a.log"), "x").unwrap();
         std::fs::write(d.join("notes.txt"), "x").unwrap();
         std::fs::create_dir_all(d.join("dir.log")).unwrap();
-        let names: Vec<String> = list_logs(&d).iter().map(|v| v["name"].as_str().unwrap().to_string()).collect();
+        let names: Vec<String> = list_logs(&d)
+            .iter()
+            .map(|v| v["name"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(names, ["a.log", "b.log"]);
         assert_eq!(list_logs(&d)[1]["size"], 6);
         assert!(log_file(&d, "b.log").is_some());
@@ -360,12 +426,18 @@ mod tests {
         assert_eq!(checkpoint_iso(Some(-1)), None);
         assert_eq!(checkpoint_iso(Some(0)), None);
         // 2024-01-01T00:00:00Z as a Windows file time
-        assert_eq!(checkpoint_iso(Some(133_485_408_000_000_000)).as_deref(), Some("2024-01-01T00:00:00Z"));
+        assert_eq!(
+            checkpoint_iso(Some(133_485_408_000_000_000)).as_deref(),
+            Some("2024-01-01T00:00:00Z")
+        );
     }
 
     #[test]
     fn stats_sum() {
-        assert_eq!(sum_stats_torrents(r#"[{"alltorrents":2},{"alltorrents":3}]"#), Some(5));
+        assert_eq!(
+            sum_stats_torrents(r#"[{"alltorrents":2},{"alltorrents":3}]"#),
+            Some(5)
+        );
         assert_eq!(sum_stats_torrents("[]"), None);
     }
 }

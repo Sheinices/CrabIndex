@@ -18,7 +18,8 @@ fn is_movie_only(types: &[&str]) -> bool {
     types.len() == 1 && types[0] == "movie"
 }
 
-const LAST_BROWSE_RE: &str = r#"<a href="/browse/([0-9]+)/[0-9]+/[0-9]+/[0-9]+"><b>[0-9]+&nbsp;-&nbsp;[0-9]+</b></a></p>"#;
+const LAST_BROWSE_RE: &str =
+    r#"<a href="/browse/([0-9]+)/[0-9]+/[0-9]+/[0-9]+"><b>[0-9]+&nbsp;-&nbsp;[0-9]+</b></a></p>"#;
 
 /// Last 0-based `/browse/N/` index from the top pager (range link right before `</p>`).
 pub fn last_page_from_html(html: &str) -> i32 {
@@ -26,7 +27,11 @@ pub fn last_page_from_html(html: &str) -> i32 {
         return 0;
     }
     match rx::captures(html, LAST_BROWSE_RE) {
-        Some(c) => c.get(1).and_then(|x| x.as_str().parse::<i32>().ok()).filter(|n| *n >= 0).unwrap_or(0),
+        Some(c) => c
+            .get(1)
+            .and_then(|x| x.as_str().parse::<i32>().ok())
+            .filter(|n| *n >= 0)
+            .unwrap_or(0),
         None => 0,
     }
 }
@@ -50,26 +55,45 @@ pub fn prune_pages_beyond_max(tasks: &mut Vec<TaskParse>, max_page: i32) -> i32 
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
     let mut torrents = Vec::new();
-    let Some(meta) = MAP.get(cat) else { return torrents };
+    let Some(meta) = MAP.get(cat) else {
+        return torrents;
+    };
 
     let flat = rx::replace(html, "[\n\r\t]+", "");
-    for row in rx::split(&flat, "<tr class=\"(gai|tum)\">").into_iter().skip(1) {
+    for row in rx::split(&flat, "<tr class=\"(gai|tum)\">")
+        .into_iter()
+        .skip(1)
+    {
         if row.trim().is_empty() || !row.contains("magnet:?xt=urn") {
             continue;
         }
 
-        let Some(create_time) = tparse::parse_create_time(&m(&row, "<td>([^<]+)</td><td([^>]+)?><a class=\"downgif\"", 1), "dd.MM.yy") else {
+        let Some(create_time) = tparse::parse_create_time(
+            &m(&row, "<td>([^<]+)</td><td([^>]+)?><a class=\"downgif\"", 1),
+            "dd.MM.yy",
+        ) else {
             continue;
         };
 
         let url = m(&row, "<a href=\"/(torrent/[^\"]+)\">", 1);
         let title = m(&row, "<a href=\"/torrent/[^\"]+\">([^<]+)</a>", 1);
-        let sid = m(&row, "<span class=\"green\"><img [^>]+>&nbsp;([0-9]+)</span>", 1);
+        let sid = m(
+            &row,
+            "<span class=\"green\"><img [^>]+>&nbsp;([0-9]+)</span>",
+            1,
+        );
         let pir = m(&row, "<span class=\"red\">&nbsp;([0-9]+)</span>", 1);
         let size_name = m(&row, "<td align=\"right\">([^<]+)</td>", 1);
         let magnet = m(&row, "href=\"(magnet:\\?xt=[^\"]+)\"", 1);
 
-        if !nb(&url) || !nb(&title) || title.to_lowercase().contains("трейлер") || !nb(&sid) || !nb(&pir) || !nb(&size_name) || !nb(&magnet) {
+        if !nb(&url)
+            || !nb(&title)
+            || title.to_lowercase().contains("трейлер")
+            || !nb(&sid)
+            || !nb(&pir)
+            || !nb(&size_name)
+            || !nb(&magnet)
+        {
             continue;
         }
         if meta.require_ukr_in_title && !title.contains(" UKR") {
@@ -146,15 +170,24 @@ fn parse_ru_movie_title(title: &str) -> (String, String, i32) {
 }
 
 fn parse_foreign_serial_title(title: &str) -> (String, String, i32) {
-    let x = g(title, r"^([^/]+) / [^/]+ / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+    let x = g(
+        title,
+        r"^([^/]+) / [^/]+ / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+    );
     if three_ok(&x, 1, 2, 3) {
         return (x[1].clone(), x[2].clone(), year(&x[3]));
     }
-    let x = g(title, r"^([^/]+) / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+    let x = g(
+        title,
+        r"^([^/]+) / [^/]+ / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+    );
     if three_ok(&x, 1, 2, 3) {
         return (x[1].clone(), x[2].clone(), year(&x[3]));
     }
-    let x = g(title, r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+    let x = g(
+        title,
+        r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+    );
     (x[1].clone(), x[2].clone(), year(&x[3]))
 }
 
@@ -167,11 +200,17 @@ fn parse_show_like_title(title: &str) -> (String, String, i32) {
     let brackets = title.contains('[') && title.contains(']');
     if title.contains(" / ") {
         if brackets {
-            let x = g(title, r"^([^/]+) / ([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+            let x = g(
+                title,
+                r"^([^/]+) / ([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+            );
             if three_ok(&x, 1, 2, 3) {
                 return (x[1].clone(), x[3].clone(), year(&x[4]));
             }
-            let x = g(title, r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)");
+            let x = g(
+                title,
+                r"^([^/]+) / ([^/\[]+) \[[^\]]+\] +\(([0-9]{4})(\)|-)",
+            );
             (x[1].clone(), x[2].clone(), year(&x[3]))
         } else {
             let x = g(title, r"^([^/]+) / ([^/]+) / ([^/\(]+) \(([0-9]{4})\)");

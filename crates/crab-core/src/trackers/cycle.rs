@@ -23,7 +23,12 @@ pub struct ParseAllCycleState {
 
 impl Default for ParseAllCycleState {
     fn default() -> Self {
-        ParseAllCycleState { CycleId: String::new(), StartedAtUtc: time::min(), MapFingerprint: None, MapCount: 0 }
+        ParseAllCycleState {
+            CycleId: String::new(),
+            StartedAtUtc: time::min(),
+            MapFingerprint: None,
+            MapCount: 0,
+        }
     }
 }
 
@@ -93,8 +98,14 @@ pub fn is_pending_in_cycle(page: &TaskParse, cycle: &ParseAllCycleState) -> bool
     page.parseAllCycleId.as_deref() != Some(cycle.CycleId.as_str())
 }
 
-pub fn count_pending_in_cycle<'a>(pages: impl IntoIterator<Item = &'a TaskParse>, cycle: &ParseAllCycleState) -> i64 {
-    pages.into_iter().filter(|p| is_pending_in_cycle(p, cycle)).count() as i64
+pub fn count_pending_in_cycle<'a>(
+    pages: impl IntoIterator<Item = &'a TaskParse>,
+    cycle: &ParseAllCycleState,
+) -> i64 {
+    pages
+        .into_iter()
+        .filter(|p| is_pending_in_cycle(p, cycle))
+        .count() as i64
 }
 
 pub fn mark_done_in_cycle(page: &mut TaskParse, cycle: &ParseAllCycleState) {
@@ -103,7 +114,12 @@ pub fn mark_done_in_cycle(page: &mut TaskParse, cycle: &ParseAllCycleState) {
 }
 
 /// Settle a slot on success, or skip after [`DEFAULT_FAIL_BUDGET`] consecutive failures.
-pub fn note_attempt(tracker: &str, page: &mut TaskParse, cycle: &ParseAllCycleState, ok: bool) -> bool {
+pub fn note_attempt(
+    tracker: &str,
+    page: &mut TaskParse,
+    cycle: &ParseAllCycleState,
+    ok: bool,
+) -> bool {
     if ok {
         page.parseAllFailCount = 0;
         mark_done_in_cycle(page, cycle);
@@ -115,7 +131,13 @@ pub fn note_attempt(tracker: &str, page: &mut TaskParse, cycle: &ParseAllCycleSt
     }
     page.parseAllFailCount = 0;
     mark_done_in_cycle(page, cycle);
-    parser_log::write(tracker, format!("ParseAll skip slot page={} after {DEFAULT_FAIL_BUDGET} failures", page.page));
+    parser_log::write(
+        tracker,
+        format!(
+            "ParseAll skip slot page={} after {DEFAULT_FAIL_BUDGET} failures",
+            page.page
+        ),
+    );
     true
 }
 
@@ -128,7 +150,10 @@ pub fn create_cycle(fingerprint: &str, map_count: i64) -> ParseAllCycleState {
     }
 }
 
-fn migrate_today_stamps<'a>(pages: impl Iterator<Item = &'a mut TaskParse>, cycle: &ParseAllCycleState) {
+fn migrate_today_stamps<'a>(
+    pages: impl Iterator<Item = &'a mut TaskParse>,
+    cycle: &ParseAllCycleState,
+) {
     let today = chrono::Local::now().date_naive();
     for p in pages {
         if p.updateTime.with_timezone(&chrono::Local).date_naive() == today {
@@ -138,7 +163,13 @@ fn migrate_today_stamps<'a>(pages: impl Iterator<Item = &'a mut TaskParse>, cycl
 }
 
 /// Load or rotate the cycle for a full ParseAllTask run.
-pub fn begin_full_cycle<'a, I>(cycle_path: &str, fingerprint: &str, map_count: i64, pages: I, rotate_if_complete: bool) -> ParseAllCycleState
+pub fn begin_full_cycle<'a, I>(
+    cycle_path: &str,
+    fingerprint: &str,
+    map_count: i64,
+    pages: I,
+    rotate_if_complete: bool,
+) -> ParseAllCycleState
 where
     I: Iterator<Item = &'a mut TaskParse>,
 {
@@ -151,7 +182,10 @@ where
     };
     state.MapFingerprint = Some(fingerprint.to_string());
     state.MapCount = map_count;
-    let pending = pages.iter().filter(|p| is_pending_in_cycle(p, &state)).count();
+    let pending = pages
+        .iter()
+        .filter(|p| is_pending_in_cycle(p, &state))
+        .count();
     if rotate_if_complete && pending == 0 {
         let state = create_cycle(fingerprint, map_count);
         save_state(cycle_path, &state);
@@ -162,7 +196,12 @@ where
 }
 
 /// Load active cycle for ParseLatest (no rotation).
-pub fn load_active_cycle<'a, I>(cycle_path: &str, fingerprint: &str, map_count: i64, pages: I) -> ParseAllCycleState
+pub fn load_active_cycle<'a, I>(
+    cycle_path: &str,
+    fingerprint: &str,
+    map_count: i64,
+    pages: I,
+) -> ParseAllCycleState
 where
     I: Iterator<Item = &'a mut TaskParse>,
 {
@@ -178,7 +217,12 @@ where
     state
 }
 
-pub fn persist_after_page<T: Serialize + ?Sized>(cycle_path: &str, cycle: Option<&ParseAllCycleState>, task_parse_path: &str, task_parse: &T) {
+pub fn persist_after_page<T: Serialize + ?Sized>(
+    cycle_path: &str,
+    cycle: Option<&ParseAllCycleState>,
+    task_parse_path: &str,
+    task_parse: &T,
+) {
     let _ = write_json_atomic(task_parse_path, task_parse);
     if let Some(c) = cycle {
         save_state(cycle_path, c);
@@ -208,15 +252,26 @@ pub fn format_start_log(cycle: &ParseAllCycleState, pending: i64, total: i64) ->
     )
 }
 
-pub fn format_cancel_log(cycle: Option<&ParseAllCycleState>, pending_left: i64, total: i64) -> String {
-    let map = cycle.map(|c| c.MapCount).filter(|m| *m > 0).unwrap_or(total);
-    let cycle_part = cycle.filter(|c| !c.CycleId.is_empty()).map(|c| format!(" cycle={}", c.CycleId)).unwrap_or_default();
+pub fn format_cancel_log(
+    cycle: Option<&ParseAllCycleState>,
+    pending_left: i64,
+    total: i64,
+) -> String {
+    let map = cycle
+        .map(|c| c.MapCount)
+        .filter(|m| *m > 0)
+        .unwrap_or(total);
+    let cycle_part = cycle
+        .filter(|c| !c.CycleId.is_empty())
+        .map(|c| format!(" cycle={}", c.CycleId))
+        .unwrap_or_default();
     format!("pending left={pending_left}/{map}{cycle_part}")
 }
 
 /// All TaskParse slots from a flat or nested taskParse JSON file.
 pub fn load_task_parse_pages(slug: &str) -> Vec<TaskParse> {
-    let Some(v) = super::read_json_file::<serde_json::Value>(&task_parse_path_for_tracker(slug)) else {
+    let Some(v) = super::read_json_file::<serde_json::Value>(&task_parse_path_for_tracker(slug))
+    else {
         return Vec::new();
     };
     flatten_task_parse_value(&v)
@@ -224,7 +279,9 @@ pub fn load_task_parse_pages(slug: &str) -> Vec<TaskParse> {
 
 pub fn flatten_task_parse_value(v: &serde_json::Value) -> Vec<TaskParse> {
     let mut list = Vec::new();
-    let Some(root) = v.as_object() else { return list };
+    let Some(root) = v.as_object() else {
+        return list;
+    };
     let add = |list: &mut Vec<TaskParse>, arr: &Vec<serde_json::Value>| {
         for item in arr {
             if let Ok(p) = serde_json::from_value::<TaskParse>(item.clone()) {
@@ -250,7 +307,11 @@ pub fn flatten_task_parse_value(v: &serde_json::Value) -> Vec<TaskParse> {
 pub fn read_cycle_progress(slug: &str) -> (Option<ParseAllCycleState>, i64, i64) {
     let pages = load_task_parse_pages(slug);
     let cycle = load_state(&cycle_path_for_tracker(slug));
-    let map_count = cycle.as_ref().map(|c| c.MapCount).filter(|m| *m > 0).unwrap_or(pages.len() as i64);
+    let map_count = cycle
+        .as_ref()
+        .map(|c| c.MapCount)
+        .filter(|m| *m > 0)
+        .unwrap_or(pages.len() as i64);
     let pending = match &cycle {
         None => pages.len() as i64,
         Some(c) => count_pending_in_cycle(pages.iter(), c),
@@ -267,7 +328,13 @@ pub fn has_pending_work(slug: &str) -> bool {
 pub fn begin_flat_full_run(slug: &str, task_parse: &mut TaskMap) -> (ParseAllCycleState, i64, i64) {
     let fp = compute_fingerprint(&flat_map_keys(task_parse));
     let count = task_parse.values().map(|v| v.len()).sum::<usize>() as i64;
-    let cycle = begin_full_cycle(&cycle_path_for_tracker(slug), &fp, count, task_parse.values_mut().flat_map(|v| v.iter_mut()), true);
+    let cycle = begin_full_cycle(
+        &cycle_path_for_tracker(slug),
+        &fp,
+        count,
+        task_parse.values_mut().flat_map(|v| v.iter_mut()),
+        true,
+    );
     let pending = count_pending_in_cycle(task_parse.values().flat_map(|v| v.iter()), &cycle);
     (cycle, count, pending)
 }
@@ -275,25 +342,58 @@ pub fn begin_flat_full_run(slug: &str, task_parse: &mut TaskMap) -> (ParseAllCyc
 pub fn load_flat_active_cycle(slug: &str, task_parse: &mut TaskMap) -> ParseAllCycleState {
     let fp = compute_fingerprint(&flat_map_keys(task_parse));
     let count = task_parse.values().map(|v| v.len()).sum::<usize>() as i64;
-    load_active_cycle(&cycle_path_for_tracker(slug), &fp, count, task_parse.values_mut().flat_map(|v| v.iter_mut()))
+    load_active_cycle(
+        &cycle_path_for_tracker(slug),
+        &fp,
+        count,
+        task_parse.values_mut().flat_map(|v| v.iter_mut()),
+    )
 }
 
-pub fn begin_nested_full_run(slug: &str, task_parse: &mut NestedTaskMap) -> (ParseAllCycleState, i64, i64) {
+pub fn begin_nested_full_run(
+    slug: &str,
+    task_parse: &mut NestedTaskMap,
+) -> (ParseAllCycleState, i64, i64) {
     let fp = compute_fingerprint(&nested_map_keys(task_parse));
-    let count = task_parse.values().flat_map(|m| m.values()).map(|v| v.len()).sum::<usize>() as i64;
+    let count = task_parse
+        .values()
+        .flat_map(|m| m.values())
+        .map(|v| v.len())
+        .sum::<usize>() as i64;
     let cycle = begin_full_cycle(
         &cycle_path_for_tracker(slug),
         &fp,
         count,
-        task_parse.values_mut().flat_map(|m| m.values_mut()).flat_map(|v| v.iter_mut()),
+        task_parse
+            .values_mut()
+            .flat_map(|m| m.values_mut())
+            .flat_map(|v| v.iter_mut()),
         true,
     );
-    let pending = count_pending_in_cycle(task_parse.values().flat_map(|m| m.values()).flat_map(|v| v.iter()), &cycle);
+    let pending = count_pending_in_cycle(
+        task_parse
+            .values()
+            .flat_map(|m| m.values())
+            .flat_map(|v| v.iter()),
+        &cycle,
+    );
     (cycle, count, pending)
 }
 
 pub fn load_nested_active_cycle(slug: &str, task_parse: &mut NestedTaskMap) -> ParseAllCycleState {
     let fp = compute_fingerprint(&nested_map_keys(task_parse));
-    let count = task_parse.values().flat_map(|m| m.values()).map(|v| v.len()).sum::<usize>() as i64;
-    load_active_cycle(&cycle_path_for_tracker(slug), &fp, count, task_parse.values_mut().flat_map(|m| m.values_mut()).flat_map(|v| v.iter_mut()))
+    let count = task_parse
+        .values()
+        .flat_map(|m| m.values())
+        .map(|v| v.len())
+        .sum::<usize>() as i64;
+    load_active_cycle(
+        &cycle_path_for_tracker(slug),
+        &fp,
+        count,
+        task_parse
+            .values_mut()
+            .flat_map(|m| m.values_mut())
+            .flat_map(|v| v.iter_mut()),
+    )
 }

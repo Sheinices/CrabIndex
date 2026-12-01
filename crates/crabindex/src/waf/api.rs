@@ -25,7 +25,8 @@ const DEFAULT_LIMIT: usize = 200;
 /// Longest accepted ban / rule lifetime (10 years).
 const MAX_MINUTES: i64 = 10 * 365 * 24 * 60;
 const MAX_COMMENT: usize = 200;
-const LIST_EXPECTED: &str = "list: blacklist, whitelist, domainBlacklist or domainWhitelist expected";
+const LIST_EXPECTED: &str =
+    "list: blacklist, whitelist, domainBlacklist or domainWhitelist expected";
 const BOT_LIST_EXPECTED: &str = "list: botBlocked or botAllowed expected";
 /// Rows of `GET waf/bots`.
 const MAX_BOT_ROWS: usize = 500;
@@ -37,7 +38,9 @@ enum AnyList {
 }
 
 fn parse_list(s: &str) -> Option<AnyList> {
-    ListKind::parse(s).map(AnyList::Ip).or_else(|| DomainKind::parse(s).map(AnyList::Domain))
+    ListKind::parse(s)
+        .map(AnyList::Ip)
+        .or_else(|| DomainKind::parse(s).map(AnyList::Domain))
 }
 
 /// A domain rule accepted for `kind`: builtin blocked domains can be neither allowed nor
@@ -46,8 +49,12 @@ pub fn domain_rule(kind: DomainKind, value: &str) -> Result<String, String> {
     let d = domains::parse_rule(value)?;
     if let Some(b) = domains::builtin_blocked(&d) {
         return Err(match kind {
-            DomainKind::Whitelist if b == d => format!("{d} заблокирован встроенным списком и не может быть разрешён"),
-            DomainKind::Whitelist => format!("{d} (поддомен {b}) заблокирован встроенным списком и не может быть разрешён"),
+            DomainKind::Whitelist if b == d => {
+                format!("{d} заблокирован встроенным списком и не может быть разрешён")
+            }
+            DomainKind::Whitelist => format!(
+                "{d} (поддомен {b}) заблокирован встроенным списком и не может быть разрешён"
+            ),
             DomainKind::Blacklist => format!("{d} уже заблокирован встроенным списком"),
         });
     }
@@ -55,15 +62,25 @@ pub fn domain_rule(kind: DomainKind, value: &str) -> Result<String, String> {
 }
 
 fn query_map(raw: Option<&str>) -> Vec<(String, String)> {
-    raw.map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()).unwrap_or_default()
+    raw.map(|q| {
+        url::form_urlencoded::parse(q.as_bytes())
+            .into_owned()
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn param<'a>(q: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    q.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    q.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
 }
 
 fn limit(q: &[(String, String)], max: usize) -> usize {
-    param(q, "limit").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(DEFAULT_LIMIT).clamp(1, max)
+    param(q, "limit")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_LIMIT)
+        .clamp(1, max)
 }
 
 fn ok() -> Response {
@@ -71,15 +88,23 @@ fn ok() -> Response {
 }
 
 fn bad(msg: impl Into<String>) -> Response {
-    json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": msg.into() }))
+    json_response(
+        StatusCode::BAD_REQUEST,
+        json!({ "ok": false, "error": msg.into() }),
+    )
 }
 
 fn not_found() -> Response {
-    json_response(StatusCode::NOT_FOUND, json!({ "ok": false, "error": "not found" }))
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({ "ok": false, "error": "not found" }),
+    )
 }
 
 async fn body_json(req: Request) -> Result<Value, Response> {
-    let bytes = axum::body::to_bytes(req.into_body(), MAX_BODY).await.map_err(|_| bad("body too large"))?;
+    let bytes = axum::body::to_bytes(req.into_body(), MAX_BODY)
+        .await
+        .map_err(|_| bad("body too large"))?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad("invalid JSON body"))?;
     if !v.is_object() {
         return Err(bad("invalid JSON body"));
@@ -91,9 +116,17 @@ async fn body_json(req: Request) -> Result<Value, Response> {
 fn int_field(v: &Value, name: &str) -> Result<Option<i64>, String> {
     match &v[name] {
         Value::Null => Ok(None),
-        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)).map(Some).ok_or(format!("{name}: integer expected")),
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+            .map(Some)
+            .ok_or(format!("{name}: integer expected")),
         Value::String(s) if s.trim().is_empty() => Ok(None),
-        Value::String(s) => s.trim().parse::<i64>().map(Some).map_err(|_| format!("{name}: integer expected")),
+        Value::String(s) => s
+            .trim()
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| format!("{name}: integer expected")),
         _ => Err(format!("{name}: integer expected")),
     }
 }
@@ -140,7 +173,10 @@ pub async fn handle(req: Request, sub: &str) -> Response {
                 m.insert("enabled".into(), json!(c.waf.enable));
                 m.insert("logRequests".into(), json!(c.waf.logRequests));
                 // media clients caught by a ban / rate limit / trap in the window
-                m.insert("affectedClients".into(), Value::Array(WAF.stats.affected_clients(now, window)));
+                m.insert(
+                    "affectedClients".into(),
+                    Value::Array(WAF.stats.affected_clients(now, window)),
+                );
             }
             json_response(StatusCode::OK, v)
         }
@@ -191,7 +227,9 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             let removed = match param(&q, "list").and_then(parse_list) {
                 None => return bad(LIST_EXPECTED),
                 Some(AnyList::Ip(kind)) => {
-                    let Some(net) = param(&q, "value").and_then(IpNet::parse) else { return bad("value: invalid IP address or CIDR") };
+                    let Some(net) = param(&q, "value").and_then(IpNet::parse) else {
+                        return bad("value: invalid IP address or CIDR");
+                    };
                     WAF.remove_rule(kind, net)
                 }
                 Some(AnyList::Domain(kind)) => {
@@ -200,7 +238,9 @@ pub async fn handle(req: Request, sub: &str) -> Response {
                         Err(e) => return bad(e),
                     };
                     if BUILTIN_BLOCKED_DOMAINS.contains(&d.as_str()) {
-                        return bad(format!("{d} входит во встроенный список и не может быть удалён"));
+                        return bad(format!(
+                            "{d} входит во встроенный список и не может быть удалён"
+                        ));
                     }
                     WAF.remove_domain(kind, &d)
                 }
@@ -226,7 +266,9 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             }
         }
         (Method::DELETE, "ban") => {
-            let Some(ip) = param(&q, "ip").and_then(|s| s.trim().parse::<IpAddr>().ok()) else { return bad("ip: invalid IP address") };
+            let Some(ip) = param(&q, "ip").and_then(|s| s.trim().parse::<IpAddr>().ok()) else {
+                return bad("ip: invalid IP address");
+            };
             if !WAF.unban(ip) {
                 return not_found();
             }
@@ -244,9 +286,14 @@ pub async fn handle(req: Request, sub: &str) -> Response {
                 Err(r) => return r,
             };
             let Some(c) = Category::parse(str_field(&v, "id")) else {
-                return bad(format!("id: {} expected", Category::ALL.map(Category::id).join(", ")));
+                return bad(format!(
+                    "id: {} expected",
+                    Category::ALL.map(Category::id).join(", ")
+                ));
             };
-            let Some(block) = v["block"].as_bool() else { return bad("block: true or false expected") };
+            let Some(block) = v["block"].as_bool() else {
+                return bad("block: true or false expected");
+            };
             if WAF.set_bot_category(c, block) {
                 save_in_background();
             }
@@ -266,7 +313,9 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             }
         }
         (Method::DELETE, "bots/rules") => {
-            let Some(kind) = param(&q, "list").and_then(BotList::parse) else { return bad(BOT_LIST_EXPECTED) };
+            let Some(kind) = param(&q, "list").and_then(BotList::parse) else {
+                return bad(BOT_LIST_EXPECTED);
+            };
             let value = param(&q, "value").unwrap_or("").trim();
             if value.is_empty() {
                 return bad("value: required");
@@ -282,7 +331,9 @@ pub async fn handle(req: Request, sub: &str) -> Response {
                 Ok(v) => v,
                 Err(r) => return r,
             };
-            let Some(disallow) = v["disallow"].as_bool() else { return bad("disallow: true or false expected") };
+            let Some(disallow) = v["disallow"].as_bool() else {
+                return bad("disallow: true or false expected");
+            };
             if WAF.set_robots_disallow(disallow) {
                 save_in_background();
             }
@@ -292,7 +343,12 @@ pub async fn handle(req: Request, sub: &str) -> Response {
     }
 }
 
-fn expiry(v: &Value, name: &str, now: DateTime<Utc>, required: bool) -> Result<Option<DateTime<Utc>>, String> {
+fn expiry(
+    v: &Value,
+    name: &str,
+    now: DateTime<Utc>,
+    required: bool,
+) -> Result<Option<DateTime<Utc>>, String> {
     match int_field(v, name)? {
         None | Some(0) if !required => Ok(None),
         None => Err(format!("{name}: required")),
@@ -307,7 +363,13 @@ pub fn add_rule(v: &Value, you: Option<IpAddr>, now: DateTime<Utc>) -> Result<()
         AnyList::Domain(kind) => {
             let d = domain_rule(kind, str_field(v, "value"))?;
             let expires = expiry(v, "expiresMinutes", now, false)?;
-            WAF.upsert_domain(kind, d, clip(str_field(v, "comment"), MAX_COMMENT), expires, now);
+            WAF.upsert_domain(
+                kind,
+                d,
+                clip(str_field(v, "comment"), MAX_COMMENT),
+                expires,
+                now,
+            );
             return Ok(());
         }
     };
@@ -316,7 +378,13 @@ pub fn add_rule(v: &Value, you: Option<IpAddr>, now: DateTime<Utc>) -> Result<()
     if kind == ListKind::Blacklist {
         self_protection(&net, you)?;
     }
-    WAF.upsert_rule(kind, net, clip(str_field(v, "comment"), MAX_COMMENT), expires, now);
+    WAF.upsert_rule(
+        kind,
+        net,
+        clip(str_field(v, "comment"), MAX_COMMENT),
+        expires,
+        now,
+    );
     Ok(())
 }
 
@@ -324,7 +392,13 @@ pub fn add_bot_rule(v: &Value, now: DateTime<Utc>) -> Result<(), String> {
     let kind = BotList::parse(str_field(v, "list")).ok_or(BOT_LIST_EXPECTED)?;
     let value = bots::parse_rule(str_field(v, "value"))?;
     let expires = expiry(v, "expiresMinutes", now, false)?;
-    WAF.upsert_bot(kind, value, clip(str_field(v, "comment"), MAX_COMMENT), expires, now);
+    WAF.upsert_bot(
+        kind,
+        value,
+        clip(str_field(v, "comment"), MAX_COMMENT),
+        expires,
+        now,
+    );
     Ok(())
 }
 
@@ -333,7 +407,11 @@ fn bots_overview(now: DateTime<Utc>) -> Value {
     let rows = WAF.stats.bots.aggregates();
     let totals = WAF.stats.bots.category_totals();
     let rules = WAF.snapshot(now);
-    let blocked_cats: Vec<Category> = rules.bot_block_categories.iter().filter_map(|c| Category::parse(c)).collect();
+    let blocked_cats: Vec<Category> = rules
+        .bot_block_categories
+        .iter()
+        .filter_map(|c| Category::parse(c))
+        .collect();
     let categories: Vec<Value> = Category::ALL
         .iter()
         .enumerate()
@@ -353,7 +431,10 @@ fn bots_overview(now: DateTime<Utc>) -> Value {
         .iter()
         .take(MAX_BOT_ROWS)
         .map(|a| {
-            let hit = bots::BotHit { category: a.category, name: a.name.clone() };
+            let hit = bots::BotHit {
+                category: a.category,
+                name: a.name.clone(),
+            };
             let mut v = bots::bot_json(a);
             v["status"] = json!(WAF.bot_status(&hit, &a.samples, now));
             v
@@ -380,7 +461,9 @@ fn bots_overview(now: DateTime<Utc>) -> Value {
 }
 
 pub fn add_ban(v: &Value, you: Option<IpAddr>, now: DateTime<Utc>) -> Result<(), String> {
-    let net = IpNet::parse(str_field(v, "ip")).filter(IpNet::is_host).ok_or("ip: invalid IP address")?;
+    let net = IpNet::parse(str_field(v, "ip"))
+        .filter(IpNet::is_host)
+        .ok_or("ip: invalid IP address")?;
     let expires = expiry(v, "minutes", now, true)?.ok_or("minutes: required")?;
     self_protection(&net, you)?;
     let reason = match str_field(v, "reason") {
@@ -391,12 +474,27 @@ pub fn add_ban(v: &Value, you: Option<IpAddr>, now: DateTime<Utc>) -> Result<(),
     Ok(())
 }
 
-fn ips(cfg: &crab_core::config::WafSettings, q: &[(String, String)], now: DateTime<Utc>) -> Vec<Value> {
+fn ips(
+    cfg: &crab_core::config::WafSettings,
+    q: &[(String, String)],
+    now: DateTime<Utc>,
+) -> Vec<Value> {
     let mut rows = WAF.stats.ip_aggregates();
-    match param(q, "sort").map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("blocked") => rows.sort_by(|a, b| b.1.blocked.cmp(&a.1.blocked).then_with(|| b.1.requests.cmp(&a.1.requests))),
+    match param(q, "sort")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("blocked") => rows.sort_by(|a, b| {
+            b.1.blocked
+                .cmp(&a.1.blocked)
+                .then_with(|| b.1.requests.cmp(&a.1.requests))
+        }),
         Some("lastseen") => rows.sort_by(|a, b| b.1.last_seen.cmp(&a.1.last_seen)),
-        _ => rows.sort_by(|a, b| b.1.requests.cmp(&a.1.requests).then_with(|| b.1.last_seen.cmp(&a.1.last_seen))),
+        _ => rows.sort_by(|a, b| {
+            b.1.requests
+                .cmp(&a.1.requests)
+                .then_with(|| b.1.last_seen.cmp(&a.1.last_seen))
+        }),
     }
     rows.truncate(limit(q, MAX_IPS));
     rows.into_iter()

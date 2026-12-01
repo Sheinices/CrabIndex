@@ -34,7 +34,10 @@ fn parse_listing_html_movie_fixture_has_inline_magnets() {
     for t in &items {
         assert_eq!(t.trackerName, "korsars");
         assert_eq!(t.types, vec!["movie".to_string()]);
-        assert!(t.url.to_lowercase().starts_with(&format!("{HOST}/viewtopic.php?t=")));
+        assert!(t
+            .url
+            .to_lowercase()
+            .starts_with(&format!("{HOST}/viewtopic.php?t=")));
         assert!(!t.name.trim().is_empty());
         assert!(!t.title.trim().is_empty());
         assert!(t.magnet.to_lowercase().starts_with("magnet:?xt=urn:btih:"));
@@ -61,7 +64,10 @@ fn parse_listing_html_cartoon_fixture_emits_both_types() {
     let html = support::read("Korsars/listing_cartoon.html");
     let items = parser::parse_listing_html(&html, "43", HOST);
     for t in &items {
-        assert_eq!(t.types, vec!["multfilm".to_string(), "multserial".to_string()]);
+        assert_eq!(
+            t.types,
+            vec!["multfilm".to_string(), "multserial".to_string()]
+        );
     }
 }
 
@@ -84,40 +90,80 @@ fn prune_pages_beyond_max_drops_ghost_tail() {
 
 #[test]
 fn looks_like_login_form_detects_session_expiry() {
-    assert!(parser::looks_like_login_form(r#"<form><input name="login_username" /><input name="login_password" /></form>"#));
-    assert!(!parser::looks_like_login_form(r#"<a id="tt-1"><b>Title</b></a><input name="login_username" />"#));
+    assert!(parser::looks_like_login_form(
+        r#"<form><input name="login_username" /><input name="login_password" /></form>"#
+    ));
+    assert!(!parser::looks_like_login_form(
+        r#"<a id="tt-1"><b>Title</b></a><input name="login_username" />"#
+    ));
 }
 
 #[test]
 fn parse_title_shapes() {
     let cases: &[(&str, &str, &str, i32)] = &[
-        ("Игра престолов / Game of Thrones / Game of Thrones [S01] (2011) WEB-DL", "Игра престолов", "Game of Thrones", 2011),
-        ("Во все тяжкие / Breaking Bad [S01-05] (2008) BDRip", "Во все тяжкие", "Breaking Bad", 2008),
+        (
+            "Игра престолов / Game of Thrones / Game of Thrones [S01] (2011) WEB-DL",
+            "Игра престолов",
+            "Game of Thrones",
+            2011,
+        ),
+        (
+            "Во все тяжкие / Breaking Bad [S01-05] (2008) BDRip",
+            "Во все тяжкие",
+            "Breaking Bad",
+            2008,
+        ),
         ("Чернобыль [S01] (2019) WEBRip", "Чернобыль", "", 2019),
-        ("Матрица / The Matrix / Matrix (1999) BDRemux", "Матрица", "Matrix", 1999),
-        ("Начало / Inception (2010) BDRip 1080p", "Начало", "Inception", 2010),
+        (
+            "Матрица / The Matrix / Matrix (1999) BDRemux",
+            "Матрица",
+            "Matrix",
+            1999,
+        ),
+        (
+            "Начало / Inception (2010) BDRip 1080p",
+            "Начало",
+            "Inception",
+            2010,
+        ),
         ("Солярис (1972) DVDRip", "Солярис", "", 1972),
     ];
     for (title, name, orig, year) in cases {
         let (n, o, y) = parser::parse_title(title);
-        assert_eq!((n.as_str(), o.as_str(), y), (*name, *orig, *year), "{title}");
+        assert_eq!(
+            (n.as_str(), o.as_str(), y),
+            (*name, *orig, *year),
+            "{title}"
+        );
     }
 }
 
 #[test]
 fn first_token_title_fallback() {
-    assert_eq!(parser::first_token_title("Something [S01] (2020)"), "Something");
+    assert_eq!(
+        parser::first_token_title("Something [S01] (2020)"),
+        "Something"
+    );
     assert_eq!(parser::first_token_title("A / B (2020)"), "A");
 }
 
 #[test]
 fn parse_listing_date_moscow_to_utc() {
-    assert_eq!(parser::parse_listing_date("2026-07-23 08:56"), Utc.with_ymd_and_hms(2026, 7, 23, 5, 56, 0).unwrap());
+    assert_eq!(
+        parser::parse_listing_date("2026-07-23 08:56"),
+        Utc.with_ymd_and_hms(2026, 7, 23, 5, 56, 0).unwrap()
+    );
     assert!(crab_core::time::is_min(&parser::parse_listing_date("bad")));
 }
 
 #[test]
 fn forum_url_pages() {
-    assert_eq!(parser::forum_url("https://h/", "282", 0), "https://h/viewforum.php?f=282");
-    assert_eq!(parser::forum_url("https://h", "282", 2), "https://h/viewforum.php?f=282&start=100");
+    assert_eq!(
+        parser::forum_url("https://h/", "282", 0),
+        "https://h/viewforum.php?f=282"
+    );
+    assert_eq!(
+        parser::forum_url("https://h", "282", 2),
+        "https://h/viewforum.php?f=282&start=100"
+    );
 }

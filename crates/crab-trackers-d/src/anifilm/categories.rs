@@ -12,14 +12,54 @@ pub struct AnifilmCategory {
 
 /// Categories in crawl order.
 pub const MAP: &[AnifilmCategory] = &[
-    AnifilmCategory { slug: "serials", types: &["anime"], full_max: 70, quick_max: 2 },
-    AnifilmCategory { slug: "ova", types: &["anime"], full_max: 32, quick_max: 2 },
-    AnifilmCategory { slug: "ona", types: &["anime"], full_max: 2, quick_max: 2 },
-    AnifilmCategory { slug: "movies", types: &["anime"], full_max: 17, quick_max: 2 },
-    AnifilmCategory { slug: "dorams", types: &["serial"], full_max: 10, quick_max: 2 },
-    AnifilmCategory { slug: "special", types: &["anime"], full_max: 5, quick_max: 2 },
-    AnifilmCategory { slug: "hentai", types: &["anime"], full_max: 5, quick_max: 2 },
-    AnifilmCategory { slug: "short-serials", types: &["anime"], full_max: 5, quick_max: 2 },
+    AnifilmCategory {
+        slug: "serials",
+        types: &["anime"],
+        full_max: 70,
+        quick_max: 2,
+    },
+    AnifilmCategory {
+        slug: "ova",
+        types: &["anime"],
+        full_max: 32,
+        quick_max: 2,
+    },
+    AnifilmCategory {
+        slug: "ona",
+        types: &["anime"],
+        full_max: 2,
+        quick_max: 2,
+    },
+    AnifilmCategory {
+        slug: "movies",
+        types: &["anime"],
+        full_max: 17,
+        quick_max: 2,
+    },
+    AnifilmCategory {
+        slug: "dorams",
+        types: &["serial"],
+        full_max: 10,
+        quick_max: 2,
+    },
+    AnifilmCategory {
+        slug: "special",
+        types: &["anime"],
+        full_max: 5,
+        quick_max: 2,
+    },
+    AnifilmCategory {
+        slug: "hentai",
+        types: &["anime"],
+        full_max: 5,
+        quick_max: 2,
+    },
+    AnifilmCategory {
+        slug: "short-serials",
+        types: &["anime"],
+        full_max: 5,
+        quick_max: 2,
+    },
 ];
 
 pub fn ids() -> impl Iterator<Item = &'static str> {

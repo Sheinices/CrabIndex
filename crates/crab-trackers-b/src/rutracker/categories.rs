@@ -307,7 +307,16 @@ const ROWS: &[Row] = &[
 /// Forum id → category metadata (insertion order preserved).
 pub static MAP: Lazy<IndexMap<&'static str, Category>> = Lazy::new(|| {
     ROWS.iter()
-        .map(|(id, types, kind, quick)| (*id, Category { types, title_kind: *kind, quick_parse: *quick }))
+        .map(|(id, types, kind, quick)| {
+            (
+                *id,
+                Category {
+                    types,
+                    title_kind: *kind,
+                    quick_parse: *quick,
+                },
+            )
+        })
         .collect()
 });
 
@@ -318,7 +327,10 @@ pub fn ids() -> Vec<&'static str> {
 
 /// Forum ids parsed by the hourly first-page cron.
 pub fn quick_parse_ids() -> Vec<&'static str> {
-    MAP.iter().filter(|(_, c)| c.quick_parse).map(|(k, _)| *k).collect()
+    MAP.iter()
+        .filter(|(_, c)| c.quick_parse)
+        .map(|(k, _)| *k)
+        .collect()
 }
 
 pub fn get(id: &str) -> Option<&'static Category> {

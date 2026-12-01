@@ -38,12 +38,20 @@ pub fn match_row(row: &str, pattern: &str, index: usize) -> String {
 
 /// [`match_row`] that also turns non-breaking spaces into plain spaces.
 pub fn match_row_nbsp(row: &str, pattern: &str, index: usize) -> String {
-    match_row(row, pattern, index).replace('\u{00a0}', " ").trim().to_string()
+    match_row(row, pattern, index)
+        .replace('\u{00a0}', " ")
+        .trim()
+        .to_string()
 }
 
 /// Fallback name: the title up to the first `[`, `/`, `(` or `|`.
 pub fn name_before_brackets(title: &str) -> String {
-    rx::split_i(title, r"(\[|\/|\(|\|)").into_iter().next().unwrap_or_default().trim().to_string()
+    rx::split_i(title, r"(\[|\/|\(|\|)")
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 /// Lenient integer parse (0 on failure).
@@ -102,7 +110,8 @@ pub fn took(start: Instant) -> String {
 }
 
 fn find_slot<'a>(map: &'a mut TaskMap, cat: &str, page: i32) -> Option<&'a mut TaskParse> {
-    map.get_mut(cat).and_then(|v| v.iter_mut().find(|x| x.page == page))
+    map.get_mut(cat)
+        .and_then(|v| v.iter_mut().find(|x| x.page == page))
 }
 
 /// Resumable full crawl over every pending slot of a flat task map.
@@ -128,10 +137,20 @@ where
         let (cyc, pending) = {
             let mut g = tasks.lock();
             let (cyc, map_count, pending_count) = cycle::begin_flat_full_run(tracker, &mut g);
-            parser_log::write(tracker, format!("ParseAllTask start {}", cycle::format_start_log(&cyc, pending_count, map_count)));
+            parser_log::write(
+                tracker,
+                format!(
+                    "ParseAllTask start {}",
+                    cycle::format_start_log(&cyc, pending_count, map_count)
+                ),
+            );
             let pending: Vec<(String, i32)> = g
                 .iter()
-                .flat_map(|(k, v)| v.iter().filter(|p| cycle::is_pending_in_cycle(p, &cyc)).map(move |p| (k.clone(), p.page)))
+                .flat_map(|(k, v)| {
+                    v.iter()
+                        .filter(|p| cycle::is_pending_in_cycle(p, &cyc))
+                        .map(move |p| (k.clone(), p.page))
+                })
                 .collect();
             (cyc, pending)
         };
@@ -152,7 +171,14 @@ where
             }
             done += 1;
             trackers::report_progress(tracker, "ParseAllTask", done, total, Some(&cat), Some(page));
-            cycle::persist_after_page_if_needed(&cycle_path, Some(&cyc), task_path, &*g, done, total);
+            cycle::persist_after_page_if_needed(
+                &cycle_path,
+                Some(&cyc),
+                task_path,
+                &*g,
+                done,
+                total,
+            );
         }
         Ok::<(), anyhow::Error>(())
     };
@@ -200,7 +226,8 @@ where
 
         for (cat, ps) in plan {
             for page in ps {
-                trackers::yield_to_hourly_parse_and_throttle(lock, tracker, delay_ms(), &ct).await?;
+                trackers::yield_to_hourly_parse_and_throttle(lock, tracker, delay_ms(), &ct)
+                    .await?;
                 let res = parse_page(cat.clone(), page, ct.clone()).await?;
                 trackers::note_request(tracker);
                 if res {
@@ -214,7 +241,10 @@ where
 
         persist(task_path, &*tasks.lock());
         cycle::save_state(&cycle::cycle_path_for_tracker(tracker), &cyc);
-        parser_log::write(tracker, format!("ParseLatest completed successfully (took {}s)", took(sw)));
+        parser_log::write(
+            tracker,
+            format!("ParseLatest completed successfully (took {}s)", took(sw)),
+        );
         Ok::<(), Cancelled>(())
     };
     if let Err(e) = run.await {
@@ -245,7 +275,9 @@ where
         groups.entry(key).or_default().push(t);
     }
     for (key, list) in groups {
-        let w = fdb::open_write(&key);
+        let Some(w) = fdb::open_write(&key) else {
+            continue;
+        };
         for t in list {
             let url = t.as_ref().url.clone();
             let cached = w.with_db(|db| db.get(&url).cloned());
@@ -282,5 +314,7 @@ pub async fn recycle_session(host: &str) {
 
 /// Lenient integer query value: missing or unparsable → `default`.
 pub fn q_i32(q: &HashMap<String, String>, name: &str, default: i32) -> i32 {
-    q.get(name).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    q.get(name)
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default)
 }
