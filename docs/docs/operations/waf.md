@@ -105,7 +105,9 @@ waf:
 
 Эти домены зашиты в программу и блокируются всегда (`403`, причина `domain`) - для всех клиентов, кроме localhost, в том числе для IP из белого списка и локальной сети:
 
-`ndst.pw`, `diskstation.me`, `krilzov.it`, `myds.me`, `lampa.stream`, `bylampa.online`, `abhq.ru`, `abmsx.tech`, `akter.black`, `lampa.click`, `lampa.land`, `lampa1.ru`, `line.pm`, `nnmtv.pw`, `tvigl.info`, `uspeh.sbs`, `usph.xyz`, `xabb.ru`, `kinohub.uk`, `zoominfo.com`, `my.lampa.qzz.io`, `lampaua.mooo.com`, `siaivo.isroot.in`, `beta.l-vid.online`
+`ndst.pw`, `diskstation.me`, `krilzov.it`, `myds.me`, `lampa.stream`, `bylampa.online`, `abhq.ru`, `abmsx.tech`, `akter.black`,
+`lampa.click`, `lampa.land`, `lampa.run`, `lampa1.ru`, `line.pm`, `nnmtv.pw`, `tvigl.info`, `uspeh.sbs`, `usph.xyz`, `xabb.ru`,
+`kinohub.uk`, `zoominfo.com`, `my.lampa.qzz.io`, `lampaua.mooo.com`, `siaivo.isroot.in`, `beta.l-vid.online`, `siaivo.github.io`, `lmp.pp.ua`, `cinema.msxplayer.ru`.
 
 :::warning[Внимание]
 Встроенный список нельзя изменить, отключить или обойти через админ-панель, `Data/waf.json` или `init.yaml`: добавить такой домен (или его поддомен) в белый список доменов нельзя, удалить из списка - тоже. Изменить его можно только правкой исходного кода (`crates/crabindex/src/waf/domains.rs`) и пересборкой.

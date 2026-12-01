@@ -22,6 +22,7 @@ pub const BUILTIN_BLOCKED_DOMAINS: &[&str] = &[
     "akter.black",
     "lampa.click",
     "lampa.land",
+    "lampa.run",
     "lampa1.ru",
     "line.pm",
     "nnmtv.pw",
@@ -38,6 +39,9 @@ pub const BUILTIN_BLOCKED_DOMAINS: &[&str] = &[
     // shared zones: only these sites and their subdomains
     "siaivo.isroot.in",
     "beta.l-vid.online",
+    "siaivo.github.io",
+    "lmp.pp.ua",
+    "cinema.msxplayer.ru",
 ];
 
 /// Longest domain name.
@@ -129,9 +133,34 @@ mod tests {
 
     #[test]
     fn builtin_list_is_lowercase_and_valid() {
-        assert_eq!(BUILTIN_BLOCKED_DOMAINS.len(), 24);
+        assert_eq!(BUILTIN_BLOCKED_DOMAINS.len(), 28);
         for d in BUILTIN_BLOCKED_DOMAINS {
             assert_eq!(parse_rule(d).as_deref(), Ok(*d));
+        }
+    }
+
+    #[test]
+    fn builtin_rules_cover_only_the_listed_sites_and_their_subdomains() {
+        for site in [
+            "siaivo.github.io",
+            "lmp.pp.ua",
+            "cinema.msxplayer.ru",
+            "lampa.run",
+        ] {
+            assert_eq!(builtin_blocked(site), Some(site));
+            assert_eq!(builtin_blocked(&format!("app.{site}")), Some(site));
+        }
+
+        for host in [
+            "github.io",
+            "other.github.io",
+            "pp.ua",
+            "other.pp.ua",
+            "msxplayer.ru",
+            "other.msxplayer.ru",
+            "notlampa.run",
+        ] {
+            assert_eq!(builtin_blocked(host), None, "{host}");
         }
     }
 

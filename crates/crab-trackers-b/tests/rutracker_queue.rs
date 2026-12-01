@@ -13,7 +13,7 @@ use crab_core::{fdb, time};
 use crab_trackers_b::rutracker;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const TRACKER: &str = "rutracker";
@@ -28,7 +28,8 @@ const FEED: &str = r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>tag:rto.feed
 #[derive(Default)]
 struct Source {
     paused: AtomicBool,
-    listings: AtomicUsize,
+    pause_next_listing: AtomicBool,
+    listings: Mutex<Vec<String>>,
     topics_ready: AtomicBool,
     feed_reads: AtomicUsize,
     limit_feed: AtomicBool,
@@ -92,11 +93,16 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
             get({
                 let source = source.clone();
                 move |Query(query): Query<HashMap<String, String>>| async move {
-                    source.listings.fetch_add(1, SeqCst);
-                    if query.get("f").map(String::as_str) == Some("842") {
-                        LISTING
+                    let cat = query.get("f").cloned().unwrap_or_default();
+                    source.listings.lock().unwrap().push(cat.clone());
+                    if source.pause_next_listing.swap(false, SeqCst) {
+                        source.paused.store(true, SeqCst);
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    if cat == "842" {
+                        LISTING.into_response()
                     } else {
-                        "Страница <b>1</b> из <b>1</b>"
+                        "Страница <b>1</b> из <b>1</b>".into_response()
                     }
                 }
             }),
@@ -167,7 +173,7 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     rutracker::parse_all_task(None, 1);
     wait_for_archive().await;
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 1);
-    let before = source.listings.load(SeqCst);
+    let before = source.listings.lock().unwrap().len();
     let failures = parse_status::snapshot()[TRACKER].consecutive_failures;
     source.paused.store(true, SeqCst);
     let api = serve(rutracker::router()).await;
@@ -181,14 +187,14 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     );
     rutracker::parse_all_task(None, 0);
     assert_eq!(client.get(&hourly).send().await.unwrap().status(), 200);
-    assert_eq!(source.listings.load(SeqCst), before);
+    assert_eq!(source.listings.lock().unwrap().len(), before);
     assert_eq!(slots()["842"][0].parseAllFailCount, 4);
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 1);
 
     source.topics_ready.store(true, SeqCst);
     source.paused.store(false, SeqCst);
     wait_for_archive().await;
-    assert_eq!(source.listings.load(SeqCst), before + 1);
+    assert_eq!(source.listings.lock().unwrap().len(), before + 1);
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 0);
     assert_eq!(slots()["842"][0].parseAllFailCount, 0);
 
@@ -232,6 +238,34 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
         assert_eq!(client.get(&hourly).send().await.unwrap().status(), 503);
     }
     assert_eq!(source.feed_reads.load(SeqCst), 5);
+
+    // A host pause on one page must leave the other forum a turn after the pause.
+    let start = source.listings.lock().unwrap().len();
+    source.pause_next_listing.store(true, SeqCst);
+    rutracker::parse_all_task(None, 0);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !trackers::get_active_jobs()
+            .iter()
+            .any(|job| job.tracker == TRACKER && job.current_category.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(source.paused.load(SeqCst));
+    assert_eq!(source.listings.lock().unwrap().len(), start + 1);
+    assert_eq!(cycle::read_cycle_progress(TRACKER).1, 2);
+
+    source.paused.store(false, SeqCst);
+    wait_for_archive().await;
+    let listings = source.listings.lock().unwrap();
+    let order = &listings[start..];
+    assert_eq!(order.len(), 3);
+    assert_ne!(order[0], order[1]);
+    assert_eq!(order[0], order[2]);
+    assert_eq!(cycle::read_cycle_progress(TRACKER).1, 0);
+
     std::env::set_current_dir(original).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }

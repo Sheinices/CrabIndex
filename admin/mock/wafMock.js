@@ -24,6 +24,7 @@ export const BUILTIN_DOMAINS = [
   'akter.black',
   'lampa.click',
   'lampa.land',
+  'lampa.run',
   'lampa1.ru',
   'line.pm',
   'nnmtv.pw',
@@ -31,9 +32,15 @@ export const BUILTIN_DOMAINS = [
   'uspeh.sbs',
   'usph.xyz',
   'xabb.ru',
+  'kinohub.uk',
+  'zoominfo.com',
+  'my.lampa.qzz.io',
   'lampaua.mooo.com',
   'siaivo.isroot.in',
   'beta.l-vid.online',
+  'siaivo.github.io',
+  'lmp.pp.ua',
+  'cinema.msxplayer.ru',
 ]
 
 const UA = {

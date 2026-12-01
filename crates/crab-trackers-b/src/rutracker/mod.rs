@@ -24,6 +24,7 @@ use crab_core::{conf, time};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Deserialize;
+use std::collections::VecDeque;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -301,7 +302,7 @@ async fn parse_all_inner(
         }
     };
 
-    let mut pending: Vec<(String, i32, i32)> = {
+    let mut pending: VecDeque<(String, i32, i32)> = {
         let map = TASK_PARSE.lock();
         let today = time::today_local();
         map.iter()
@@ -318,7 +319,9 @@ async fn parse_all_inner(
             .collect()
     };
     // A bad topic stays pending, but must not monopolize a limited or resumed run.
-    pending.sort_by_key(|(_, _, failures)| *failures);
+    pending
+        .make_contiguous()
+        .sort_by_key(|(_, _, failures)| *failures);
     if max_pages > 0 && pending.len() > max_pages as usize {
         pending.truncate(max_pages as usize);
     }
@@ -328,20 +331,17 @@ async fn parse_all_inner(
     let mut failed = 0;
     trackers::report_progress(TRACKER_NAME, "ParseAllTask", 0, total, None, None);
 
-    for (c, page, _) in pending {
-        let outcome = loop {
-            trackers::check(ct)?;
-            trackers::yield_to_hourly_parse_and_throttle(
-                &PARSE_LOCK,
-                TRACKER_NAME,
-                conf().Rutracker.parse_delay(),
-                ct,
-            )
-            .await?;
-            let outcome = parse_page(&c, page, ct, 0).await?;
-            let PageOutcome::Deferred(until) = outcome else {
-                break outcome;
-            };
+    while let Some((c, page, failures)) = pending.pop_front() {
+        trackers::check(ct)?;
+        trackers::yield_to_hourly_parse_and_throttle(
+            &PARSE_LOCK,
+            TRACKER_NAME,
+            conf().Rutracker.parse_delay(),
+            ct,
+        )
+        .await?;
+        let outcome = parse_page(&c, page, ct, 0).await?;
+        if let PageOutcome::Deferred(until) = outcome {
             persist_task_parse();
             trackers::report_progress(
                 TRACKER_NAME,
@@ -360,7 +360,11 @@ async fn parse_all_inner(
                 let wait_ms = (retry_at - Utc::now()).num_milliseconds().clamp(1, 30_000);
                 trackers::sleep(wait_ms as u64, ct).await?;
             }
-        };
+            // Once the host permits requests, give the other pending pages their turn.
+            pending.push_back((c, page, failures));
+            continue;
+        }
+
         let res = outcome == PageOutcome::Complete;
         if !res {
             failed += 1;
