@@ -22,7 +22,7 @@ docs/
 
 ## Предпросмотр
 
-Нужен Node.js 20+.
+Для сборки используются Node.js 26 LTS и npm 12.
 
 ```bash
 make docs-serve        # или: cd docs && npm ci && npm start

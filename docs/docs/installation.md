@@ -131,7 +131,7 @@ cd crabindex
 sudo scripts/install.sh
 ```
 
-Готового комплекта в репозитории нет, поэтому установщик соберёт его сам: поставит `gcc`, `pkg-config`, `git`, Rust (через rustup) и Node.js 22, соберёт сервер, сайт, админ-панель и документацию и установит. Сборка занимает 10-15 минут. Если нужен git, а его ещё нет: `apt install git` (Debian/Ubuntu) или `dnf install git`.
+Готового комплекта в репозитории нет, поэтому установщик соберёт его сам: поставит `gcc`, `pkg-config`, `git`, Rust (через rustup) и Node.js для сборки, подберёт npm по версии проекта, соберёт сервер, сайт, админ-панель и документацию и установит. Сборка занимает 10-15 минут. Если нужен git, а его ещё нет: `apt install git` (Debian/Ubuntu) или `dnf install git`.
 
 ### Из заранее собранного комплекта
 
@@ -219,7 +219,7 @@ sudo INSTALL_DIR=/srv/crabindex dist/install.sh             # другой ка�
 | `flock` (`util-linux`) | защита cron-заданий от наложения |
 | `ip`, `ss` (`iproute2`) | адрес сервера для ссылки на админ-панель, проверка занятости порта |
 
-Для сборки из исходников дополнительно: компилятор C и `make` (`build-essential`), `pkg-config`, `git`, Rust stable (rustup) и Node.js 20+ (на Debian/Ubuntu и RHEL-подобных - из репозитория NodeSource).
+Для сборки из исходников дополнительно: компилятор C и `make` (`build-essential`), `pkg-config`, `git`, Rust stable (rustup) и Node.js для сборки веб-интерфейса. На Debian/Ubuntu и RHEL-подобных системах установщик при необходимости ставит Node.js 26 из NodeSource.
 
 ```text
 $ sudo scripts/install.sh --check
@@ -391,7 +391,7 @@ $ sudo scripts/install.sh --check
 ### Требования
 
 - **Rust** stable через [rustup](https://rustup.rs);
-- **Node.js 22+** и npm - для сайта (`web/`), админ-панели (`admin/`) и документации (`docs/`);
+- **Node.js 26 LTS** и npm 12 - для сайта (`web/`), админ-панели (`admin/`) и документации (`docs/`);
 - `git`, `make`, `bash`.
 
 ### Шаги сборки

@@ -841,32 +841,45 @@ ensure_rust() {
   CARGO_BIN="$cargo"
 }
 
-node_major() {
-  command -v node >/dev/null 2>&1 || { echo 0; return; }
-  node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/'
+node_can_build_ui() {
+  command -v node >/dev/null 2>&1 || return 1
+  command -v npm >/dev/null 2>&1 || return 1
+  node -e '
+    const [major, minor, patch] = process.versions.node.split(".").map(Number)
+    const supported = major >= 26 ||
+      (major === 24 && minor >= 15) ||
+      (major === 22 && (minor > 22 || (minor === 22 && patch >= 2)))
+    process.exit(supported ? 0 : 1)
+  '
 }
 
 ensure_node() {
-  if [[ "$(node_major)" -ge 20 ]] && command -v npm >/dev/null 2>&1; then
-    return
+  local src="$1" npm_spec
+  if ! node_can_build_ui; then
+    info "$(t 'Установка Node.js для сборки веб-интерфейса' 'Installing Node.js to build the web UI')"
+    case "$PKG_MGR" in
+      apt-get)
+        curl -fsSL https://deb.nodesource.com/setup_26.x | bash - >/dev/null
+        pkg_install nodejs
+        ;;
+      dnf | yum)
+        curl -fsSL https://rpm.nodesource.com/setup_26.x | bash - >/dev/null
+        pkg_install nodejs
+        ;;
+      zypper) pkg_install nodejs26 npm26 ;;
+      pacman | apk) pkg_install nodejs npm ;;
+      *) die "$(t 'установите Node.js 26 и npm вручную' 'install Node.js 26 and npm manually')" ;;
+    esac
+    node_can_build_ui || die "$(t 'для сборки установите Node.js 26 и npm' 'install Node.js 26 and npm to build the web UI')"
   fi
-  info "$(t 'Установка Node.js 22 (нужен для сборки веб-интерфейса)' 'Installing Node.js 22 (needed to build the web UI)')"
-  case "$PKG_MGR" in
-    apt-get)
-      curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
-      pkg_install nodejs
-      ;;
-    dnf | yum)
-      curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - >/dev/null
-      pkg_install nodejs
-      ;;
-    zypper) pkg_install nodejs22 npm22 ;;
-    pacman) pkg_install nodejs npm ;;
-    apk) pkg_install nodejs npm ;;
-    *) die "$(t 'установите Node.js 20+ вручную' 'install Node.js 20+ manually')" ;;
-  esac
-  [[ "$(node_major)" -ge 20 ]] || die "$(t "нужен Node.js 20+, установлен $(node -v 2>/dev/null || echo 'нет')" \
-    "Node.js 20+ is required, installed: $(node -v 2>/dev/null || echo 'none')")"
+
+  npm_spec=$(node -p "require(process.argv[1]).packageManager || ''" "$src/web/package.json")
+  if [[ "$npm_spec" == npm@* && "$npm_spec" != "npm@$(npm --version)" ]]; then
+    WORK_DIR="${WORK_DIR:-$(mktemp -d)}"
+    info "$(t "Установка $npm_spec для сборки" "Installing $npm_spec for this build")"
+    npm install --global --prefix "$WORK_DIR/npm" --no-audit --no-fund "$npm_spec"
+    export PATH="$WORK_DIR/npm/bin:$PATH"
+  fi
 }
 
 build_from_source() { # sets BUNDLE to a freshly assembled bundle directory
@@ -888,7 +901,7 @@ build_from_source() { # sets BUNDLE to a freshly assembled bundle directory
   info "$(t 'Сборка сервера (cargo build --release, несколько минут)' 'Building the server (cargo build --release, a few minutes)')"
   (cd "$src" && "$CARGO_BIN" build --release --locked -p crabindex) || die "$(t 'сборка сервера не удалась' 'server build failed')"
   if [[ ! -f "$src/wwwroot/index.html" || ! -f "$src/wwwroot/admin/index.html" ]]; then
-    [[ "$SKIP_DEPS" -eq 0 ]] && ensure_node
+    [[ "$SKIP_DEPS" -eq 0 ]] && ensure_node "$src"
     info "$(t 'Сборка веб-интерфейса, админ-панели и документации' 'Building the web UI, admin panel and docs')"
     (cd "$src" && bash scripts/build-web-ui.sh) || die "$(t 'сборка веб-интерфейса не удалась' 'web UI build failed')"
   fi

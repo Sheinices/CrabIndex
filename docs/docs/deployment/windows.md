@@ -20,7 +20,7 @@
 ### Сборка
 
 ```bash
-# Rust: https://rustup.rs ; Node.js 22+: brew install node
+# Rust: https://rustup.rs ; Node.js 26 LTS: brew install node
 git clone https://github.com/sheinices/crabindex.git
 cd crabindex
 make dist            # dist/: crabindex, wwwroot/, Data/
@@ -70,7 +70,7 @@ launchd останавливает процесс сигналом SIGTERM - Fil
 ### Требования
 
 - Rust через [rustup-init.exe](https://rustup.rs) (toolchain `x86_64-pc-windows-msvc` и Build Tools for Visual Studio);
-- Node.js 22+ - если нужен веб-интерфейс;
+- Node.js 26 LTS - если нужен веб-интерфейс;
 - Git.
 
 ### Сборка

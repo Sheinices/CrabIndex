@@ -30,15 +30,24 @@ jobs:
     name: Web UI, admin panel, docs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/setup-node@v5
+      - name: Use Node.js 22 for tags predating .nvmrc
+        if: hashFiles('.nvmrc') == ''
+        run: echo 22 > .nvmrc
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+      - name: Set up npm for the tagged source
+        run: |
+          npm_spec=$(node -p "require('./web/package.json').packageManager || ''")
+          if [[ -n "$npm_spec" ]]; then
+            npm install --global "$npm_spec"
+          fi
       - name: Build wwwroot (web → admin → docs)
         run: bash scripts/build-web-ui.sh
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: wwwroot
           path: wwwroot
@@ -54,11 +63,11 @@ jobs:
         include:
           - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { name: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { name: macos-arm64, os: macos-14, target: aarch64-apple-darwin }
-          - { name: macos-x86_64, os: macos-14, target: x86_64-apple-darwin }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin }
           - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
           fetch-depth: 0
@@ -91,21 +100,23 @@ jobs:
         shell: bash
         run: cargo build --release --locked -p crabindex --target ${{ matrix.target }}
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: wwwroot
           path: wwwroot
 
       - name: Package
         shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           name="crabindex-${{ matrix.name }}"
           dir="dist/crabindex-${CRABINDEX_VERSION}-${{ matrix.name }}"
           mkdir -p "$dir/Data"
           ext=""
-          [[ "${{ matrix.target }}" == *windows* ]] && ext=".exe"
-          cp "target/${{ matrix.target }}/release/crabindex${ext}" "$dir/"
+          [[ "$RUST_TARGET" == *windows* ]] && ext=".exe"
+          cp "target/$RUST_TARGET/release/crabindex${ext}" "$dir/"
           cp -r wwwroot "$dir/wwwroot"
           cp Data/example.yaml Data/example.conf Data/crontab Data/run-job.sh "$dir/Data/"
           cp README.md LICENSE "$dir/"
@@ -119,7 +130,7 @@ jobs:
             echo "ASSET=dist/${name}.zip" >> "$GITHUB_ENV"
           fi
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: bundle-${{ matrix.name }}
           path: ${{ env.ASSET }}
@@ -131,7 +142,7 @@ jobs:
     if: always() && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: bundle-*
           path: assets
@@ -152,10 +163,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: bundle-linux-*
           path: bundles
@@ -173,14 +184,14 @@ jobs:
         run: |
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/crabindex" >> "$GITHUB_ENV"
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile.release

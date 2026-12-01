@@ -95,7 +95,7 @@ sudo crontab -u crabindex -l
 
 ```bash
 curl https://sh.rustup.rs -sSf | sh     # Rust
-# Node.js 22+ из пакетов дистрибутива или nodesource/nvm
+# Node.js 26 LTS из пакетов дистрибутива или NodeSource/nvm
 git clone https://github.com/sheinices/crabindex.git && cd crabindex
 make dist
 ```

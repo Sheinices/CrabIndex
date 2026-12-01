@@ -1,12 +1,16 @@
 # syntax=docker/dockerfile:1
 ARG RUST_VERSION=1
-ARG NODE_VERSION=22
+ARG NODE_VERSION=26.14.0
 ARG DEBIAN_VERSION=bookworm
+
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-${DEBIAN_VERSION}-slim AS node-build
+RUN --mount=type=bind,source=web/package.json,target=/tmp/web-package.json \
+    npm install --global --no-audit --no-fund "$(node -p "require('/tmp/web-package.json').packageManager")"
 
 ################################################################################
 # Stage 1 - public web UI (React → /web/dist, served from wwwroot/)
 ################################################################################
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-${DEBIAN_VERSION}-slim AS web
+FROM node-build AS web
 
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
@@ -20,7 +24,7 @@ RUN npm run build \
 ################################################################################
 # Stage 1a - admin panel (React → /src/wwwroot/admin, served at the admin path)
 ################################################################################
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-${DEBIAN_VERSION}-slim AS admin
+FROM node-build AS admin
 
 WORKDIR /src/admin
 COPY admin/package.json admin/package-lock.json ./
@@ -31,7 +35,7 @@ RUN npm run build && test -f /src/wwwroot/admin/index.html
 ################################################################################
 # Stage 1b - documentation (Docusaurus → /wwwroot/docs, served at /docs/)
 ################################################################################
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-${DEBIAN_VERSION}-slim AS docs
+FROM node-build AS docs
 
 WORKDIR /src/docs
 COPY docs/package.json docs/package-lock.json ./

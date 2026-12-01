@@ -93,7 +93,7 @@ pub fn openapi_json() -> Result<String, String> {
     yaml_to_json(&read_spec()?)
 }
 
-const SWAGGER_UI_VERSION: &str = "5";
+const SWAGGER_UI_VERSION: &str = "5.36.0";
 
 pub fn swagger_ui_html() -> String {
     format!(

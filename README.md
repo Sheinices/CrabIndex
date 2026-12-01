@@ -37,7 +37,7 @@
 - Готовые сборки: **Linux** x86_64 / arm64 (статические, musl), **macOS** Apple Silicon / Intel, **Windows** x64 и Docker-образ (amd64 + arm64) - см. [релизы](https://github.com/sheinices/crabindex/releases/latest)
 - Для продакшена рекомендуется Linux (systemd, cron); для полной базы - 10+ ГБ на диске
 - Для обхода Cloudflare (FlareSolverr) - от 2 ядер и 4 ГБ памяти, см. [требования](docs/docs/configuration/flaresolverr.md)
-- Сборка из исходников: **Rust** stable ([rustup](https://rustup.rs)) и **Node.js 22+** для веб-интерфейса
+- Для сборки из исходников нужны **Rust** stable ([rustup](https://rustup.rs)), **Node.js 26 LTS** и **npm 12**
 
 Внешних системных библиотек не требуется: TLS реализован на rustls.
 

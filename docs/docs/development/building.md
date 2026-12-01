@@ -5,8 +5,15 @@ CrabIndex - cargo workspace на Rust плюс два веб-приложени�
 ## Требования
 
 - **Rust** stable через [rustup](https://rustup.rs) (edition 2021);
-- **Node.js 22+** и npm 10+ - для сайта, админ-панели и документации (Docusaurus); сайту нужен Node.js не ниже 20.19;
+- **Node.js 26.14.0 LTS** и **npm 12.2.3** используются в CI и Docker для сборки сайта, админ-панели и документации.
 - `make`, `bash`, `git`.
+
+Если используете nvm, установите те же версии из корня репозитория.
+
+```bash
+nvm install
+npm install --global "$(node -p "require('./web/package.json').packageManager")"
+```
 
 Системные библиотеки не нужны: HTTP-клиент использует rustls.
 
