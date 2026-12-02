@@ -18,6 +18,10 @@ pub fn init() {
     crab_core::trackers::register_parse_all_starter(Arc::new(rutracker::Starter));
     crab_core::trackers::register_parse_all_starter(Arc::new(toloka::Starter));
     crab_core::trackers::login_status::register_checker(
+        toloka::TRACKER_NAME,
+        toloka::login_checker(),
+    );
+    crab_core::trackers::login_status::register_checker(
         selezen::TRACKER_NAME,
         selezen::login_checker(),
     );

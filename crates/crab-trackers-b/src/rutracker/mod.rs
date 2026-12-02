@@ -549,7 +549,8 @@ async fn parse_page(
         torrents.truncate(max_topics as usize);
     }
 
-    let expected = torrents.len() + list.unreadable;
+    let parsed = torrents.len();
+    let expected = parsed + list.unreadable;
     let delay_ms = c.Rutracker.parse_delay();
     let topic_attempts = c.Rutracker.topicFetchAttempts.max(1);
     let req = &req;
@@ -587,7 +588,10 @@ async fn parse_page(
     if !complete {
         parser_log::write(
             TRACKER_NAME,
-            format!("Category {cat}, page {page}: {processed}/{expected} topics processed"),
+            format!(
+                "Category {cat}, page {page}: {processed}/{expected} topics processed, {} unreadable rows, {} topics not saved",
+                list.unreadable, parsed - processed
+            ),
         );
     }
     let outcome = if complete {

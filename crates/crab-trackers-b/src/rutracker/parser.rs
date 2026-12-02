@@ -80,7 +80,11 @@ pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing> {
     }
     let mut listing = Listing::default();
     let html = tparse::replace_bad_names(html);
-    for row in html.split(TOR_TOPIC_CLASS).skip(1) {
+    for chunk in html.split(TOR_TOPIC_CLASS).skip(1) {
+        let row = chunk.split_once("</tr>").map_or(chunk, |(row, _)| row);
+        if is_discussion(row) {
+            continue;
+        }
         let Some(create_time) = try_parse_create_time(row) else {
             listing.unreadable += 1;
             continue;
@@ -99,6 +103,19 @@ pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing> {
         listing.torrents.push(t);
     }
     Some(listing)
+}
+
+/// Discussion topics have a normal topic link and an explicitly empty torrent cell.
+fn is_discussion(row: &str) -> bool {
+    !row.contains("dl-stub")
+        && !row.contains("tor-icon")
+        && !row.contains("seedmed")
+        && !row.contains("leechmed")
+        && rx::is_match_i(row, r#"<a id="tt-[0-9]+""#)
+        && rx::is_match_i(
+            row,
+            r#"<td\b[^>]*\bclass="vf-col-tor(?:\s[^"]*)?"[^>]*>(?:\s|&nbsp;)*</td>"#,
+        )
 }
 
 pub(super) fn torrent_from_title(
@@ -255,4 +272,27 @@ fn parse_title_names(kind: TitleKind, title: &str) -> Names {
         TitleKind::NonStandard => rutracker_title::Kind::NonStandard,
     };
     rutracker_title::parse(k, title)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discussions_do_not_keep_an_archive_page_pending() {
+        let html = include_str!("../../tests/fixtures/Rutracker/forum_24.html");
+        let list = parse_listing(html, "24").unwrap();
+        assert_eq!(topic_row_count(html), 50);
+        assert_eq!(list.unreadable, 0);
+        assert!(!list.torrents.is_empty());
+    }
+
+    #[test]
+    fn a_damaged_torrent_is_still_pending_even_next_to_a_discussion() {
+        let html = r#"<tr><div class="torTopic"><a id="tt-1">Topic</a></div>
+            <td class="vf-col-tor">?</td></tr>
+            <tr><div class="torTopic"><a id="tt-2">Rules</a></div>
+            <td class="vf-col-tor">&nbsp;</td></tr>"#;
+        assert_eq!(parse_listing(html, "24").unwrap().unreadable, 1);
+    }
 }

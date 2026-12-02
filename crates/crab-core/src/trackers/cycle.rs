@@ -317,6 +317,10 @@ pub fn flatten_task_parse_value(v: &serde_json::Value) -> Vec<TaskParse> {
     list
 }
 
+fn confirmed_only(slug: &str) -> bool {
+    matches!(slug, "rutracker" | "toloka")
+}
+
 /// (cycle, pending, mapCount) from disk.
 pub fn read_cycle_progress(slug: &str) -> (Option<ParseAllCycleState>, i64, i64) {
     let pages = load_task_parse_pages(slug);
@@ -328,7 +332,7 @@ pub fn read_cycle_progress(slug: &str) -> (Option<ParseAllCycleState>, i64, i64)
         .unwrap_or(pages.len() as i64);
     let pending = match &cycle {
         None => pages.len() as i64,
-        Some(c) if slug == "rutracker" && !c.ConfirmedPagesOnly => pages.len() as i64,
+        Some(c) if confirmed_only(slug) && !c.ConfirmedPagesOnly => pages.len() as i64,
         Some(c) => count_pending_in_cycle(pages.iter(), c),
     };
     (cycle, pending, map_count)
@@ -336,7 +340,7 @@ pub fn read_cycle_progress(slug: &str) -> (Option<ParseAllCycleState>, i64, i64)
 
 pub fn has_pending_work(slug: &str) -> bool {
     let (c, pending, _) = read_cycle_progress(slug);
-    (c.is_some() || slug == "rutracker") && pending > 0
+    (c.is_some() || confirmed_only(slug)) && pending > 0
 }
 
 /// Flat map: begin full run → (cycle, mapCount, pendingCount).
@@ -360,7 +364,7 @@ fn flat_cycle(slug: &str, task_parse: &mut TaskMap, rotate: bool) -> ParseAllCyc
         count,
         task_parse.values_mut().flat_map(|v| v.iter_mut()),
         rotate,
-        slug == "rutracker",
+        confirmed_only(slug),
     )
 }
 

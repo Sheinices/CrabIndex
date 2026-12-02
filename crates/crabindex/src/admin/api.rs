@@ -126,12 +126,8 @@ pub fn overview(c: &AppOptions) -> Value {
             };
             let login = if crate::health::AUTH_TRACKERS.contains(slug) {
                 let ts = c.tracker(slug);
-                let configured = ts
-                    .map(|t| {
-                        !crab_core::util::is_blank(t.cookie.as_deref().unwrap_or(""))
-                            || !crab_core::util::is_blank(t.login_u())
-                    })
-                    .unwrap_or(false);
+                let configured =
+                    ts.is_some_and(|settings| crate::health::login_configured(slug, settings));
                 json!({
                     "required": true,
                     "configured": configured,

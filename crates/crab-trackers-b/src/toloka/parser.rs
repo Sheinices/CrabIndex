@@ -7,11 +7,18 @@ use chrono::{DateTime, Utc};
 use crab_core::models::{TaskParse, TorrentDetails};
 use crab_core::parsing::tparse;
 use crab_core::{conf, rx, time, util};
+use once_cell::sync::Lazy;
+use regex::Regex;
 
 use crate::common;
 
 const TRACKER_NAME: &str = "toloka";
-const NEXT_PAGER_RE: &str = r#">([0-9]+)</a>&nbsp;&nbsp;<a href="[^"]+">наступна</a>"#;
+static NAVIGATION: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<span\b[^>]*class=["']navigation["'][^>]*>(.*?)</span>"#).unwrap()
+});
+static LINKS: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<a\b[^>]*href=["']([^"']+)["'][^>]*>\s*([^<]+?)\s*</a>"#).unwrap()
+});
 
 /// Listing row plus the `download.php?id=` value used to fetch the .torrent.
 #[derive(Clone, Debug, Default)]
@@ -32,20 +39,86 @@ impl AsMut<TorrentDetails> for TolokaDetails {
     }
 }
 
-/// 1-based last page number before «наступна». Task slots are 0..N-1 (`/f{cat}-{page*45}`).
-pub fn last_page_from_html(html: &str) -> i32 {
-    if util::is_blank(html) {
-        return 0;
-    }
-    match rx::group(html, NEXT_PAGER_RE, 1).parse::<i32>() {
-        Ok(n) if n >= 1 => n,
-        _ => 0,
-    }
+/// Number of pages and the offset between consecutive pages in this forum.
+#[derive(Clone, Copy)]
+pub(super) struct Pager {
+    pub pages: i32,
+    pub step: i64,
 }
 
-/// Real forum chrome (`lang="uk"`), not a login wall / empty fetch.
+/// First-page navigation gives both the last page and the account's actual offset step.
+pub(super) fn first_page_pager(html: &str, category: Option<&str>) -> Option<Pager> {
+    if !looks_like_forum_listing(html) {
+        return None;
+    }
+    let mut pages = 1;
+    let mut step = None;
+    let mut numbered_page = false;
+    for nav in NAVIGATION.captures_iter(html) {
+        let links: Vec<_> = LINKS.captures_iter(&nav[1]).collect();
+        if links.len() != nav[1].matches("</a>").count() {
+            return None;
+        }
+        for link in links {
+            let label = link[2].trim();
+            let page = match label.parse::<i32>() {
+                Ok(n) if n > 1 => {
+                    numbered_page = true;
+                    n
+                }
+                _ if label == "наступна" => 2,
+                _ => return None,
+            };
+            let href = &link[1];
+            let path = href.split(['?', '#']).next()?.rsplit('/').next()?;
+            let (cat, offset) = path.strip_prefix('f')?.split_once('-')?;
+            if !cat.bytes().all(|b| b.is_ascii_digit()) || category.is_some_and(|id| id != cat) {
+                return None;
+            }
+            let offset = offset.parse::<i64>().ok()?;
+            let index = i64::from(page - 1);
+            if offset <= 0 || offset % index != 0 {
+                return None;
+            }
+            let stride = offset / index;
+            if step.is_some_and(|s| s != stride) {
+                return None;
+            }
+            step = Some(stride);
+            pages = pages.max(page);
+        }
+    }
+    // A "next" link alone does not establish the size of the archive.
+    if (step.is_some() && !numbered_page)
+        || (step.is_none()
+            && (!html.contains("class=\"forumline\"")
+                || rx::is_match_i(html, r#"href\s*=\s*["'](?:[^"'?#]*/)?f[0-9]+-[0-9]+"#)))
+    {
+        return None;
+    }
+    Some(Pager {
+        pages,
+        step: step.unwrap_or(0),
+    })
+}
+
+pub fn last_page_from_html(html: &str) -> i32 {
+    first_page_pager(html, None).map_or(0, |p| p.pages)
+}
+
+pub(super) fn is_login_form(html: &str) -> bool {
+    rx::is_match_i(
+        html,
+        r#"<input\b[^>]*\b(?:type|name)\s*=\s*["']password["']"#,
+    )
+}
+
 pub fn looks_like_forum_listing(html: &str) -> bool {
-    !html.is_empty() && html.contains("<html lang=\"uk\"")
+    html.contains("</table>")
+        && html.contains("</html>")
+        && !is_login_form(html)
+        && (html.contains("class=\"topictitle\"")
+            || (html.contains("class=\"forumline\"") && html.contains("class=\"topicsort\"")))
 }
 
 /// Drop map slots at or past the live page count (exclusive `page < page_count`).
@@ -53,18 +126,35 @@ pub fn prune_pages_beyond_page_count(tasks: Option<&mut Vec<TaskParse>>, page_co
     common::prune_pages_beyond_page_count(tasks, page_count)
 }
 
-pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TolokaDetails> {
-    let mut torrents = Vec::new();
-    let html = tparse::replace_bad_names(html);
+#[derive(Default)]
+pub(super) struct Listing {
+    pub torrents: Vec<TolokaDetails>,
+    pub unreadable: usize,
+}
 
-    for row in html.split("</tr>").skip(1) {
-        if util::is_blank(row) || rx::is_match_i(row, "Збір коштів") {
+pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TolokaDetails> {
+    parse_listing(html, cat).torrents
+}
+
+pub(super) fn parse_listing(html: &str, cat: &str) -> Listing {
+    let mut listing = Listing::default();
+    let Some(types) = get_types_for_category(cat) else {
+        return listing;
+    };
+    let html = tparse::replace_bad_names(html);
+    for row in html.split("</tr>") {
+        let has_torrent = row.contains("download.php")
+            || row.contains("class=\"seedmed\"")
+            || row.contains("class=\"leechmed\"");
+        if !has_torrent || rx::is_match_i(row, "Збір коштів") {
             continue;
         }
         let Some(create_time) = try_parse_create_time(row) else {
+            listing.unreadable += 1;
             continue;
         };
         let Some((url, title, sid, pir, size_name)) = try_parse_row_fields(row) else {
+            listing.unreadable += 1;
             continue;
         };
 
@@ -74,19 +164,17 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TolokaDetails> {
             name = common::first_title_segment(&title);
         }
         if util::is_blank(&name) {
+            listing.unreadable += 1;
             continue;
         }
 
-        let Some(types) = get_types_for_category(cat) else {
-            continue;
-        };
-
         let download_id = rx::group_i(
             row,
-            r#"href="(?:https?://[^"]+/)?download\.php\?id=([0-9]+)""#,
+            r#"href="(?:https?://[^"/]+)?/?download\.php\?id=([0-9]+)""#,
             1,
         );
         if util::is_blank(&download_id) {
+            listing.unreadable += 1;
             continue;
         }
 
@@ -98,9 +186,9 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TolokaDetails> {
         t.name = name;
         t.originalname = originalname.unwrap_or_default();
         t.relased = relased;
-        torrents.push(TolokaDetails { t, download_id });
+        listing.torrents.push(TolokaDetails { t, download_id });
     }
-    torrents
+    listing
 }
 
 fn match_row(row: &str, pattern: &str) -> String {
@@ -124,14 +212,14 @@ fn try_parse_create_time(row: &str) -> Option<DateTime<Utc>> {
 fn try_parse_row_fields(row: &str) -> Option<(String, String, String, String, String)> {
     let url = match_row(
         row,
-        r#"<a href="(?:https?://[^"]+/)?(t[0-9]+)" class="topictitle""#,
+        r#"<a href="(?:https?://[^"/]+)?/?(t[0-9]+)" class="topictitle""#,
     );
     let title = match_row(row, r#"class="topictitle">([^<]+)</a>"#);
     let sid = match_row(row, r#"<span class="seedmed"[^>]*><b>([0-9]+)</b></span>"#);
     let pir = match_row(row, r#"<span class="leechmed"[^>]*><b>([0-9]+)</b></span>"#);
     let size_name = match_row(
         row,
-        r#"<a href="(?:https?://[^"]+/)?download\.php[^"]+"[^>]*>([^<]+)</a>"#,
+        r#"<a href="(?:https?://[^"/]+)?/?download\.php[^"]+"[^>]*>([^<]+)</a>"#,
     )
     .replace("&nbsp;", " ")
     .replace('\u{a0}', " ");

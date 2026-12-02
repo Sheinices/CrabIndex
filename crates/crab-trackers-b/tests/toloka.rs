@@ -26,11 +26,7 @@ const ROW_HTML: &str = "<html lang=\"uk\"><table><tr></tr>\n\
 fn parse_torrents_from_page_fixture_yields_typed_torrents_with_size_and_peers() {
     let html = support::read("Toloka/browse_f96.html");
     let torrents = parser::parse_torrents_from_page(&html, "96");
-    assert!(
-        torrents.len() >= 40,
-        "expected >=40 torrents, got {}",
-        torrents.len()
-    );
+    assert_eq!(torrents.len(), 90);
 
     let prefix = format!("{}/", host());
     for d in &torrents {
@@ -109,8 +105,16 @@ fn parse_torrents_from_page_empty_html_returns_empty() {
 }
 
 #[test]
-fn looks_like_forum_listing_uk_html_without_topics_is_listing() {
-    let empty = "<html lang=\"uk\"></html>";
+fn empty_forum_is_valid_but_login_and_language_shell_are_not() {
+    let empty =
+        r#"<html lang="uk"><table class="forumline"><th class="topicsort">Тем</th></table></html>"#;
+    assert!(!parser::looks_like_forum_listing(
+        r#"<html lang="uk"></html>"#
+    ));
+    let login = r#"<html lang="uk"><table class="forumline"><b class="topicsort"></b><input name="password"></table></html>"#;
+    assert!(!parser::looks_like_forum_listing(login));
+    assert_eq!(parser::last_page_from_html(login), 0);
+    assert_eq!(parser::last_page_from_html(empty), 1);
     assert!(parser::looks_like_forum_listing(empty));
     assert!(parser::parse_torrents_from_page(empty, "96").is_empty());
     assert!(parser::looks_like_forum_listing(&support::read(
@@ -148,4 +152,17 @@ fn prune_pages_beyond_page_count_drops_exclusive_tail() {
         0
     );
     assert_eq!(parser::prune_pages_beyond_page_count(None, 9), 0);
+}
+
+#[test]
+fn archive_discovery_keeps_the_map_when_pagination_is_inconsistent_or_partial() {
+    let html = support::read("Toloka/browse_f96.html");
+    let inconsistent = html.replace("f96-90?", "f96-45?");
+    assert_eq!(parser::last_page_from_html(&inconsistent), 0);
+    let missing_last_link = html.replace(">293</a>", "><b>293</b></a>");
+    assert_eq!(parser::last_page_from_html(&missing_last_link), 0);
+    let changed_navigation = html.replace("class=\"navigation\"", "class=\"pagination\"");
+    assert_eq!(parser::last_page_from_html(&changed_navigation), 0);
+    let truncated = &html[..html.find("class=\"navigation\"").unwrap()];
+    assert_eq!(parser::last_page_from_html(truncated), 0);
 }

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use crab_core::config::AppOptions;
+use crab_core::config::{AppOptions, TrackerSettings};
 use crab_core::log::{self, cat};
 use crab_core::trackers::login_status;
 use crab_core::{conf, util};
@@ -36,6 +36,14 @@ pub const AUTH_TRACKERS: [&str; 9] = [
     "korsars",
     "rudub",
 ];
+
+pub(crate) fn login_configured(slug: &str, settings: &TrackerSettings) -> bool {
+    if slug == "toloka" {
+        return crab_trackers_b::toloka::configured(settings);
+    }
+    settings.cookie_opt().is_some() || !util::is_blank(settings.login_u())
+}
+
 /// A tracker this host parses itself with no new torrent for this long is stale.
 const STALE_TRACKER_DAYS: i64 = 14;
 /// FlareSolverr: minimum browser requests before the failure share counts.
@@ -193,9 +201,7 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
             continue;
         }
         let Some(ts) = c.tracker(slug) else { continue };
-        let configured =
-            !util::is_blank(ts.cookie.as_deref().unwrap_or("")) || !util::is_blank(ts.login_u());
-        if !configured {
+        if !login_configured(slug, ts) {
             out.push(Issue::new(
                 "login_missing",
                 slug,
@@ -235,7 +241,13 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
             }),
         ));
     }
+    let toloka_needs_login = out
+        .iter()
+        .any(|issue| issue.key == "toloka" && matches!(issue.id, "login_missing" | "login_failed"));
     for (slug, status) in crab_core::trackers::parse_status::snapshot() {
+        if slug == "toloka" && toloka_needs_login {
+            continue;
+        }
         if slug == "megapeer" && megapeer_refusal.is_some() {
             continue;
         }
