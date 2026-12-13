@@ -7,13 +7,22 @@ use chrono::{DateTime, Utc};
 use crab_core::models::{TaskParse, TorrentDetails};
 use crab_core::parsing::{rutracker_title, tparse};
 use crab_core::{conf, rx, time, util};
+use once_cell::sync::Lazy;
+use regex::Regex;
 
 use super::categories::{self, TitleKind};
 use crate::common;
 
 const TRACKER_NAME: &str = "rutracker";
 const PAGE_OF_RE: &str = r"Страница <b>1</b> из <b>([0-9]+)</b>";
-const TOR_TOPIC_CLASS: &str = "class=\"torTopic\"";
+static TOPIC_START: Lazy<Regex> = Lazy::new(|| {
+    // Some listings have extra classes on the wrapping div. The title link also
+    // has a torTopic class, so don't split on its class list.
+    Regex::new(
+        r#"(?im)(?:<div\b[^>]*\bclass\s*=\s*["'][^"']*\btorTopic\b[^"']*["'][^>]*>|^\s*class\s*=\s*["']torTopic["'])"#,
+    )
+    .unwrap()
+});
 
 /// 1-based page count from «Страница 1 из N». Task slots are 0..N-1 (`start=page*50`).
 pub fn last_page_from_html(html: &str) -> i32 {
@@ -32,14 +41,14 @@ pub fn looks_like_forum_listing(html: &str) -> bool {
     if util::is_blank(html) {
         return false;
     }
-    html.contains(TOR_TOPIC_CLASS) || rx::is_match(html, PAGE_OF_RE)
+    TOPIC_START.is_match(html) || rx::is_match(html, PAGE_OF_RE)
 }
 
 pub fn topic_row_count(html: &str) -> i32 {
     if util::is_blank(html) {
         return 0;
     }
-    html.matches(TOR_TOPIC_CLASS).count() as i32
+    TOPIC_START.find_iter(html).count() as i32
 }
 
 /// Live page count for UpdateTasksParse. 0 = failed fetch (do not prune).
@@ -61,46 +70,87 @@ pub fn prune_pages_beyond_page_count(tasks: Option<&mut Vec<TaskParse>>, page_co
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
     parse_listing(html, cat)
-        .map(|l| l.torrents)
+        .map(|list| list.torrents.into_iter().map(|row| row.torrent).collect())
         .unwrap_or_default()
 }
 
 #[derive(Default)]
-pub(super) struct Listing {
-    pub torrents: Vec<TorrentDetails>,
+pub(super) struct Listing<T = TorrentDetails> {
+    pub torrents: Vec<T>,
     pub unreadable: usize,
+    pub first_issue: Option<String>,
+}
+
+/// An absent counter is different from an explicit zero. Sparse archive
+/// listings must not wipe counters obtained from a previous complete page.
+#[derive(Default)]
+pub(super) struct ListedTopic {
+    pub torrent: TorrentDetails,
+    pub seeders: Option<i32>,
+    pub leechers: Option<i32>,
+}
+
+impl AsRef<TorrentDetails> for ListedTopic {
+    fn as_ref(&self) -> &TorrentDetails {
+        &self.torrent
+    }
+}
+
+impl ListedTopic {
+    pub fn restore_missing_fields(&mut self, cached: &TorrentDetails) {
+        self.torrent.sid = self.seeders.unwrap_or(cached.sid);
+        self.torrent.pir = self.leechers.unwrap_or(cached.pir);
+    }
 }
 
 /// An empty forum or intentionally filtered title is valid. Unreadable rows
 /// keep the archive page pending while its readable topics can still be saved.
-pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing> {
+pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing<ListedTopic>> {
     let meta = categories::get(cat)?;
     if !looks_like_forum_listing(html) {
         return None;
     }
     let mut listing = Listing::default();
     let html = tparse::replace_bad_names(html);
-    for chunk in html.split(TOR_TOPIC_CLASS).skip(1) {
+    for (number, chunk) in TOPIC_START.split(&html).enumerate().skip(1) {
         let row = chunk.split_once("</tr>").map_or(chunk, |(row, _)| row);
+        let Some((url, title)) = topic_link(row) else {
+            listing.unreadable += 1;
+            listing
+                .first_issue
+                .get_or_insert_with(|| format!("row {number} has no valid topic ID or title"));
+            continue;
+        };
         if is_discussion(row) {
             continue;
         }
-        let Some(create_time) = try_parse_create_time(row) else {
+        let size = listing_size(row);
+        if size.is_empty()
+            && !row.contains("dl-stub")
+            && !row.contains("dl.php?t=")
+            && !row.contains("tor-icon")
+        {
             listing.unreadable += 1;
+            listing.first_issue.get_or_insert_with(|| {
+                let id = url.rsplit_once("?t=").map_or("?", |(_, id)| id);
+                format!("row {number}, topic {id} has no recognizable torrent fields")
+            });
+            continue;
+        }
+        let Some(mut torrent) = torrent_from_title(meta, url, title) else {
             continue;
         };
-        let Some((url, title, sid, pir, size_name)) = try_parse_row_fields(row) else {
-            listing.unreadable += 1;
-            continue;
-        };
-        let Some(mut t) = torrent_from_title(meta, url, title) else {
-            continue;
-        };
-        t.sid = common::parse_int(&sid);
-        t.pir = common::parse_int(&pir);
-        t.sizeName = size_name;
-        t.createTime = create_time;
-        listing.torrents.push(t);
+        let seeders = counter(row, "seedmed");
+        let leechers = counter(row, "leechmed");
+        torrent.sid = seeders.unwrap_or_default();
+        torrent.pir = leechers.unwrap_or_default();
+        torrent.sizeName = size;
+        torrent.createTime = try_parse_create_time(row).unwrap_or_else(time::min);
+        listing.torrents.push(ListedTopic {
+            torrent,
+            seeders,
+            leechers,
+        });
     }
     Some(listing)
 }
@@ -108,13 +158,14 @@ pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing> {
 /// Discussion topics have a normal topic link and an explicitly empty torrent cell.
 fn is_discussion(row: &str) -> bool {
     !row.contains("dl-stub")
-        && !row.contains("tor-icon")
+        && !row.contains("dl.php?")
+        && (!row.contains("tor-icon")
+            || rx::is_match_i(row, r"\btor-(?:closed|dup|copyright|deleted)\b"))
         && !row.contains("seedmed")
         && !row.contains("leechmed")
-        && rx::is_match_i(row, r#"<a id="tt-[0-9]+""#)
         && rx::is_match_i(
             row,
-            r#"<td\b[^>]*\bclass="vf-col-tor(?:\s[^"]*)?"[^>]*>(?:\s|&nbsp;)*</td>"#,
+            r#"<td\b[^>]*\bclass\s*=\s*["'][^"']*\bvf-col-tor\b[^"']*["'][^>]*>(?:\s|&nbsp;|&#160;|<br\s*/?>)*</td>"#,
         )
 }
 
@@ -151,27 +202,40 @@ pub fn apply_topic_page_details(t: &mut TorrentDetails, full_news: Option<&str>)
         return false;
     };
 
-    let time = rx::group(
+    let posted = rx::group_i(
         full_news,
-        r#"<a class="p-link small" href="viewtopic.php\?t=[^"]+">([^<]+)</a>"#,
+        r#"<a\b[^>]*\bclass=["'][^"']*\bp-link\b[^"']*["'][^>]*>([^<]+)</a>"#,
         1,
     );
-    if let Some(ct) = tparse::parse_create_time(&time.replace('-', " "), "dd.MM.yy HH:mm") {
-        if !time::is_min(&ct) {
-            t.createTime = ct;
-        }
-    }
-
-    let magnet = util::html_decode(&rx::group(
+    let magnet = util::html_decode(&rx::group_i(
         full_news,
-        r#"href="(magnet:[^"]+)" class="(med )?magnet-link""#,
+        r#"<a\b(?=[^>]*\bclass=["'][^"']*\bmagnet-link\b[^"']*["'])[^>]*\bhref=["'](magnet:[^"']+)["']"#,
         1,
     ));
-    if infohash(&magnet).is_some() {
-        t.magnet = magnet;
-        return true;
+    if infohash(&magnet).is_none() {
+        return false;
     }
-    false
+    let posted = cell_text(&posted);
+    // Chrono's %Y also accepts two digits, interpreting 12-12-26 as year 12.
+    let date = if rx::is_match(&posted, r"^\d{4}[-./]") {
+        common::parse_ymd_hm(&posted)
+    } else {
+        tparse::parse_exact(&posted, "dd-MM-yy HH:mm")
+            .or_else(|| tparse::parse_create_time(&posted.replace('-', " "), "dd.MM.yy HH:mm"))
+    };
+    if let Some(ct) = date.filter(|d| !time::is_min(d)) {
+        t.createTime = ct;
+    }
+    if t.sizeName.is_empty() {
+        let size = rx::group_i(
+            full_news,
+            r#"(?:\btor-size\b[^>]*>|(?:Размер|Size):\s*(?:</?[^>]+>\s*)*)([\d.,]+(?:\s|&nbsp;)*(?:[GMT]B|[МГТ]Б))\b"#,
+            1,
+        );
+        t.sizeName = cell_text(&size);
+    }
+    t.magnet = magnet;
+    true
 }
 
 pub(super) fn infohash(magnet: &str) -> Option<String> {
@@ -204,7 +268,7 @@ pub fn should_skip_topic_fetch(cached: Option<&TorrentDetails>, listing: &Torren
     if cached.title != listing.title {
         return false;
     }
-    if !size_names_equal(&cached.sizeName, &listing.sizeName) {
+    if listing.sizeName.is_empty() || !size_names_equal(&cached.sizeName, &listing.sizeName) {
         return false;
     }
     if time::is_min(&listing.createTime) || time::is_min(&cached.updateTime) {
@@ -225,41 +289,63 @@ fn normalize_size_name(size_name: &str) -> String {
     rx::replace(decoded.trim(), r"\s+", " ")
 }
 
-fn match_row(row: &str, pattern: &str) -> String {
-    let res = util::html_decode(rx::group_i(row, pattern, 1).trim());
-    rx::replace(&res, "[\n\r\t ]+", " ").trim().to_string()
+fn cell_text(raw: &str) -> String {
+    let text = rx::replace(raw, "<[^>]+>", "");
+    let decoded = util::html_decode(&text);
+    rx::replace(decoded.trim(), r"\s+", " ")
 }
 
 fn try_parse_create_time(row: &str) -> Option<DateTime<Utc>> {
-    let dt = common::parse_ymd_hm(&match_row(
+    let date = rx::group_i(
         row,
-        "<p>([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})</p>",
-    ))?;
-    if time::is_min(&dt) {
-        return None;
-    }
-    Some(dt)
+        r#"<p\b[^>]*>\s*(?:<[^>]+>\s*)*([0-9]{4}[-.][0-9]{2}[-.][0-9]{2}(?:\s|&nbsp;)+[0-9]{2}:[0-9]{2})(?::[0-9]{2})?\s*<"#,
+        1,
+    );
+    common::parse_ymd_hm(&cell_text(&date)).filter(|d| !time::is_min(d))
 }
 
-fn try_parse_row_fields(row: &str) -> Option<(String, String, String, String, String)> {
-    let url = match_row(row, "<a id=\"tt-([0-9]+)\"");
-    let title = match_row(row, "<a id=\"tt-[0-9]+\"[^>]+>([^\n\r]+)</a>");
-    let title = rx::replace(&title, "<[^>]+>", "");
-    let sid = match_row(row, "<span class=\"seedmed\"[^>]*><b>([0-9]+)</b>");
-    let pir = match_row(row, "<span class=\"leechmed\"[^>]*><b>([0-9]+)</b>");
-    let size_name = match_row(row, "dl-stub\">([^<]+)</a>")
-        .replace("&nbsp;", " ")
-        .replace('\u{a0}', " ");
-
-    if [&url, &title, &sid, &pir, &size_name]
-        .iter()
-        .any(|s| util::is_blank(s))
-    {
+fn topic_link(row: &str) -> Option<(String, String)> {
+    // Restrict fallback links to the title block. A last-post link can point
+    // at a different post and must never become the torrent identity.
+    let title_block = row.split_once("</div>").map_or(row, |(title, _)| title);
+    let captures = rx::captures_i(
+        title_block,
+        r#"(?s)<a\b[^>]*\bid\s*=\s*["']tt-([0-9]+)["'][^>]*>(.*?)</a>"#,
+    )
+    .or_else(|| {
+        rx::captures_i(
+            title_block,
+            r#"(?s)<a\b[^>]*\bhref\s*=\s*["'](?:[^"']*/)?viewtopic\.php\?t=(\d+)(?:[&#][^"']*)?["'][^>]*>(.*?)</a>"#,
+        )
+    })?;
+    let id = captures.get(1)?.as_str();
+    let title = cell_text(captures.get(2)?.as_str());
+    if title.is_empty() || id.parse::<i32>().ok()? <= 0 {
         return None;
     }
-    // FileDB always stores the canonical tracker URL; requests go through rq_host (alias).
-    let url = topic_url(&conf().Rutracker.host, &url);
-    Some((url, title, sid, pir, size_name))
+    Some((topic_url(&conf().Rutracker.host, id), title))
+}
+
+fn counter(row: &str, class: &str) -> Option<i32> {
+    let pattern = format!(
+        r#"(?s)<span\b[^>]*\bclass\s*=\s*["'][^"']*\b{class}\b[^"']*["'][^>]*>(.*?)</span>"#
+    );
+    let value = cell_text(&rx::group_i(row, &pattern, 1));
+    value.replace(' ', "").parse().ok().filter(|n| *n >= 0)
+}
+
+fn listing_size(row: &str) -> String {
+    let raw = rx::group_i(
+        row,
+        r#"(?s)<a\b[^>]*(?:\bdl-stub\b|\bdl\.php\?t=\d+)[^>]*>(.*?)</a>"#,
+        1,
+    );
+    let size = cell_text(&raw);
+    if crab_core::fdb::size_from_name(&size) > 0 {
+        size
+    } else {
+        String::new()
+    }
 }
 
 type Names = (Option<String>, Option<String>, i32, bool);
@@ -288,11 +374,92 @@ mod tests {
     }
 
     #[test]
+    fn all_saved_forum_pages_can_finish_without_unrecognized_rows() {
+        for cat in ["1950", "842", "1105", "1392", "709", "24"] {
+            let path = format!(
+                "{}/tests/fixtures/Rutracker/forum_{cat}.html",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let html = std::fs::read_to_string(path).unwrap();
+            let list = parse_listing(&html, cat).unwrap();
+            assert_eq!(list.unreadable, 0, "forum {cat}: {:?}", list.first_issue);
+        }
+    }
+
+    #[test]
     fn a_damaged_torrent_is_still_pending_even_next_to_a_discussion() {
         let html = r#"<tr><div class="torTopic"><a id="tt-1">Topic</a></div>
             <td class="vf-col-tor">?</td></tr>
             <tr><div class="torTopic"><a id="tt-2">Rules</a></div>
             <td class="vf-col-tor">&nbsp;</td></tr>"#;
-        assert_eq!(parse_listing(html, "24").unwrap().unreadable, 1);
+        let list = parse_listing(html, "24").unwrap();
+        assert_eq!(list.unreadable, 1);
+        assert_eq!(
+            list.first_issue.as_deref(),
+            Some("row 1, topic 1 has no recognizable torrent fields")
+        );
+    }
+
+    #[test]
+    fn archive_handles_multiline_titles_sparse_counters_and_closed_topics() {
+        let html = r#"<tr>
+            <div class='extra torTopic'><a class='torTopic' href='viewtopic.php?t=321'>
+                Match <wbr>day
+                1 / Replay [2026, HDTV]
+            </a></div>
+            <td class='vf-col-tor'>
+                <span title='Seeders' class='seedmed small'><b>0</b></span>
+                <a href='dl.php?t=321'><b>1.5</b>&nbsp;GB</a>
+            </td>
+            <p class='small'><span>2026-12-12&nbsp;22:30:01</span></p>
+            </tr><tr>
+            <div class="torTopic"><span class="tor-icon tor-closed"></span>
+            <a id="tt-322">Closed discussion</a></div>
+            <td class="vf-col-tor">&nbsp;</td></tr>"#;
+        let list = parse_listing(html, "343").unwrap();
+        assert_eq!(topic_row_count(html), 2);
+        assert_eq!(list.unreadable, 0);
+        assert_eq!(list.torrents.len(), 1);
+        let mut row = list.torrents.into_iter().next().unwrap();
+        let cached = TorrentDetails {
+            sid: 23,
+            pir: 6,
+            ..Default::default()
+        };
+        row.restore_missing_fields(&cached);
+        let t = row.torrent;
+        assert!(t.url.ends_with("?t=321"));
+        assert_eq!(t.title, "Match day 1 / Replay [2026, HDTV]");
+        assert_eq!(t.sizeName, "1.5 GB");
+        assert_eq!((t.sid, t.pir), (0, 6));
+        assert_eq!(t.createTime.to_rfc3339(), "2026-12-12T22:30:00+00:00");
+    }
+
+    #[test]
+    fn topic_details_can_recover_an_incomplete_listing_without_inventing_a_date() {
+        let html = r#"<div class="torTopic"><a id="tt-23">Match / Replay</a></div>
+            <span class="tor-icon tor-approved"></span><a class="dl-stub">?</a>"#;
+        let list = parse_listing(html, "259").unwrap();
+        let mut t = list.torrents.into_iter().next().unwrap().torrent;
+        assert!(time::is_min(&t.createTime));
+        let details = r#"<a href="viewtopic.php?t=23" class="p-link small">12-12-26 22:30</a>
+            <span class="tor-size">12.4&nbsp;GB</span>
+            <a class="magnet-link" href="magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233">Link</a>"#;
+        assert!(apply_topic_page_details(&mut t, Some(details)));
+        assert_eq!(t.createTime.to_rfc3339(), "2026-12-12T22:30:00+00:00");
+        assert_eq!(t.sizeName, "12.4 GB");
+    }
+
+    #[test]
+    fn damaged_title_cannot_match_the_link_in_the_last_post_column() {
+        let html = r#"<div class="torTopic">Missing link</div>
+            <a class="dl-stub">1 GB</a><a href="viewtopic.php?t=123">Last post</a>"#;
+        let list = parse_listing(html, "259").unwrap();
+        assert_eq!(list.unreadable, 1);
+        assert_eq!(
+            list.first_issue.as_deref(),
+            Some("row 1 has no valid topic ID or title")
+        );
+        assert!(list.torrents.is_empty());
     }
 }

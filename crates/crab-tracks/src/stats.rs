@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! Per-tracker statistics: one FileDB pass writes `Data/temp/stats.json` + `stats-meta.json`
-//! and the tracks stats cache (`tracks-stats.json`) with the same `updatedAt`.
+//! Full FileDB passes publish tracker and Tracks statistics together.
+//! Between passes only the tracker summary and history are refreshed.
 
-use chrono::{DateTime, Local, TimeZone, Utc};
-use crab_core::conf;
+mod live;
+
+use chrono::{DateTime, Local, Utc};
 use crab_core::log::{self, cat};
 use crab_core::models::TorrentDetails;
+use crab_core::{conf, fdb};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -24,7 +26,8 @@ pub const STATS_META_PATH: &str = "Data/temp/stats-meta.json";
 pub const STATS_HISTORY_PATH: &str = "Data/temp/stats-history.json";
 const HISTORY_DAYS: i64 = 60;
 
-static COLLECT_LOCK: Mutex<()> = parking_lot::const_mutex(());
+const FAST_INTERVAL: Duration = Duration::from_secs(5 * 60);
+static COLLECT_LOCK: Mutex<Option<live::Cache>> = parking_lot::const_mutex(None);
 static LAST_COLLECTED_AT: Mutex<Option<DateTime<Utc>>> = parking_lot::const_mutex(None);
 
 /// Result of one FileDB pass.
@@ -39,7 +42,7 @@ pub struct StatsFdbScanResult {
     pub magnet_errors: i32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TrackerStatsRow {
     pub name: String,
     pub last_new_tor: DateTime<Utc>,
@@ -69,7 +72,7 @@ pub fn try_read_stats_meta_updated_at() -> Option<DateTime<Utc>> {
 /// Full collection (blocking): one FDB pass, writes `stats.json`, `stats-meta.json` and `tracks-stats.json`.
 /// Deferred (returns the previous timestamp) while the track index is still empty, unless `force`.
 pub fn collect_and_write(force: bool) -> Option<DateTime<Utc>> {
-    let _g = COLLECT_LOCK.lock();
+    let mut cache = COLLECT_LOCK.lock();
     if !force && !db::is_track_index_ready_for_stats() {
         log::info(
             cat::STATS,
@@ -83,20 +86,27 @@ pub fn collect_and_write(force: bool) -> Option<DateTime<Utc>> {
     }
 
     let sw = Instant::now();
+    // Subscribe before the snapshot. Revisit writes made during the pass
+    // even if the corresponding shard had already been scanned.
+    let enabled = conf().timeStatsUpdate > (FAST_INTERVAL.as_secs() / 60) as i32;
+    fdb::take_stats_changes(enabled);
+    *cache = enabled.then(live::Cache::default);
+    let started = Utc::now();
+    let today = started
+        .date_naive()
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc();
+    let mut scan = scan_with_cache(today, cache.as_mut());
+    if let Some(cache) = cache.as_mut() {
+        cache.refresh();
+    }
     let updated_at = Utc::now();
-    let today = Utc.from_utc_datetime(
-        &updated_at
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .unwrap_or_default(),
-    );
-
-    let scan = scan_fdb(today);
-    write_tracker_stats(&scan.trackers, updated_at);
-    write_history(&scan.trackers, updated_at);
+    if let Some(cache) = cache.as_ref() {
+        scan.trackers = cache.totals(updated_at.date_naive());
+    }
+    publish_trackers(&scan.trackers, updated_at);
     stats_cache::publish_export_stats_cache(updated_at, &scan);
 
-    *LAST_COLLECTED_AT.lock() = Some(updated_at);
     log::info(
         cat::STATS,
         format!(
@@ -121,15 +131,27 @@ pub async fn collect_and_write_async(force: bool) -> Option<DateTime<Utc>> {
 
 /// Walk every FileDB bucket and accumulate tracker counters and ffprobe hashes.
 pub fn scan_fdb(today_utc: DateTime<Utc>) -> StatsFdbScanResult {
+    scan_with_cache(today_utc, None)
+}
+
+fn scan_with_cache(
+    today_utc: DateTime<Utc>,
+    mut cache: Option<&mut live::Cache>,
+) -> StatsFdbScanResult {
     let mut result = StatsFdbScanResult::default();
-    let _pace = crab_core::fdb::pace::scan();
-    for (key, _) in crab_core::fdb::master_db_snapshot() {
-        let shard = crab_core::fdb::open_read(&key, false, false);
+    let _pace = fdb::pace::scan();
+    for (key, _) in fdb::master_db_snapshot() {
+        let shard = fdb::open_read(&key, false, false);
+        if let Some(cache) = cache.as_mut() {
+            cache.replace(&key, &shard);
+        }
         for t in shard.values() {
             if t.trackerName.is_empty() {
                 continue;
             }
-            accumulate_tracker(&mut result, t, today_utc);
+            if cache.is_none() {
+                accumulate_tracker(&mut result, t, today_utc);
+            }
             result.torrents_scanned += 1;
             if t.ffprobe.as_ref().map(|f| !f.is_empty()).unwrap_or(false) && !t.magnet.is_empty() {
                 match db::infohash_from_magnet(&t.magnet) {
@@ -153,38 +175,64 @@ pub fn accumulate_tracker(
     let row = result
         .trackers
         .entry(t.trackerName.to_lowercase())
-        .or_insert_with(|| TrackerStatsRow {
-            name: t.trackerName.clone(),
-            last_new_tor: t.createTime,
-            new_tor: 0,
-            update: 0,
-            check: 0,
-            all_torrents: 0,
-            trk_confirm: 0,
-            trk_wait: 0,
-            trk_error: 0,
-        });
-    row.all_torrents += 1;
-    if t.createTime > row.last_new_tor {
-        row.last_new_tor = t.createTime;
-    }
-    if t.createTime >= today_utc {
-        row.new_tor += 1;
-    }
-    if t.updateTime >= today_utc {
-        row.update += 1;
-    }
-    if t.checkTime >= today_utc {
-        row.check += 1;
-    }
-    if !db::the_bad(&t.types) && !t.magnet.is_empty() {
-        if t.ffprobe_tryingdata >= conf().tracksatempt {
-            row.trk_error += 1;
-        } else if db::has_track_for_torrent(t) {
-            row.trk_confirm += 1;
-        } else {
-            row.trk_wait += 1;
+        .or_insert_with(|| TrackerStatsRow::new(&t.trackerName));
+    row.add(
+        t.createTime,
+        t.updateTime >= today_utc,
+        t.checkTime >= today_utc,
+        t.createTime >= today_utc,
+        live::Track::of(t),
+    );
+}
+
+impl TrackerStatsRow {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            last_new_tor: crab_core::time::min(),
+            ..Self::default()
         }
+    }
+
+    fn add(
+        &mut self,
+        created: DateTime<Utc>,
+        updated_today: bool,
+        checked_today: bool,
+        new_today: bool,
+        track: live::Track,
+    ) {
+        self.all_torrents += 1;
+        self.last_new_tor = self.last_new_tor.max(created);
+        self.new_tor += i32::from(new_today);
+        self.update += i32::from(updated_today);
+        self.check += i32::from(checked_today);
+        match track {
+            live::Track::Excluded => {}
+            live::Track::Error => self.trk_error += 1,
+            live::Track::Confirmed => self.trk_confirm += 1,
+            live::Track::Waiting => self.trk_wait += 1,
+        }
+    }
+}
+
+fn publish_trackers(trackers: &IndexMap<String, TrackerStatsRow>, at: DateTime<Utc>) {
+    write_tracker_stats(trackers, at);
+    write_history(trackers, at);
+    *LAST_COLLECTED_AT.lock() = Some(at);
+}
+
+fn refresh_trackers() {
+    let Some(mut guard) = COLLECT_LOCK.try_lock() else {
+        return;
+    };
+    let Some(cache) = guard.as_mut() else {
+        return;
+    };
+    let changed = cache.refresh();
+    let now = Utc::now();
+    if changed || last_collected_at().is_none_or(|last| last.date_naive() != now.date_naive()) {
+        publish_trackers(&cache.totals(now.date_naive()), now);
     }
 }
 
@@ -236,9 +284,8 @@ fn read_history_file() -> serde_json::Map<String, serde_json::Value> {
         .unwrap_or_default()
 }
 
-/// Today's row of the history: the last collection of a day is its final value (`newtor`
-/// counts rows created that day, so it only grows during the day). Older days are kept as
-/// written; days beyond [`HISTORY_DAYS`] are dropped.
+/// Replace today's snapshot, including any corrections from removals or moves.
+/// Older days are kept as written until they fall outside the retention window.
 fn write_history(trackers: &IndexMap<String, TrackerStatsRow>, updated_at: DateTime<Utc>) {
     let mut days = read_history_file();
     let today = updated_at.format("%Y-%m-%d").to_string();
@@ -316,7 +363,8 @@ pub fn read_all_json() -> String {
     std::fs::read_to_string(STATS_PATH).unwrap_or_else(|_| "[]".to_string())
 }
 
-/// Background loop: first collection after 20s, then every `timeStatsUpdate` minutes (-1 = paused).
+/// Full scans use the configured interval. Refresh tracker counts from changed
+/// shards every five minutes between scans, including at UTC day rollover.
 pub async fn run_cron(shutdown: CancellationToken) {
     let wait = |d: Duration| {
         let s = shutdown.clone();
@@ -330,19 +378,32 @@ pub async fn run_cron(shutdown: CancellationToken) {
     if !wait(Duration::from_secs(20)).await {
         return;
     }
-    collect_and_write_async(false).await;
-
+    let mut last_full: Option<tokio::time::Instant> = None;
     loop {
         let minutes = conf().timeStatsUpdate;
         if minutes == -1 {
+            if let Some(mut cache) = COLLECT_LOCK.try_lock() {
+                fdb::take_stats_changes(false);
+                *cache = None;
+            }
+            last_full = None;
             if !wait(Duration::from_secs(60)).await {
                 return;
             }
             continue;
         }
-        if !wait(Duration::from_secs(minutes.max(0) as u64 * 60)).await {
+
+        let interval = Duration::from_secs(minutes.max(1) as u64 * 60);
+        let remaining = if let Some(start) = last_full.filter(|t| t.elapsed() < interval) {
+            let _ = tokio::task::spawn_blocking(refresh_trackers).await;
+            interval.saturating_sub(start.elapsed())
+        } else {
+            collect_and_write_async(false).await;
+            last_full = Some(tokio::time::Instant::now());
+            interval
+        };
+        if !wait(remaining.min(FAST_INTERVAL)).await {
             return;
         }
-        collect_and_write_async(false).await;
     }
 }

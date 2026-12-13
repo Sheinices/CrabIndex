@@ -32,6 +32,7 @@ use dashmap::DashMap;
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
@@ -65,6 +66,22 @@ pub struct WriteTask {
 }
 
 pub(crate) static OPEN_WRITE_TASK: Lazy<DashMap<String, Arc<WriteTask>>> = Lazy::new(DashMap::new);
+
+// Only the statistics worker subscribes. A write during a refresh is picked
+// up on the next pass, including writes that leave masterDb.fileTime intact.
+static STATS_CHANGES: Mutex<Option<HashSet<String>>> = parking_lot::const_mutex(None);
+
+/// Drain committed changes and atomically select whether to collect the next batch.
+pub fn take_stats_changes(enabled: bool) -> HashSet<String> {
+    let next = enabled.then(HashSet::new);
+    std::mem::replace(&mut *STATS_CHANGES.lock(), next).unwrap_or_default()
+}
+
+fn note_stats_change(key: &str) {
+    if let Some(changes) = STATS_CHANGES.lock().as_mut() {
+        changes.insert(key.to_owned());
+    }
+}
 
 /// Read a shard file, skipping `null` or malformed rows instead of failing the whole shard.
 pub fn read_shard(path: &str) -> Option<ShardMap> {
@@ -200,6 +217,7 @@ impl FileDb {
             && jsonstream::try_write_gz_json(&path_db(&self.key), &g.db).is_ok()
         {
             g.savechanges = false;
+            note_stats_change(&self.key);
         }
         !g.savechanges
     }
@@ -208,6 +226,9 @@ impl FileDb {
     pub fn save_now(&self) -> bool {
         let mut g = self.inner.lock();
         g.savechanges = jsonstream::try_write_gz_json(&path_db(&self.key), &g.db).is_err();
+        if !g.savechanges {
+            note_stats_change(&self.key);
+        }
         !g.savechanges
     }
 
@@ -833,13 +854,20 @@ type MergeExisting = fn(&mut TorrentDetails, &TorrentDetails);
 
 /// Upsert a partial listing. Preserve fields the source omits, including when a
 /// changed title moves a known topic to another bucket.
-pub fn upsert_partial(mut torrent: TorrentDetails, merge: MergeExisting) -> bool {
+pub fn upsert_partial(torrent: TorrentDetails, merge: MergeExisting) -> bool {
+    upsert_partial_with(torrent, merge, |_| ()).is_some()
+}
+
+/// Inspect the merged row after a successful write, while its shard is still open.
+pub fn upsert_partial_with<R>(
+    mut torrent: TorrentDetails,
+    merge: MergeExisting,
+    inspect: impl FnOnce(&TorrentDetails) -> R,
+) -> Option<R> {
     let key = key_db(&torrent.name, &torrent.originalname);
     let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
     if let Some(previous) = id_index::lookup(&torrent.trackerName, id).filter(|k| **k != key) {
-        let Some(shard) = open_write(&previous) else {
-            return false;
-        };
+        let shard = open_write(&previous)?;
         shard.with_db(|rows| {
             if let Some(stored) = rows.get(&torrent.url).or_else(|| {
                 rows.values().find(|r| {
@@ -851,7 +879,11 @@ pub fn upsert_partial(mut torrent: TorrentDetails, merge: MergeExisting) -> bool
             }
         });
     }
-    open_write(&key).is_some_and(|shard| shard.upsert(&torrent, Some(merge)))
+    let shard = open_write(&key)?;
+    if !shard.upsert(&torrent, Some(merge)) {
+        return None;
+    }
+    shard.with_db(|rows| rows.get(&torrent.url).map(inspect))
 }
 
 /// Upsert where each row goes through an async step that owns it: the step sees the

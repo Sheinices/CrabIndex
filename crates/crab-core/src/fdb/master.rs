@@ -122,6 +122,7 @@ pub fn remove_key_from_master_db(key: &str) {
     }
     if MASTER_DB.remove(key).is_some() {
         mark_dirty();
+        super::note_stats_change(key);
     }
 }
 

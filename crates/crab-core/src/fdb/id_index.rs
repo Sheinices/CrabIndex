@@ -42,7 +42,8 @@ fn slot(tracker: &str, id: i32) -> u64 {
     ((fnv32(&tracker.to_ascii_lowercase()) as u64) << 32) | (id as u32 as u64)
 }
 
-fn intern(key: &str) -> u32 {
+/// Stable within this process. Statistics share the same compact shard IDs.
+pub fn intern(key: &str) -> u32 {
     if let Some(i) = KEY_IDS.get(key) {
         return *i;
     }

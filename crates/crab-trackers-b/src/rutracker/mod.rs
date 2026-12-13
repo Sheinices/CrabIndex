@@ -5,6 +5,7 @@
 
 pub mod categories;
 mod feed;
+mod metadata;
 pub mod parser;
 
 use async_trait::async_trait;
@@ -79,7 +80,7 @@ impl ParseAllStarter for Starter {
     }
 }
 
-/// Hourly parse: page `page` of every quick forum (or the `cat` filter).
+/// Hourly parse: all Atom feeds, the HTML quick list, or the explicit forum filter.
 pub async fn parse(page: i32, cat: Option<String>, max_topics: i32) -> String {
     parse_response(page, cat, max_topics).await.1
 }
@@ -95,6 +96,7 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
         let feed = (page == 0).then(|| feed::base(settings)).flatten();
 
         let cats: Vec<&'static str> = match cat.as_deref().filter(|c| !c.trim().is_empty()) {
+            None if feed.is_some() => categories::ids(),
             None => categories::quick_parse_ids(),
             Some(c) => {
                 let filter: Vec<String> = common::split_csv(c)
@@ -123,9 +125,11 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
         }
         let mut pages_ok = 0;
         let total = cats.len();
+        let mut metadata = metadata::Batch::default();
+        let mut unavailable = false;
         for c in cats {
             let result = if let Some(base) = feed {
-                feed::read(base, settings, c, max_topics, &ct)
+                feed::read(base, settings, c, max_topics, &ct, &mut metadata)
                     .await
                     .map(PageOutcome::record)
             } else {
@@ -142,6 +146,7 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
                     pages_ok += usize::from(complete);
                     log.push_str(&format!("{c} - {page} - {}\n", common::bool_text(complete)));
                     if outcome == PageOutcome::Unavailable {
+                        unavailable = true;
                         break;
                     }
                 }
@@ -153,6 +158,9 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
         }
         if pages_ok < total && result_status.is_success() {
             *result_status = StatusCode::BAD_GATEWAY;
+        }
+        if !unavailable && *result_status != StatusCode::SERVICE_UNAVAILABLE && !ct.is_cancelled() {
+            metadata.refresh(settings, &ct).await;
         }
         parser_log::write(
             TRACKER_NAME,
@@ -555,22 +563,40 @@ async fn parse_page(
     let topic_attempts = c.Rutracker.topicFetchAttempts.max(1);
     let req = &req;
     let source = source.as_str();
+    let first_issue = &std::sync::OnceLock::new();
+    if let Some(issue) = list.first_issue {
+        let _ = first_issue.set(issue);
+    }
 
     let processed =
-        crab_core::fdb::upsert_counted(torrents, common::by_url, |mut t, cached| async move {
-            if parser::should_skip_topic_fetch(cached.as_ref(), &t) {
-                return Some(t);
+        crab_core::fdb::upsert_counted(torrents, common::by_url, |mut row, cached| async move {
+            if let Some(stored) = cached.as_ref() {
+                row.restore_missing_fields(stored);
             }
+            if parser::should_skip_topic_fetch(cached.as_ref(), &row.torrent) {
+                return Some(row);
+            }
+            let t = &mut row.torrent;
             for attempt in 1..=topic_attempts {
-                if ct.is_cancelled() || net::cf::retry_at(source).is_some() {
+                if ct.is_cancelled() {
+                    return None;
+                }
+                if net::cf::retry_at(source).is_some() {
+                    first_issue.get_or_init(|| topic_issue(&t.url, "forum requests paused"));
                     return None;
                 }
                 if delay_ms > 0 && trackers::sleep(delay_ms as u64, ct).await.is_err() {
                     return None;
                 }
                 let full_news = net::get(&conf().Rutracker.rq_host_uri(&t.url), req).await;
-                if parser::apply_topic_page_details(&mut t, full_news.as_deref()) {
-                    return Some(t);
+                if parser::apply_topic_page_details(t, full_news.as_deref()) {
+                    if time::is_min(&t.createTime)
+                        && cached.as_ref().is_none_or(|t| time::is_min(&t.createTime))
+                    {
+                        first_issue.get_or_init(|| topic_issue(&t.url, "missing publication date"));
+                        return None;
+                    }
+                    return Some(row);
                 }
                 if attempt < topic_attempts && net::cf::retry_at(source).is_none() {
                     let wait = if delay_ms > 0 { delay_ms as u64 } else { 1500 };
@@ -579,6 +605,7 @@ async fn parse_page(
                     }
                 }
             }
+            first_issue.get_or_init(|| topic_issue(&t.url, "could not read a valid magnet"));
             None
         })
         .await;
@@ -586,11 +613,16 @@ async fn parse_page(
     trackers::check(ct)?;
     let complete = processed == expected;
     if !complete {
+        let reason = first_issue
+            .get()
+            .map_or("FileDB write failed", String::as_str);
         parser_log::write(
             TRACKER_NAME,
             format!(
-                "Category {cat}, page {page}: {processed}/{expected} topics processed, {} unreadable rows, {} topics not saved",
-                list.unreadable, parsed - processed
+                "Category {cat}, page {page}: {processed}/{expected} topics processed, \
+                 {} unreadable rows, {} topics not saved, first issue: {reason}",
+                list.unreadable,
+                parsed - processed
             ),
         );
     }
@@ -600,6 +632,11 @@ async fn parse_page(
         net::cf::retry_at(source).map_or(PageOutcome::Incomplete, PageOutcome::Deferred)
     };
     Ok(outcome.record())
+}
+
+fn topic_issue(url: &str, reason: &str) -> String {
+    let id = url.rsplit_once("?t=").map_or("?", |(_, id)| id);
+    format!("topic {id}: {reason}")
 }
 
 // ---------------------------------------------------------------------------

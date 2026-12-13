@@ -13,7 +13,7 @@ use reqwest::header::{ACCEPT, RETRY_AFTER};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::{categories, parser, PageOutcome, TRACKER_NAME};
+use super::{categories, metadata, parser, PageOutcome, TRACKER_NAME};
 
 const DEFAULT_FEED: &str = "https://feed.rutracker.cc/atom/f";
 const ATOM_NS: &str = "http://www.w3.org/2005/Atom";
@@ -123,6 +123,7 @@ fn parse(xml: &str, cat: &str, host: &str) -> anyhow::Result<parser::Listing> {
     Ok(parser::Listing {
         torrents: topics.into_values().collect(),
         unreadable,
+        first_issue: None,
     })
 }
 
@@ -161,6 +162,7 @@ pub(super) async fn read(
     cat: &str,
     max_topics: i32,
     ct: &CancellationToken,
+    metadata: &mut metadata::Batch,
 ) -> Result<PageOutcome, trackers::Cancelled> {
     trackers::check(ct)?;
     if let Some((_, until)) = RETRY
@@ -228,7 +230,20 @@ pub(super) async fn read(
     let mut saved = 0;
     for row in list.torrents {
         trackers::check(ct)?;
-        if fdb::upsert_partial(row, merge) {
+        let updated = row.createTime;
+        let received = row.updateTime;
+        let accepted = fdb::upsert_partial_with(row, merge, |stored| {
+            // An HTML pause can outlast the first Atom run. Keep recent
+            // revisions eligible even when an older size survived the merge.
+            if stored.size <= 0.0
+                || stored.sid == 0
+                || stored.updateTime >= received
+                || updated >= received - Duration::days(1)
+            {
+                metadata.include(cat, updated, stored);
+            }
+        });
+        if accepted.is_some() {
             saved += 1;
         } else {
             list.unreadable += 1;

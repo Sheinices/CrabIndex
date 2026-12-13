@@ -152,7 +152,7 @@ fn log_performance_hints(c: &crab_core::config::AppOptions) {
                 "evercache.enable: false - каждый поиск распаковывает шарды с диска; включите evercache (validHour: 1), см. docs/configuration/overview.md".to_string()
             }
             "stats_too_frequent" => format!(
-                "timeStatsUpdate: {} мин - каждый пересчёт статистики читает всю базу с диска; рекомендуется 90 и больше",
+                "Между полными проходами по FileDB для статистики {} мин. Рекомендуется увеличить timeStatsUpdate до 90 минут или больше.",
                 h.minutes.unwrap_or(0)
             ),
             other => other.to_string(),

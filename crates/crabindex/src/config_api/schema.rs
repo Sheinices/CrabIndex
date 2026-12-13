@@ -246,7 +246,13 @@ pub fn get() -> Value {
         ]),
         group("fdb", "FileDB", None, vec![
             field("fdbPathLevels", "int", "Уровни fdb", Some("1-4"), F { min: Some(1), max: Some(4), ..F::default() }),
-            field("timeStatsUpdate", "int", "Обновление stats (мин)", None, min(1)),
+            field(
+                "timeStatsUpdate",
+                "int",
+                "Интервал между полными пересчётами статистики (мин)",
+                Some("Между проходами изменения проверяются каждые 5 минут."),
+                min(1),
+            ),
         ]),
         group("evercache", "Evercache", None, vec![
             fd("evercache.enable", "bool", "Включить", None),

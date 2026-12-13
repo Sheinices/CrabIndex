@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! Rutracker forum map: forum id → types, title layout and hourly quick-parse flag.
+//! Rutracker forum map: forum id → types, title layout and HTML quick-parse flag.
 
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
@@ -18,7 +18,7 @@ pub enum TitleKind {
 pub struct Category {
     pub types: &'static [&'static str],
     pub title_kind: TitleKind,
-    /// Included in the hourly first-page parse. The full map is used by UpdateTasksParse.
+    /// Included in the HTML quick parse. Atom and the archive use the full map.
     pub quick_parse: bool,
 }
 
@@ -325,7 +325,7 @@ pub fn ids() -> Vec<&'static str> {
     MAP.keys().copied().collect()
 }
 
-/// Forum ids parsed by the hourly first-page cron.
+/// Forum ids for the more expensive HTML quick parse.
 pub fn quick_parse_ids() -> Vec<&'static str> {
     MAP.iter()
         .filter(|(_, c)| c.quick_parse)
