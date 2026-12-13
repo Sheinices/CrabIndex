@@ -21,6 +21,7 @@ use crab_core::models::{TaskMap, TaskParse};
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
 use crab_core::rx;
+use crab_core::trackers::flat::PageRead;
 use crab_core::trackers::{self, parse_status, Cancelled, LatestLock, ParseLock, WorkFlag};
 use crab_core::{conf, fdb};
 
@@ -67,10 +68,9 @@ async fn parse_page(
         .filter(|html| pagination::looks_like_portal_listing(html))
         .map(|html| parser::parse_torrents_from_page(html, cat))
         .unwrap_or_default();
-    let status = if html
-        .as_deref()
-        .is_some_and(|body| body.contains("NNM-Club</title>"))
-        && pagination::is_portal_limit_url(&response.url)
+    let status = if html.as_deref().is_some_and(|body| {
+        body.contains("NNM-Club</title>") && !pagination::looks_like_portal_listing(body)
+    }) && pagination::is_portal_limit_url(&response.url)
     {
         PageParseStatus::PortalLimitFaq
     } else {
@@ -89,14 +89,12 @@ async fn parse_page(
     Ok(status)
 }
 
-async fn parse_page_settled(
-    cat: String,
-    page: i32,
-    ct: CancellationToken,
-) -> Result<bool, Cancelled> {
-    Ok(pagination::should_settle_task(
-        parse_page(&cat, page, &ct).await?,
-    ))
+async fn read_page(cat: String, page: i32, ct: CancellationToken) -> Result<PageRead, Cancelled> {
+    Ok(match parse_page(&cat, page, &ct).await? {
+        PageParseStatus::PortalLimitFaq => PageRead::CategoryLimit,
+        PageParseStatus::TransientError => PageRead::Failed,
+        PageParseStatus::EmptyPortal | PageParseStatus::OkWithTorrents => PageRead::Success,
+    })
 }
 
 pub async fn parse(page: i32) -> String {
@@ -107,11 +105,10 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
     common::parse_categories(
         TRACKER_NAME,
         &PARSE_LOCK,
-        false,
         page,
         categories::ids(),
         "",
-        parse_page_settled,
+        read_page,
     )
     .await
 }
@@ -121,7 +118,6 @@ pub fn update_tasks_parse() -> String {
     trackers::run_update_tasks_parse_in_background(
         TRACKER_NAME,
         &UPDATE_TASKS_WORK,
-        false,
         |ct| async move {
             for cat in categories::ids() {
                 trackers::check(&ct)?;
@@ -177,7 +173,6 @@ pub fn parse_all_task() -> String {
     trackers::run_parse_all_task_in_background(
         TRACKER_NAME,
         &PARSE_ALL_TASK_WORK,
-        false,
         |ct| async move {
             common::flat_parse_all(
                 TRACKER_NAME,
@@ -186,7 +181,7 @@ pub fn parse_all_task() -> String {
                 &PARSE_LOCK,
                 || conf().NNMClub.parse_delay(),
                 ct,
-                parse_page_settled,
+                read_page,
             )
             .await
         },
@@ -198,7 +193,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
-    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || {
+    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || {
         common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,
@@ -206,7 +201,7 @@ async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
             &PARSE_LOCK,
             || conf().NNMClub.parse_delay(),
             pages,
-            parse_page_settled,
+            read_page,
         )
     })
     .await

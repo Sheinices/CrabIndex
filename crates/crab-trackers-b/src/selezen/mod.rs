@@ -264,7 +264,7 @@ async fn take_login_browser(host: &str, login: &str, form: &[(&str, String); 4])
 
 /// Parse list pages `parse_from..=parse_to` (both 0 → page 1 only).
 pub async fn parse(parse_from: i32, parse_to: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, true, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
         let sw = Instant::now();
         let c = conf();
         let base_url = format!("{}/relizy-ot-selezen/", c.Selezen.host);

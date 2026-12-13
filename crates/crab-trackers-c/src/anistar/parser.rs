@@ -17,7 +17,7 @@ const POST_URL_REL_RE: &str = r#"/\d{2,}-[^"'>]+?\.html"#;
 const PAGE_NUM_RE: &str = r"/page/([0-9]+)/";
 const PAGES_BLOCK_RE: &str = r#"(?i)<div\s+class="[^"]*\bpages\b[^"]*">([\s\S]*?)</div>"#;
 const H1_RE: &str = r"(?is)<h1[^>]*>\s*(.*?)\s*</h1>";
-const TORRENT_BLOCK_RE: &str = r#"(?i)<div id="torrent_(\d+)_info"\s+class="torrent""#;
+const TORRENT_BLOCK_RE: &str = r#"(?i)<div\b[^>]*\bid\s*=\s*['"]torrent_(\d+)_info['"][^>]*>"#;
 const INFO_D1_RE: &str = r#"(?is)<div class="info_d1">\s*([^<]+?)\s*</div>"#;
 const DATE_RE: &str = r"\b(\d{2})-(\d{2})-(\d{4})\b";
 const SID_RE: &str = r#"(?i)<div class="li_distribute">\s*([0-9]+)\s*</div>"#;
@@ -32,6 +32,7 @@ const CLEAN_SPACE_RE: &str = r"\s+";
 pub struct AnistarDetails {
     pub t: TorrentDetails,
     pub download_id: String,
+    pub download_path: String,
 }
 
 impl AsRef<TorrentDetails> for AnistarDetails {
@@ -164,6 +165,27 @@ pub fn parse_episode_label(info: &str) -> (String, String) {
     ("Серия 1".into(), "1".into())
 }
 
+/// Keep the request on the configured host. Preserve any extra query parameters
+/// the source requires, but never borrow the following episode's download link.
+fn download_path(block: &str, id: &str) -> String {
+    let href = rx::group_i(
+        block,
+        r#"\bhref\s*=\s*["']([^"']*?gettorrent\.php\?[^"']+)["']"#,
+        1,
+    );
+    let href = html_decode(&href);
+    if let Ok(url) = url::Url::parse("https://anistar.org/").and_then(|base| base.join(&href)) {
+        if url.path() == "/engine/gettorrent.php"
+            && url
+                .query_pairs()
+                .any(|(key, value)| key == "id" && value == id)
+        {
+            return url[url::Position::BeforePath..url::Position::AfterQuery].to_owned();
+        }
+    }
+    format!("/engine/gettorrent.php?id={id}")
+}
+
 /// One row per `torrent_{id}_info` block of a post page.
 pub fn parse_detail_torrents(
     post_html: &str,
@@ -190,12 +212,18 @@ pub fn parse_detail_torrents(
     };
 
     let re = rx::re(TORRENT_BLOCK_RE);
-    for caps in re.captures_iter(post_html).filter_map(|c| c.ok()) {
+    let mut blocks = re.captures_iter(post_html).flatten().peekable();
+    while let Some(caps) = blocks.next() {
         let (Some(whole), Some(tid)) = (caps.get(0), caps.get(1)) else {
             continue;
         };
         let tid = tid.as_str().to_string();
-        let around: String = post_html[whole.start()..].chars().take(4000).collect();
+        let end = blocks
+            .peek()
+            .and_then(|next| next.get(0))
+            .map_or(post_html.len(), |next| next.start());
+        let block = &post_html[whole.start()..end];
+        let around: String = block.chars().take(4000).collect();
 
         let mut ep = ("Серия 1".to_string(), "1".to_string());
         let info = rx::groups(&around, INFO_D1_RE);
@@ -229,6 +257,7 @@ pub fn parse_detail_torrents(
         torrents.push(AnistarDetails {
             t: TorrentDetails {
                 trackerName: TRACKER.into(),
+                magnet: crab_core::util::embedded_magnet(&around).unwrap_or_default(),
                 types: types.iter().map(|s| s.to_string()).collect(),
                 url: format!("{post_url}?e={}&id={tid}", ep.1),
                 title: format!("{title_base} — {}", ep.0),
@@ -244,6 +273,7 @@ pub fn parse_detail_torrents(
                 relased,
                 ..Default::default()
             },
+            download_path: download_path(&around, &tid),
             download_id: tid,
         });
     }

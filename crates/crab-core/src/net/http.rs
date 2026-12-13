@@ -600,9 +600,22 @@ pub async fn post_json<T: DeserializeOwned>(url: &str, body: &PostBody, o: &Req)
 
 /// Download bytes. Downloads usually want `Req::timeout(30)`.
 pub async fn download(url: &str, o: &Req) -> Option<Vec<u8>> {
+    download_with_status(url, o).await.ok()
+}
+
+#[derive(Debug)]
+pub(crate) enum DownloadError {
+    Request,
+    Status(u16),
+    InvalidBody,
+}
+
+/// Keep HTTP refusals distinct from network errors and empty downloads.
+pub(crate) async fn download_with_status(url: &str, o: &Req) -> Result<Vec<u8>, DownloadError> {
+    let mut error = DownloadError::Request;
     for px in resolve_proxies(url, o.useproxy, o.proxy.as_deref()) {
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
-            return None;
+            return Err(DownloadError::Request);
         }
         let Some(client) = client_for(url, px, o.redirect, o.http2) else {
             continue;
@@ -615,17 +628,19 @@ pub async fn download(url: &str, o: &Req) -> Option<Vec<u8>> {
             continue;
         };
         if resp.status() != StatusCode::OK {
+            error = DownloadError::Status(resp.status().as_u16());
             continue;
         }
+        error = DownloadError::InvalidBody;
         let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await else {
             continue;
         };
         if bytes.is_empty() {
             continue;
         }
-        return Some(bytes);
+        return Ok(bytes);
     }
-    None
+    Err(error)
 }
 
 #[cfg(test)]

@@ -101,7 +101,7 @@ struct PageStats {
 
 /// Parse one listing page of every section (page ≤ 0 = section root).
 pub async fn parse(page: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, true, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
         let ct = trackers::app_stopping();
         let host = host();
         if host.trim().is_empty() {
@@ -177,7 +177,6 @@ pub fn update_tasks_parse() -> String {
     trackers::run_update_tasks_parse_in_background(
         TRACKER_NAME,
         &UPDATE_TASKS_WORK,
-        true,
         |ct| async move {
             let host = host();
             if host.trim().is_empty() {
@@ -219,7 +218,6 @@ pub fn parse_all_task() -> String {
     trackers::run_parse_all_task_in_background(
         TRACKER_NAME,
         &PARSE_ALL_TASK_WORK,
-        true,
         |ct| async move {
             let host = host();
             if host.trim().is_empty() {
@@ -307,7 +305,7 @@ async fn parse_all_inner(host: &str, ct: &CancellationToken) -> Result<(), Cance
 
 /// Cheap daily pass: first `pages` pages of every section from the task map.
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, true, || async move {
+    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, || async move {
         let ct = trackers::app_stopping();
         let host = host();
         if host.trim().is_empty() {

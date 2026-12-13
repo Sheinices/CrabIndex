@@ -49,7 +49,6 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
     common::parse_categories(
         TRACKER_NAME,
         &PARSE_LOCK,
-        true,
         page,
         CATEGORIES,
         " / True",
@@ -62,7 +61,6 @@ pub fn update_tasks_parse() -> String {
     trackers::run_update_tasks_parse_in_background(
         TRACKER_NAME,
         &UPDATE_TASKS_WORK,
-        true,
         |ct| async move {
             for cat in CATEGORIES {
                 trackers::check(&ct)?;
@@ -101,7 +99,6 @@ pub fn parse_all_task() -> String {
     trackers::run_parse_all_task_in_background(
         TRACKER_NAME,
         &PARSE_ALL_TASK_WORK,
-        true,
         |ct| async move {
             common::flat_parse_all(
                 TRACKER_NAME,
@@ -122,7 +119,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
-    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, true, || {
+    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || {
         common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,

@@ -15,7 +15,7 @@ AnimeLayer (slug `animelayer`, около 6 тысяч раздач) - аним�
 | Авторизация | обязательна: `cookie` и/или `login.u` / `login.p` |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | из скачанного `.torrent` |
-| Учитывает `disable_trackers` | нет |
+| Учитывает `disable_trackers` | да |
 
 ## Конфигурация
 

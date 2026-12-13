@@ -109,7 +109,7 @@ pub async fn parse(pages: i32) -> String {
     if host().is_empty() {
         return trackers::DISABLED_RESULT.to_string();
     }
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
         let sw = Instant::now();
         let page_cap = (if pages <= 0 { DEFAULT_PAGES } else { pages }).clamp(1, MAX_PAGES);
         let host = host();
@@ -181,8 +181,7 @@ pub async fn parse_shows(limit: i32, reset: bool) -> String {
     if host().is_empty() {
         return trackers::DISABLED_RESULT.to_string();
     }
-    let name = format!("{TRACKER_NAME}-shows");
-    trackers::run_parse(&name, &SHOWS_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &SHOWS_LOCK, || async move {
         let sw = Instant::now();
         let take = (if limit <= 0 {
             DEFAULT_SHOW_LIMIT

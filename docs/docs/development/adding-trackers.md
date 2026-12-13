@@ -100,21 +100,21 @@ fdb::add_or_update_async(torrents, fdb::by_url, |mut t, cached| async move {
 
 | Функция | Для чего |
 | --- | --- |
-| `run_parse(tracker, &PARSE_LOCK, check_disabled, action)` | Ежечасный `parse`: не больше одного на трекер, иначе ответ `work` |
-| `run_update_tasks_parse_in_background(tracker, &FLAG, check_disabled, action)` | `UpdateTasksParse` в фоне, сразу `ok` / `work`, лимит 30 минут |
-| `run_parse_all_task_in_background(tracker, &FLAG, check_disabled, action)` | `ParseAllTask` в фоне, отмена после 45 минут без прогресса |
-| `run_parse_latest(tracker, &LATEST_LOCK, check_disabled, build_log)` | `ParseLatest`, не пересекается с ParseAll и UpdateTasks |
+| `run_parse(tracker, &PARSE_LOCK, action)` | Ежечасный `parse`: не больше одного на трекер, иначе ответ `work` |
+| `run_update_tasks_parse_in_background(tracker, &FLAG, action)` | `UpdateTasksParse` в фоне, сразу `ok` / `work`, лимит 30 минут |
+| `run_parse_all_task_in_background(tracker, &FLAG, action)` | `ParseAllTask` в фоне, отмена после 45 минут без прогресса |
+| `run_parse_latest(tracker, &LATEST_LOCK, build_log)` | `ParseLatest`, не пересекается с ParseAll и UpdateTasks |
 | `check(&ct)?`, `sleep(ms, &ct)` | Проверка отмены (остановка сервера, watchdog) |
 | `yield_to_hourly_parse_and_throttle(...)` | Пауза между страницами обхода: уступить `parse` и выдержать `reqMinute` |
 | `report_progress(...)` | Прогресс для `/health/background-jobs` и раздела **Задачи** админ-панели |
 
-При `check_disabled = true` задача сразу отвечает `disabled` для трекеров из `disable_trackers`.
+Все функции запуска проверяют `disable_trackers` до захвата блокировки. Если обработчик запрашивает сессию до вызова функции запуска, сначала проверьте `trackers::is_tracker_disabled` и верните `disabled` для отключённого трекера.
 
 Цикл ParseAll хранится в `crab_core::trackers::cycle`: карта страниц `Data/temp/{трекер}_taskParse.json` и состояние цикла `Data/temp/{трекер}_parseAllCycle.json` (`begin_flat_full_run`, `note_attempt`, `persist_after_page_if_needed`, …). Для плоской карты «категория → страницы» готовые циклы уже собраны в `common::flat_parse_all` и `common::flat_parse_latest` крейта:
 
 ```rust
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(TRACKER_NAME, &PARSE_ALL_TASK_WORK, false, |ct| async move {
+    trackers::run_parse_all_task_in_background(TRACKER_NAME, &PARSE_ALL_TASK_WORK, |ct| async move {
         common::flat_parse_all(TRACKER_NAME, &TASK_PARSE, TASK_PARSE_PATH, &PARSE_LOCK,
             || conf().Rutor.parse_delay(), ct, parse_page).await
     })

@@ -434,6 +434,8 @@ fn should_skip_hash_fetch_rules() {
     let mut parsed = cached.clone();
     assert!(!parser::should_skip_hash_fetch(&cached, &parsed)); // no magnet cached
     cached.magnet = "magnet:?xt=urn:btih:AA".into();
+    assert!(!parser::should_skip_hash_fetch(&cached, &parsed));
+    cached.magnet = format!("magnet:?xt=urn:btih:{}", "a".repeat(40));
     assert!(parser::should_skip_hash_fetch(&cached, &parsed));
     parsed.createTime = Utc.with_ymd_and_hms(2024, 7, 16, 12, 1, 0).unwrap();
     assert!(!parser::should_skip_hash_fetch(&cached, &parsed));
@@ -528,4 +530,23 @@ fn sport_fixture_typed_as_sport_and_most_have_year() {
         "expected most sport torrents to have year, got {with_year}/{}",
         torrents.len()
     );
+}
+
+#[test]
+fn hash_must_belong_to_the_requested_release() {
+    let hash = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
+    let fragment = format!("<span>Инфо-хэш:</span>&nbsp;<b>{hash}</b>");
+    assert_eq!(
+        parser::parse_info_hash(Some(&fragment)).as_deref(),
+        Some(hash)
+    );
+    assert_eq!(parser::parse_info_hash(Some(hash)).as_deref(), Some(hash));
+    for body in [
+        format!(r#"<input name="username"><li>Инфо хеш: {hash}</li>"#),
+        format!("<div class='t_peer'>Инфо хеш: {hash}</div>"),
+        format!("<script>var token = '{hash}';</script>"),
+        format!("Info hash: {hash}1"),
+    ] {
+        assert!(parser::parse_info_hash(Some(&body)).is_none(), "{body}");
+    }
 }

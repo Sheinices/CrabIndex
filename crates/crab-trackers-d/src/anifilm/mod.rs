@@ -58,7 +58,7 @@ fn useproxy() -> bool {
 
 /// Parse category listings. `fullparse` uses the larger per-category page limits.
 pub async fn parse(fullparse: bool) -> String {
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let host = host();
         if util::is_blank(&host) {
             parser_log::write(TRACKER, "Config missing - add Anifilm.host");

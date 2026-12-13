@@ -38,6 +38,7 @@ import {
   formatNumber,
   formatRelative,
   jobPercent,
+  jobSummary,
 } from "../lib/format.js";
 import { useT } from "../lang/index.jsx";
 
@@ -281,6 +282,7 @@ export function JobList({ jobs, empty, hint = true }) {
     <ul className="space-y-4">
       {jobs.map((job) => {
         const pct = jobPercent(job);
+        const summary = jobSummary(job, t);
         return (
           <li key={job.id || `${job.tracker}:${job.job}`}>
             <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2 text-sm">
@@ -293,8 +295,8 @@ export function JobList({ jobs, empty, hint = true }) {
               </span>
             </div>
             <ProgressBar value={pct} label={`${job.tracker} ${job.job}`} />
-            {job.summary ? (
-              <p className="mt-1 text-xs text-muted">{job.summary}</p>
+            {summary ? (
+              <p className="mt-1 text-xs text-muted">{summary}</p>
             ) : null}
           </li>
         );

@@ -48,7 +48,6 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
     common::parse_categories(
         TRACKER_NAME,
         &PARSE_LOCK,
-        false,
         page,
         categories::ids(),
         "",
@@ -135,7 +134,6 @@ pub fn update_tasks_parse() -> String {
     trackers::run_update_tasks_parse_in_background(
         TRACKER_NAME,
         &UPDATE_TASKS_WORK,
-        false,
         |ct| async move {
             let host = conf().TorrentBy.rq_host().trim_end_matches('/').to_string();
             for cat in categories::ids() {
@@ -180,7 +178,6 @@ pub fn parse_all_task() -> String {
     trackers::run_parse_all_task_in_background(
         TRACKER_NAME,
         &PARSE_ALL_TASK_WORK,
-        false,
         |ct| async move {
             common::flat_parse_all(
                 TRACKER_NAME,
@@ -201,7 +198,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
-    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || {
+    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || {
         common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,

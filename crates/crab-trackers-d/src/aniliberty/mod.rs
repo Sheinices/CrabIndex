@@ -36,7 +36,7 @@ struct PageResult {
 
 /// Parse API pages `parse_from..=parse_to` (defaults to page 1), stopping at the API's last page.
 pub async fn parse(parse_from: i32, parse_to: i32) -> String {
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let sw = Instant::now();
         let base_url = conf().Aniliberty.host.clone();
 

@@ -83,6 +83,12 @@ export default {
   hint_open_settings: 'Открыть настройки',
 
   // Background jobs list (shared with Jobs page)
+  job_pages: 'Страниц {done} из {total}',
+  job_succeeded: 'Успешно {count}',
+  job_skipped: 'Пропущено {count}',
+  job_failed: 'Ошибок {count}',
+  job_category: 'Категория {category}',
+  job_page: 'Страница {page}',
   jobs_empty: 'Нет активных задач',
   jobs_empty_hint:
     'Это нормально. Здесь видны только долгие задачи, которые идут прямо сейчас: полный обход трекера (ParseAll), составление карт задач (UpdateTasksParse), догрузка старых раздач. Они запускаются по расписанию, в основном ночью и утром по UTC, поэтому после установки или перезапуска данные появляются не сразу. Обычный парсинг каждые 15 минут занимает секунды и сюда не попадает.',

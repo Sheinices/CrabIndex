@@ -37,7 +37,7 @@ fn get_req() -> Req {
 /// Parse category listings. `limit_page > 0` limits pages per category;
 /// otherwise the last page is detected from the pagination block.
 pub async fn parse(limit_page: i32) -> String {
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let host = common::trim_host(&conf().Leproduction.rq_host());
         if util::is_blank(&host) {
             parser_log::write(TRACKER, "Config missing - add Leproduction.host");

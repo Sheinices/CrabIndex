@@ -88,15 +88,14 @@ async fn resume_reports_work_when_parse_all_is_running() {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
     let hold = tokio_util::sync::CancellationToken::new();
     let hold2 = hold.clone();
-    let kick =
-        trackers::run_parse_all_task_in_background(name, &FLAG, false, move |ct| async move {
-            let _ = entered_tx.send(());
-            tokio::select! {
-                _ = hold2.cancelled() => {}
-                _ = ct.cancelled() => {}
-            }
-            Ok(())
-        });
+    let kick = trackers::run_parse_all_task_in_background(name, &FLAG, move |ct| async move {
+        let _ = entered_tx.send(());
+        tokio::select! {
+            _ = hold2.cancelled() => {}
+            _ = ct.cancelled() => {}
+        }
+        Ok(())
+    });
     assert_eq!(kick, trackers::OK_RESULT);
     tokio::time::timeout(Duration::from_secs(5), entered_rx)
         .await
@@ -128,6 +127,8 @@ fn snapshot_omits_nulls() {
     let snap = resume::ParseAllResumeSnapshot {
         tracker: "rutor".into(),
         running: false,
+        disabled: false,
+        outcomes: None,
         result: None,
         cycleId: None,
         pending: 0,

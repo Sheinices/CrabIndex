@@ -128,6 +128,7 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
         }
 
         let mut t = TorrentDetails::new(TRACKER_NAME, meta.types, url, title);
+        t.magnet = crab_core::util::embedded_magnet(&row).unwrap_or_default();
         t.sid = parse_int(&sid);
         t.pir = parse_int(&pir);
         t.sizeName = size_name;
@@ -228,15 +229,28 @@ fn parse_tv_show_title(title: &str) -> Names {
 /// Browse-sized HTML (stale browser tab) is ignored so no fake magnet is minted.
 pub fn parse_info_hash(html: Option<&str>) -> Option<String> {
     let html = html.filter(|h| !h.trim().is_empty())?;
-    let labeled = rx::group(html, r"<ul><li>Инфо хеш:\s*([A-Fa-f0-9]{40})</li>", 1);
-    if !labeled.is_empty() {
-        return Some(labeled);
-    }
-    if len16(html) > 8000 {
+    if len16(html) > 8000
+        || html.contains("t_peer")
+        || is_login_wall(Some(html))
+        || is_transient_browse_failure(Some(html))
+    {
         return None;
     }
-    let loose = rx::group(html, "([A-Fa-f0-9]{40})", 1);
-    (!loose.is_empty()).then_some(loose)
+    let text = crab_core::util::html_decode(&rx::replace(html, r"<[^>]*>", " "));
+    let hash = rx::group_i(
+        &text,
+        r"(?:инфо[\s-]*х[еэ]ш|info[\s-]*hash)\s*[:=]\s*([a-f0-9]{40})\b",
+        1,
+    );
+    if !hash.is_empty() {
+        return Some(hash);
+    }
+    let raw = text.trim();
+    if raw.len() == 40 && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Some(raw.to_string());
+    }
+    crab_core::util::embedded_magnet(html)
+        .and_then(|magnet| crab_core::util::magnet_infohash(&magnet))
 }
 
 pub fn is_logged_in(html: &str) -> bool {
@@ -491,7 +505,7 @@ pub fn should_mark_page_done(
 /// Kinozal re-hashes the .torrent when episodes/voices are added while the listing title
 /// often stays the same, so the hash is re-fetched unless title, size and date are unchanged.
 pub fn should_skip_hash_fetch(cached: &TorrentDetails, parsed: &TorrentDetails) -> bool {
-    if cached.magnet.trim().is_empty() {
+    if crab_core::util::magnet_infohash(&cached.magnet).is_none() {
         return false;
     }
     if cached.title != parsed.title || cached.sizeName != parsed.sizeName {

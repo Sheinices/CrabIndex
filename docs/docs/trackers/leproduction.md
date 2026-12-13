@@ -15,7 +15,7 @@ LE-Production (slug `leproduction`) - релиз-группа с аниме, д�
 | Авторизация | нет |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | со страницы релиза, иначе со страницы `index.php?do=download&id=…` |
-| Учитывает `disable_trackers` | нет |
+| Учитывает `disable_trackers` | да |
 
 Типы по разделам: `anime` → `anime`, `dorama` и `serial` → `serial`, `film` → `movie`, `fulcartoon` → `multfilm`, `cartoon` → `multserial`.
 

@@ -80,6 +80,12 @@ export default {
   hint_open_settings: 'Open settings',
 
   // Background jobs list (shared with Jobs page)
+  job_pages: '{done} of {total} pages',
+  job_succeeded: '{count} succeeded',
+  job_skipped: '{count} skipped',
+  job_failed: '{count} failed',
+  job_category: 'Category {category}',
+  job_page: 'Page {page}',
   jobs_empty: 'No active jobs',
   jobs_empty_hint:
     'This is normal. Only long-running jobs that are in progress right now show here: a full tracker crawl (ParseAll), task-map building (UpdateTasksParse), and backfill of old releases. They run on a schedule, mostly at night and in the morning UTC, so data does not appear immediately after install or restart. The regular parse every 15 minutes takes seconds and is not listed here.',

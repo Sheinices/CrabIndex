@@ -76,3 +76,19 @@ export function jobPercent(job) {
   if (total > 0 && Number.isFinite(done)) return Math.round((done / total) * 100)
   return null
 }
+
+export function jobSummary(job, t = tg) {
+  if (job?.pagesSucceeded == null || job.pagesFailed == null) return job?.summary || ''
+
+  const parts = [
+    t('job_pages', { done: formatNumber(job.pagesCompleted), total: formatNumber(job.pagesTotal) }),
+    t('job_succeeded', { count: formatNumber(job.pagesSucceeded) }),
+  ]
+  if (job.pagesSkipped != null) {
+    parts.push(t('job_skipped', { count: formatNumber(job.pagesSkipped) }))
+  }
+  parts.push(t('job_failed', { count: formatNumber(job.pagesFailed) }))
+  if (job.currentCategory) parts.push(t('job_category', { category: job.currentCategory }))
+  if (job.currentPage != null) parts.push(t('job_page', { page: job.currentPage }))
+  return parts.join(' · ')
+}

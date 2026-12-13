@@ -209,6 +209,13 @@ pub struct Counts {
 }
 
 impl Counts {
+    pub fn failure() -> Self {
+        Self {
+            failed: 1,
+            ..Self::default()
+        }
+    }
+
     pub fn add(&mut self, o: &Counts) {
         self.fetched += o.fetched;
         self.added += o.added;

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 CrabIndex contributors
 
 import { describe, expect, it } from 'vitest'
-import { formatBytes, formatDuration, jobPercent, prettyResponse } from './format.js'
+import { formatBytes, formatDuration, jobPercent, jobSummary, prettyResponse } from './format.js'
 
 describe('format helpers', () => {
   it('formats durations and sizes', () => {
@@ -17,6 +17,20 @@ describe('format helpers', () => {
     expect(jobPercent({ percent: 42 })).toBe(42)
     expect(jobPercent({ percent: null, pagesCompleted: 1, pagesTotal: 4 })).toBe(25)
     expect(jobPercent({ pagesTotal: 0 })).toBeNull()
+  })
+
+  it('keeps archive outcomes distinct and supports older servers', () => {
+    const job = {
+      pagesCompleted: 10,
+      pagesTotal: 12,
+      pagesSucceeded: 6,
+      pagesSkipped: 3,
+      pagesFailed: 1,
+      currentPage: 0,
+    }
+    expect(jobSummary(job)).toBe('Страниц 10 из 12 · Успешно 6 · Пропущено 3 · Ошибок 1 · Страница 0')
+    expect(jobSummary({ ...job, pagesSkipped: undefined })).not.toContain('Пропущено')
+    expect(jobSummary({ summary: 'running' })).toBe('running')
   })
 
   it('pretty-prints JSON text responses', () => {

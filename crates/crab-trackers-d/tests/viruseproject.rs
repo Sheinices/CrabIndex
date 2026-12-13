@@ -161,3 +161,16 @@ fn parse_russian_date_cases() {
         );
     }
 }
+
+#[test]
+fn release_and_download_links_stay_on_the_configured_origin() {
+    let listing = r#"<h3 class="catItemTitle"><a href="//other.invalid/releases/test">x</a></h3>
+        <h3 class="catItemTitle"><a href="/releases/movies/test">y</a></h3>"#;
+    assert_eq!(
+        parser::extract_post_urls(listing, HOST),
+        [format!("{HOST}/releases/movies/test")]
+    );
+    let detail = r#"<h2 class="itemTitle">Release</h2>
+        <a href="https://other.invalid/releases/download/2_ab" title="file.torrent">file</a>"#;
+    assert!(parser::parse_detail_html(detail, HOST, HOST, &["movie"]).is_empty());
+}

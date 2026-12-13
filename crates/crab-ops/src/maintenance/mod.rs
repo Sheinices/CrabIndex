@@ -140,7 +140,6 @@ pub fn check(mode: &str, sample_size: i32, exclude_numeric_xx: bool) -> String {
         "maintenance",
         "Check",
         &WORK_FLAG,
-        false,
         move |ct: CancellationToken| async move {
             let r = tokio::task::spawn_blocking(move || {
                 run(&mode, sample_size, exclude_numeric_xx, &ct, false)

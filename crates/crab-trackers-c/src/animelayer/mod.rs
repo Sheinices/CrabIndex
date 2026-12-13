@@ -136,6 +136,9 @@ fn http_status_name(code: u16) -> String {
 
 /// POST `/auth/login/` and cache `layer_hash;layer_id[;PHPSESSID]` for a day.
 pub async fn take_login() -> bool {
+    if trackers::is_tracker_disabled(TRACKER) {
+        return false;
+    }
     let Ok(_guard) = LOGIN_SEMAPHORE.try_lock() else {
         log_kv(
             "TakeLogin skipped",
@@ -295,6 +298,9 @@ async fn take_login_inner(user: &str, pass: &str) -> Result<bool, (String, Strin
 
 /// Authorise (static cookie → login) and parse listing pages `[parse_from, parse_to]`.
 pub async fn parse(parse_from: i32, parse_to: i32) -> String {
+    if trackers::is_tracker_disabled(TRACKER) {
+        return trackers::DISABLED_RESULT.into();
+    }
     // authorization
     let mut need_login = false;
     match static_cookie() {
@@ -345,7 +351,7 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
         }
     }
 
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let sw = Instant::now();
         let base_url = base_host();
         let mut start = if parse_from > 0 { parse_from } else { 1 };

@@ -129,7 +129,7 @@ pub async fn parse() -> String {
         return trackers::DISABLED_RESULT.into();
     }
 
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async {
         if !check_login().await {
             return "login error".to_string();
         }

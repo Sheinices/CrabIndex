@@ -72,8 +72,8 @@ fn migrate_legacy_last_new_tor_file() {
 
 /// Newest page only (regular cron).
 pub async fn parse(limit: i32, ct: CancellationToken) -> String {
-    migrate_legacy_last_new_tor_file();
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
+        migrate_legacy_last_new_tor_file();
         let sw = Instant::now();
         let lim = pagination::clamp_limit(limit);
         parser_log::write(
@@ -122,11 +122,11 @@ pub async fn parse(limit: i32, ct: CancellationToken) -> String {
 /// unix seconds, or `finished` after the last page - the next kick then starts a new pass
 /// from the newest page).
 pub async fn backfill(pages: i32, limit: i32, ct: CancellationToken) -> String {
-    migrate_legacy_last_new_tor_file();
     let max_pages = pagination::clamp_pages(pages);
     let lim = pagination::clamp_limit(limit);
 
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
+        migrate_legacy_last_new_tor_file();
         let new_cycle = backfill::is_finished(BACKFILL_CURSOR_PATH);
         let start_cursor = backfill::read_start_cursor(BACKFILL_CURSOR_PATH);
 
@@ -162,7 +162,9 @@ pub async fn parse_from_date(
     pages: i32,
     ct: CancellationToken,
 ) -> String {
-    migrate_legacy_last_new_tor_file();
+    if trackers::is_tracker_disabled(TRACKER_NAME) {
+        return trackers::DISABLED_RESULT.into();
+    }
     let Some(lastnewtor) = lastnewtor.filter(|s| !util::is_blank(s)) else {
         return "bad lastnewtor (use dd.MM.yyyy)".into();
     };
@@ -180,7 +182,8 @@ pub async fn parse_from_date(
     let lim = pagination::clamp_limit(limit);
     let unix_from = parser::unix_from_date(from_date);
 
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
+        migrate_legacy_last_new_tor_file();
         let sw = Instant::now();
         parser_log::write(
             TRACKER_NAME,

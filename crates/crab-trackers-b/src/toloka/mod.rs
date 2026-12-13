@@ -190,16 +190,7 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
     if page < 0 {
         return (StatusCode::BAD_REQUEST, "page must be non-negative".into());
     }
-    flat::parse_categories(
-        TRACKER_NAME,
-        &PARSE_LOCK,
-        false,
-        page,
-        HOURLY_CATS,
-        "",
-        parse_page,
-    )
-    .await
+    flat::parse_categories(TRACKER_NAME, &PARSE_LOCK, page, HOURLY_CATS, "", parse_page).await
 }
 
 pub async fn parse(page: i32) -> String {
@@ -258,6 +249,9 @@ async fn update_map(session: Arc<Session>, ct: CancellationToken) -> anyhow::Res
 }
 
 async fn h_update_tasks_parse() -> (StatusCode, String) {
+    if trackers::is_tracker_disabled(TRACKER_NAME) {
+        return (StatusCode::OK, trackers::DISABLED_RESULT.into());
+    }
     let session = match session::get(false, &trackers::app_stopping()).await {
         Ok(session) => session,
         Err(error) => return unavailable(error),
@@ -265,7 +259,6 @@ async fn h_update_tasks_parse() -> (StatusCode, String) {
     let body = trackers::run_update_tasks_parse_in_background(
         TRACKER_NAME,
         &UPDATE_TASKS_WORK,
-        false,
         move |ct| update_map(session, ct),
     );
     (StatusCode::OK, body)
@@ -279,7 +272,6 @@ pub fn parse_all_task() -> String {
     trackers::run_parse_all_task_in_background(
         TRACKER_NAME,
         &PARSE_ALL_TASK_WORK,
-        false,
         |ct| async move {
             session::get(false, &ct).await?;
             flat::flat_parse_all(
@@ -297,6 +289,9 @@ pub fn parse_all_task() -> String {
 }
 
 async fn h_parse_all_task() -> (StatusCode, String) {
+    if trackers::is_tracker_disabled(TRACKER_NAME) {
+        return (StatusCode::OK, trackers::DISABLED_RESULT.into());
+    }
     match session::get(false, &trackers::app_stopping()).await {
         Ok(_) => (StatusCode::OK, parse_all_task()),
         Err(error) => unavailable(error),
@@ -304,7 +299,7 @@ async fn h_parse_all_task() -> (StatusCode, String) {
 }
 
 async fn latest_response(pages: i32) -> (StatusCode, String) {
-    flat::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || async {
+    flat::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || async {
         if pages > 0 {
             if let Err(error) = session::get(false, &trackers::app_stopping()).await {
                 return unavailable(error);

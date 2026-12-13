@@ -14,13 +14,15 @@ use crate::common::{has_cyrillic, has_latin, try_int};
 
 pub const TRACKER_NAME: &str = "viruseproject";
 
-const ITEM_HREF_RE: &str = r#"(?is)<h3\s+class="catItemTitle">\s*<a\s+href="([^"]+)""#;
-const PAGINATION_END_RE: &str =
-    r#"(?is)<li\s+class="pagination-end">\s*<a[^>]+href="[^"]*?[?&]start=(\d+)""#;
-const ITEM_TITLE_RE: &str = r#"(?is)<h2\s+class="itemTitle">\s*(.+?)\s*</h2>"#;
-const ITEM_DATE_RE: &str = r#"(?is)<span\s+class="itemDateCreated">\s*(.+?)\s*</span>"#;
+const ITEM_HREF_RE: &str = r#"(?is)<h[23]\b[^>]*\bclass\s*=\s*['"][^'"]*\bcatItemTitle\b[^'"]*['"][^>]*>\s*<a\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"]"#;
+const PAGINATION_END_RE: &str = r#"(?is)<li\b[^>]*\bclass=['"][^'"]*\bpagination-end\b[^'"]*['"][^>]*>\s*<a[^>]+href=['"][^'"]*?[?&]start=(\d+)"#;
+const ITEM_TITLE_RE: &str =
+    r#"(?is)<h[12]\b[^>]*\bclass=['"][^'"]*\bitemTitle\b[^'"]*['"][^>]*>\s*(.+?)\s*</h[12]>"#;
+const ITEM_DATE_RE: &str =
+    r#"(?is)<span\b[^>]*\bclass=['"][^'"]*\bitemDateCreated\b[^'"]*['"][^>]*>\s*(.+?)\s*</span>"#;
 const EXTRA_FIELD_RE: &str = r#"(?is)<span\s+class="itemExtraFieldsLabel">\s*([^<]+?)\s*</span>\s*<span\s+class="itemExtraFieldsValue">\s*([^<]+?)\s*</span>"#;
-const ATTACHMENT_RE: &str = r#"(?is)<a\s+title="([^"]+?\.torrent)"\s+href="([^"]+/download/(\d+)_[a-f0-9]+)"\s*>\s*([^<]+?)\s*</a>"#;
+const ATTACHMENT_RE: &str = r#"(?is)<a\b([^>]*\bhref\s*=\s*['"]([^'"]*?/download/(\d+)(?:_[a-z0-9]+)?(?:\?[^'"]*)?)['"][^>]*)>(.*?)</a>"#;
+const FILE_TITLE_RE: &str = r#"(?i)\btitle\s*=\s*['"]([^'"]+?\.torrent)['"]"#;
 const YEAR_IN_TEXT_RE: &str = r"\b(19|20)\d{2}\b";
 const RESOLUTION_RE: &str = r"(?i)\b(2160|1440|1080|720|480|400)p\b";
 const SIZE_RE: &str = r"(?i)размер\s+([0-9]+(?:[.,][0-9]+)?)\s*(Гб|Мб|Тб|Кб|GB|MB|TB|KB)";
@@ -89,6 +91,13 @@ pub fn detect_last_page(body: &str, step: i32) -> i32 {
     1
 }
 
+/// Resolve relative links without sending the configured cookie to a third party.
+fn local_link(host: &str, href: &str) -> Option<String> {
+    let base = url::Url::parse(host).ok()?;
+    let link = base.join(util::html_decode(href).trim()).ok()?;
+    (link.origin() == base.origin() && link.path().starts_with("/releases/")).then(|| link.into())
+}
+
 pub fn extract_post_urls(body: &str, host: &str) -> Vec<String> {
     let mut out = Vec::new();
     if body.is_empty() || util::is_blank(host) {
@@ -97,13 +106,9 @@ pub fn extract_post_urls(body: &str, host: &str) -> Vec<String> {
     let host = host.trim_end_matches('/');
     let mut seen = HashSet::new();
     for g in rx::all_groups(body, ITEM_HREF_RE) {
-        let mut u = util::html_decode(&g[1]).trim().to_string();
-        if util::is_blank(&u) {
+        let Some(u) = local_link(host, &g[1]) else {
             continue;
-        }
-        if u.starts_with('/') {
-            u = format!("{host}{u}");
-        }
+        };
         if seen.insert(u.to_lowercase()) {
             out.push(u);
         }
@@ -150,11 +155,13 @@ pub fn parse_detail_html(
     }
 
     for att in rx::all_groups(dhtml, ATTACHMENT_RE) {
-        let file_title = att[1].trim().to_string();
-        let mut download_url = util::html_decode(&att[2]).trim().to_string();
-        if download_url.starts_with('/') {
-            download_url = format!("{host}{download_url}");
+        let file_title = rx::group(&att[1], FILE_TITLE_RE, 1);
+        if file_title.is_empty() {
+            continue;
         }
+        let Some(download_url) = local_link(host, &att[2]) else {
+            continue;
+        };
         let download_id = att[3].trim().to_string();
         let link_text = clean_text(&att[4]);
 

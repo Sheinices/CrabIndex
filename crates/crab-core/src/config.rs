@@ -804,7 +804,7 @@ impl AppOptions {
     pub fn is_tracker_disabled(&self, tracker: &str) -> bool {
         self.disable_trackers
             .iter()
-            .any(|t| t.eq_ignore_ascii_case(tracker))
+            .any(|t| t.trim().eq_ignore_ascii_case(tracker.trim()))
     }
 }
 

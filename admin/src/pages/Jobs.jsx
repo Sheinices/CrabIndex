@@ -23,6 +23,13 @@ import { parseAllProgress } from "./Trackers.jsx";
 import { formatNumber } from "../lib/format.js";
 import { useT } from "../lang/index.jsx";
 
+function cycleStatus(job) {
+  if (job.disabled) return { tone: "muted", label: "tr_off" };
+  if (job.running) return { tone: "brand", label: "job_running" };
+  if (job.pending > 0) return { tone: "warn", label: "job_paused" };
+  return { tone: "muted", label: "job_no_cycle" };
+}
+
 export function JobsPage() {
   const t = useT();
   const [live, setLive] = useState(true);
@@ -105,27 +112,16 @@ export function JobsPage() {
               <ul className="space-y-4">
                 {list.map((p) => {
                   const pct = parseAllProgress(p);
+                  const status = cycleStatus(p);
                   return (
                     <li key={p.tracker}>
                       <div className="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
                         <span className="flex items-center gap-2 font-medium">
-                          <StatusDot
-                            tone={
-                              p.running
-                                ? "brand"
-                                : p.pending > 0
-                                  ? "warn"
-                                  : "muted"
-                            }
-                          />
+                          <StatusDot tone={status.tone} />
                           {p.tracker}
                         </span>
                         <span className="text-xs text-muted tabular-nums">
-                          {p.running
-                            ? t("job_running")
-                            : p.pending > 0
-                              ? t("job_paused")
-                              : t("job_no_cycle")}{" "}
+                          {t(status.label)}{" "}
                           · {formatNumber(p.pending)} /{" "}
                           {formatNumber(p.mapCount)}
                         </span>

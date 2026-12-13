@@ -131,7 +131,7 @@ pub fn overview(c: &AppOptions) -> Value {
                 json!({
                     "required": true,
                     "configured": configured,
-                    "canCheck": crab_core::trackers::login_status::has_checker(slug),
+                    "canCheck": !c.is_tracker_disabled(slug) && crab_core::trackers::login_status::has_checker(slug),
                     "status": crab_core::trackers::login_status::get(slug),
                 })
             } else {

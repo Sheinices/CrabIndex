@@ -124,14 +124,25 @@ pub fn note_attempt(
     page: &mut TaskParse,
     cycle: &ParseAllCycleState,
     ok: bool,
-) -> bool {
+) -> super::PageOutcome {
+    let outcome = settle_attempt(tracker, page, cycle, ok);
+    super::report_page_outcome(tracker, outcome);
+    outcome
+}
+
+fn settle_attempt(
+    tracker: &str,
+    page: &mut TaskParse,
+    cycle: &ParseAllCycleState,
+    ok: bool,
+) -> super::PageOutcome {
     if ok {
         mark_done_in_cycle(page, cycle);
-        return true;
+        return super::PageOutcome::Succeeded;
     }
     page.parseAllFailCount = page.parseAllFailCount.saturating_add(1);
     if cycle.ConfirmedPagesOnly || page.parseAllFailCount < DEFAULT_FAIL_BUDGET {
-        return false;
+        return super::PageOutcome::Failed;
     }
     mark_done_in_cycle(page, cycle);
     parser_log::write(
@@ -141,7 +152,7 @@ pub fn note_attempt(
             page.page
         ),
     );
-    true
+    super::PageOutcome::Skipped
 }
 
 pub fn create_cycle(fingerprint: &str, map_count: i64) -> ParseAllCycleState {

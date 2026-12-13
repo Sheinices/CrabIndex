@@ -88,7 +88,7 @@ pub async fn parse(page: i32, cat: Option<String>, max_topics: i32) -> String {
 async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (StatusCode, String) {
     let mut status = StatusCode::OK;
     let result_status = &mut status;
-    let body = trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    let body = trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
         let mut log = String::new();
         let sw = Instant::now();
         let config = conf();
@@ -194,7 +194,6 @@ pub fn update_tasks_parse(cat: Option<String>) -> String {
     trackers::run_update_tasks_parse_in_background(
         TRACKER_NAME,
         &UPDATE_TASKS_WORK,
-        false,
         move |ct| async move {
             let cat_filter = resolve_cat_filter(cat.as_deref());
             let cats: Vec<String> = cat_filter.clone().unwrap_or_else(|| {
@@ -272,7 +271,6 @@ pub fn parse_all_task(cat: Option<String>, max_pages: i32) -> String {
     trackers::run_parse_all_task_in_background(
         TRACKER_NAME,
         &PARSE_ALL_TASK_WORK,
-        false,
         move |ct| async move {
             let res = parse_all_inner(cat, max_pages, &ct).await;
             persist_task_parse();
@@ -377,7 +375,6 @@ async fn parse_all_inner(
         if !res {
             failed += 1;
         }
-        trackers::report_page_outcome(TRACKER_NAME, "ParseAllTask", res);
         trackers::note_request(TRACKER_NAME);
         {
             let mut map = TASK_PARSE.lock();
@@ -426,7 +423,7 @@ pub async fn parse_latest(pages: i32) -> String {
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
     let mut status = StatusCode::OK;
     let result_status = &mut status;
-    let body = trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || async move {
+    let body = trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, || async move {
         let mut log = String::new();
         let sw = Instant::now();
         parser_log::write(TRACKER_NAME, format!("Starting ParseLatest pages={pages}"));

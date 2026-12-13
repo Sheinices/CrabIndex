@@ -9,11 +9,11 @@ pub mod parser;
 
 use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::routing::any;
 use axum::Router;
 use chrono::Datelike;
@@ -22,12 +22,12 @@ use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crab_core::conf;
 use crab_core::models::{NestedTaskMap, TaskParse};
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
 use crab_core::rx;
-use crab_core::trackers::{self, cycle, Cancelled, LatestLock, ParseLock, WorkFlag};
+use crab_core::trackers::{self, cycle, LatestLock, ParseLock, WorkFlag};
+use crab_core::{conf, fdb};
 
 use crate::common::{self, q_i32};
 
@@ -349,7 +349,12 @@ async fn ensure_logged_in() -> bool {
     take_login().await
 }
 
-async fn get_browse_html(browse_url: &str, ct: &CancellationToken) -> Option<String> {
+async fn get_browse_html(
+    browse_url: &str,
+    ct: &CancellationToken,
+) -> anyhow::Result<Option<String>> {
+    trackers::check(ct)?;
+    anyhow::ensure!(net::cf::retry_at(browse_url).is_none(), "source paused");
     let c = conf();
     let req = Req::new()
         .cp1251()
@@ -357,20 +362,93 @@ async fn get_browse_html(browse_url: &str, ct: &CancellationToken) -> Option<Str
         .referer(format!("{}/", c.Kinozal.host))
         .useproxy(c.Kinozal.useproxy)
         .cancel(ct);
-    net::get(browse_url, &req).await
+    let (body, response) = net::http::base_get(browse_url, &req).await;
+    trackers::check(ct)?;
+    if matches!(response.status, 401 | 403 | 429) || response.header("retry-after").is_some() {
+        parser_log::write(
+            TRACKER_NAME,
+            format!("browse refused HTTP {}: {browse_url}", response.status),
+        );
+        anyhow::bail!("browse refused HTTP {}", response.status);
+    }
+    Ok(body)
 }
 
 async fn get_browse_html_retrying_transient(
     browse_url: &str,
     ct: &CancellationToken,
-) -> Result<Option<String>, Cancelled> {
-    let html = get_browse_html(browse_url, ct).await;
+) -> anyhow::Result<Option<String>> {
+    let html = get_browse_html(browse_url, ct).await?;
     trackers::check(ct)?;
     if !parser::is_transient_browse_failure(html.as_deref()) {
         return Ok(html);
     }
     trackers::sleep(1500, ct).await?;
-    Ok(get_browse_html(browse_url, ct).await)
+    get_browse_html(browse_url, ct).await
+}
+
+#[derive(Default)]
+struct HashStats {
+    cached: usize,
+    missing: usize,
+    first_error: Option<String>,
+    pause: Option<String>,
+}
+
+enum HashError {
+    Missing(String),
+    Unavailable(String),
+}
+
+async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError> {
+    let c = conf();
+    let host = c.Kinozal.host.trim_end_matches('/');
+    let url = format!("{host}/get_srv_details.php?id={id}&action=2");
+    let req = Req::new()
+        .cp1251()
+        .cookie_opt(cookie_header())
+        .referer(format!("{host}/details.php?id={id}"))
+        .useproxy(c.Kinozal.useproxy)
+        .cancel(ct);
+
+    let mut retried = false;
+    loop {
+        if ct.is_cancelled() || net::cf::retry_at(&url).is_some() {
+            return Err(HashError::Unavailable("source paused".into()));
+        }
+        let (body, response) = net::http::base_get(&url, &req).await;
+        let html = body.as_deref();
+        if matches!(response.status, 401 | 403 | 429) || response.header("retry-after").is_some() {
+            return Err(HashError::Unavailable(format!("HTTP {}", response.status)));
+        }
+        if parser::is_login_wall(html) {
+            *COOKIE.lock() = None;
+            return Err(HashError::Unavailable("login required".into()));
+        }
+        if let Some(hash) = parser::parse_info_hash(html) {
+            return Ok(hash);
+        }
+        let transient = response.status >= 500
+            || (response.is_ok()
+                && (parser::is_transient_browse_failure(html)
+                    || parser::is_valid_browse_page(html)));
+        if transient && !retried && net::cf::retry_at(&url).is_none() {
+            retried = true;
+            trackers::sleep(1500, ct)
+                .await
+                .map_err(|_| HashError::Unavailable("cancelled".into()))?;
+            continue;
+        }
+        let reason = format!(
+            "status={} bytes={}",
+            response.status,
+            html.map_or(0, str::len)
+        );
+        if transient || net::cf::retry_at(&url).is_some() {
+            return Err(HashError::Unavailable(reason));
+        }
+        return Err(HashError::Missing(reason));
+    }
 }
 
 async fn parse_page(
@@ -378,11 +456,14 @@ async fn parse_page(
     page: i32,
     arg: Option<&str>,
     ct: &CancellationToken,
-) -> Result<bool, Cancelled> {
+) -> anyhow::Result<bool> {
+    trackers::check(ct)?;
+    anyhow::ensure!(
+        net::cf::retry_at(&conf().Kinozal.host).is_none(),
+        "source paused"
+    );
+    anyhow::ensure!(ensure_logged_in().await, "login failed");
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
-    if !ensure_logged_in().await {
-        return Ok(false);
-    }
 
     let browse_url = format!(
         "{}/browse.php?c={cat}&page={page}{}",
@@ -397,6 +478,7 @@ async fn parse_page(
             TRACKER_NAME,
             format!("browse transient failure, skip login: {browse_url}"),
         );
+        anyhow::ensure!(net::cf::retry_at(&browse_url).is_none(), "source paused");
         return Ok(false);
     }
 
@@ -410,7 +492,7 @@ async fn parse_page(
             let mut retry = 0;
             while empty_here(&html) && retry < 2 {
                 trackers::sleep(STALE_RETRY_DELAY_MS, ct).await?;
-                html = get_browse_html(&browse_url, ct).await;
+                html = get_browse_html(&browse_url, ct).await?;
                 retry += 1;
             }
         }
@@ -420,6 +502,7 @@ async fn parse_page(
                 format!("browse empty search: {browse_url} {}", diag(&html)),
             );
             note_valid_browse();
+            attempt.finish(true);
             return Ok(true);
         }
     }
@@ -430,7 +513,7 @@ async fn parse_page(
         && retry < STALE_MAX_RETRIES
     {
         trackers::sleep(STALE_RETRY_DELAY_MS, ct).await?;
-        html = get_browse_html(&browse_url, ct).await;
+        html = get_browse_html(&browse_url, ct).await?;
         retry += 1;
     }
 
@@ -460,6 +543,7 @@ async fn parse_page(
             format!("browse empty search: {browse_url} {}", diag(&html)),
         );
         note_valid_browse();
+        attempt.finish(true);
         return Ok(true);
     }
 
@@ -470,9 +554,7 @@ async fn parse_page(
         || (parser::is_valid_browse_page(html.as_deref()) && !logged_in)
     {
         *COOKIE.lock() = None;
-        if !take_login().await {
-            return Ok(false);
-        }
+        anyhow::ensure!(take_login().await, "login failed");
 
         html = get_browse_html_retrying_transient(&browse_url, ct).await?;
         if parser::browse_filters_mismatch(html.as_deref(), cat, arg) {
@@ -489,8 +571,17 @@ async fn parse_page(
                 format!("browse empty search: {browse_url} {}", diag(&html)),
             );
             note_valid_browse();
+            attempt.finish(true);
             return Ok(true);
         }
+        anyhow::ensure!(
+            !parser::is_login_wall(html.as_deref())
+                && !html
+                    .as_deref()
+                    .is_some_and(|body| parser::is_valid_browse_page(Some(body))
+                        && !parser::is_logged_in(body)),
+            "login required after retry"
+        );
         let stale = parser::is_stale_listing_html(html.as_deref());
         if parser::is_transient_browse_failure(html.as_deref())
             || stale
@@ -517,85 +608,93 @@ async fn parse_page(
     }
 
     let parsed_count = torrents.len();
-    let resolved = Arc::new(AtomicUsize::new(0));
-    common::add_or_update_async(torrents, |mut t, cached| {
-        let resolved = resolved.clone();
-        let ct = ct.clone();
+    let stats = Mutex::new(HashStats::default());
+    let saved = fdb::upsert_counted(torrents, fdb::by_url, |mut t, cached| {
+        let stats = &stats;
         async move {
-            if let Some(c) = cached {
-                if parser::should_skip_hash_fetch(&c, &t) {
-                    resolved.fetch_add(1, Ordering::SeqCst);
-                    return Some(t);
-                }
-            }
-            let id = parser::try_get_details_id(&t.url)?;
-            let c = conf();
-            let req = Req::new()
-                .cp1251()
-                .cookie_opt(cookie_header())
-                .useproxy(c.Kinozal.useproxy)
-                .cancel(&ct);
-            let srv_details = net::get(
-                &format!("{}/get_srv_details.php?id={id}&action=2", c.Kinozal.host),
-                &req,
-            )
-            .await;
-            let hash = parser::parse_info_hash(srv_details.as_deref())?;
-            if hash.trim().is_empty() {
+            if ct.is_cancelled() || stats.lock().pause.is_some() {
                 return None;
             }
-            t.magnet = format!("magnet:?xt=urn:btih:{}", hash.to_uppercase());
-            resolved.fetch_add(1, Ordering::SeqCst);
-            Some(t)
+            if !t.magnet.is_empty() {
+                return Some(t);
+            }
+            if let Some(cached) = cached.filter(|cached| parser::should_skip_hash_fetch(cached, &t))
+            {
+                t.magnet = cached.magnet;
+                stats.lock().cached += 1;
+                return Some(t);
+            }
+            let id = parser::try_get_details_id(&t.url)?;
+            match fetch_hash(id, ct).await {
+                Ok(hash) => {
+                    t.magnet = format!("magnet:?xt=urn:btih:{}", hash.to_ascii_uppercase());
+                    Some(t)
+                }
+                Err(HashError::Missing(reason)) => {
+                    let mut stats = stats.lock();
+                    stats.missing += 1;
+                    stats
+                        .first_error
+                        .get_or_insert_with(|| format!("id={id} {reason}"));
+                    None
+                }
+                Err(HashError::Unavailable(reason)) => {
+                    stats.lock().pause = Some(format!("id={id} {reason}"));
+                    None
+                }
+            }
         }
     })
     .await;
     trackers::check(ct)?;
 
-    let complete = parser::should_mark_page_done(
-        parsed_count,
-        resolved.load(Ordering::SeqCst),
-        listing_href_count,
-    );
+    let complete = parser::should_mark_page_done(parsed_count, saved, listing_href_count);
+    let stats = stats.into_inner();
+    if !complete {
+        let reason = stats
+            .pause
+            .as_ref()
+            .or(stats.first_error.as_ref())
+            .map(String::as_str)
+            .unwrap_or("storage or invalid id");
+        parser_log::write(TRACKER_NAME, format!(
+            "Incomplete cat={cat}{} page={page} parsed={parsed_count} saved={saved} cached={} missingHash={} reason={reason}",
+            arg.unwrap_or_default(), stats.cached, stats.missing
+        ));
+    }
+    if let Some(reason) = stats.pause {
+        anyhow::bail!("details unavailable: {reason}");
+    }
     attempt.finish(complete);
     Ok(complete)
 }
 
 pub async fn parse(page: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
-        let mut log = String::new();
-        let sw = Instant::now();
-        let base_url = format!("{}/browse.php", conf().Kinozal.host);
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Starting parse page={page}, base: {base_url}"),
-        );
-        let ct = CancellationToken::new();
-        for cat in categories::ids() {
-            parser_log::write(
-                TRACKER_NAME,
-                format!("Category {cat}: {base_url}?c={cat}&page={page}"),
-            );
-            let _ = parse_page(cat, page, None, &ct).await;
+    parse_response(page).await.1
+}
+
+async fn parse_response(page: i32) -> (StatusCode, String) {
+    common::parse_categories(
+        TRACKER_NAME,
+        &PARSE_LOCK,
+        page,
+        categories::ids(),
+        "",
+        |cat, page, ct| async move {
+            let result = parse_page(&cat, page, None, &ct).await;
             trackers::note_request(TRACKER_NAME);
-            log.push_str(&format!("{cat} - {page}\n"));
-        }
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Parse completed successfully (took {}s)", common::took(sw)),
-        );
-        if log.trim().is_empty() {
-            "ok".into()
-        } else {
-            log
-        }
-    })
+            result
+        },
+    )
     .await
 }
 
 /// Build the nested task map: every category × year (current year down to 1990), pages
 /// from the year listing pager. Runs in the background with a 2h wall clock.
 pub async fn update_tasks_parse() -> String {
+    if trackers::is_tracker_disabled(TRACKER_NAME) {
+        return trackers::DISABLED_RESULT.into();
+    }
     if CLUSTER.is_busy() {
         trackers::log_parse_skipped(TRACKER_NAME, trackers::WORK_RESULT);
         parser_log::write(
@@ -620,7 +719,6 @@ pub async fn update_tasks_parse() -> String {
         TRACKER_NAME,
         "UpdateTasksParse",
         &CLUSTER,
-        false,
         |ct| async move {
             let delay_ms = parser::update_tasks_parse_delay_ms(conf().Kinozal.parse_delay());
             let mut pruned = 0;
@@ -632,7 +730,7 @@ pub async fn update_tasks_parse() -> String {
                         &format!("{}/browse.php?c={cat}&d={year}&t=1", conf().Kinozal.host),
                         &ct,
                     )
-                    .await;
+                    .await?;
                     trackers::check(&ct)?;
                     if delay_ms > 0 {
                         trackers::sleep(delay_ms as u64, &ct).await?;
@@ -691,7 +789,7 @@ fn find_slot<'a>(
 }
 
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(TRACKER_NAME, &CLUSTER, false, |ct| async move {
+    trackers::run_parse_all_task_in_background(TRACKER_NAME, &CLUSTER, |ct| async move {
         let cycle_path = cycle::cycle_path_for_tracker(TRACKER_NAME);
         let run = async {
             let (cyc, pending) = {
@@ -705,22 +803,23 @@ pub fn parse_all_task() -> String {
                         cycle::format_start_log(&cyc, pending_count, map_count)
                     ),
                 );
-                let mut pending: Vec<(String, String, i32)> = Vec::new();
+                let mut pending: Vec<(String, String, i32, i32)> = Vec::new();
                 for (cat, args) in g.iter() {
                     for (arg, pages) in args {
                         for p in pages.iter().filter(|p| cycle::is_pending_in_cycle(p, &cyc)) {
-                            pending.push((cat.clone(), arg.clone(), p.page));
+                            pending.push((cat.clone(), arg.clone(), p.page, p.parseAllFailCount));
                         }
                     }
                 }
+                pending.sort_by_key(|(_, _, _, failures)| *failures);
                 (cyc, pending)
             };
             let total = pending.len() as i64;
             let mut attempted = 0i64;
-            let mut succeeded = 0i64;
+            let mut counts = trackers::PageCounts::default();
             trackers::report_progress(TRACKER_NAME, "ParseAllTask", 0, total, None, None);
 
-            for (cat, arg, page) in pending {
+            for (cat, arg, page, _) in pending {
                 trackers::check(&ct)?;
                 trackers::yield_to_hourly_parse_and_throttle(
                     &PARSE_LOCK,
@@ -735,9 +834,7 @@ pub fn parse_all_task() -> String {
 
                 let mut g = TASK_PARSE.lock();
                 if let Some(slot) = find_slot(&mut g, &cat, &arg, page) {
-                    if cycle::note_attempt(TRACKER_NAME, slot, &cyc, res) {
-                        succeeded += 1;
-                    }
+                    counts.record(cycle::note_attempt(TRACKER_NAME, slot, &cyc, res));
                 }
                 attempted += 1;
                 trackers::report_progress(
@@ -759,10 +856,15 @@ pub fn parse_all_task() -> String {
                 if attempted == total || attempted % trackers::PERSIST_EVERY_PAGES == 0 {
                     parser_log::write(
                         TRACKER_NAME,
-                        format!("ParseAllTask ok={succeeded}/{attempted}"),
+                        format!("ParseAllTask {attempted}/{total} pages, {counts}"),
                     );
                 }
             }
+            anyhow::ensure!(
+                counts.failed == 0,
+                "{} pages remain incomplete",
+                counts.failed
+            );
             Ok::<(), anyhow::Error>(())
         };
         let r = run.await;
@@ -772,9 +874,14 @@ pub fn parse_all_task() -> String {
 }
 
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || async move {
+    latest_response(pages).await.1
+}
+
+async fn latest_response(pages: i32) -> (StatusCode, String) {
+    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || async move {
         let mut log = String::new();
-        let ct = CancellationToken::new();
+        let mut counts = trackers::PageCounts::default();
+        let ct = trackers::app_stopping();
         let run = async {
             let sw = Instant::now();
             parser_log::write(TRACKER_NAME, format!("Starting ParseLatest pages={pages}"));
@@ -806,29 +913,37 @@ pub async fn parse_latest(pages: i32) -> String {
                     let res = parse_page(&cat, page, Some(&arg), &ct).await?;
                     trackers::note_request(TRACKER_NAME);
                     if res {
+                        counts.succeeded += 1;
                         if let Some(slot) = find_slot(&mut TASK_PARSE.lock(), &cat, &arg, page) {
                             cycle::mark_done_in_cycle(slot, &cyc);
                         }
                         log.push_str(&format!("{cat} - {arg} - {page}\n"));
+                    } else {
+                        counts.failed += 1;
+                        log.push_str(&format!("{cat} - {arg} - {page} / False\n"));
                     }
                 }
             }
 
-            persist_task_parse();
             cycle::save_state(&cycle::cycle_path_for_tracker(TRACKER_NAME), &cyc);
             parser_log::write(
                 TRACKER_NAME,
-                format!(
-                    "ParseLatest completed successfully (took {}s)",
-                    common::took(sw)
-                ),
+                format!("ParseLatest finished: {counts} in {}s", common::took(sw)),
             );
-            Ok::<(), Cancelled>(())
+            Ok::<(), anyhow::Error>(())
         };
-        if let Err(e) = run.await {
+        let result = run.await;
+        persist_task_parse();
+        let status = if let Err(e) = result {
             parser_log::write(TRACKER_NAME, format!("ParseLatest Error: {e}"));
-        }
-        log
+            log.push_str(&format!("error: {e}\n"));
+            StatusCode::SERVICE_UNAVAILABLE
+        } else if counts.failed > 0 {
+            StatusCode::BAD_GATEWAY
+        } else {
+            StatusCode::OK
+        };
+        (status, log)
     })
     .await
 }
@@ -850,7 +965,7 @@ pub fn router() -> Router {
         .route(
             "/cron/kinozal/parse",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse(q_i32(&q, "page", 0)).await
+                parse_response(q_i32(&q, "page", 0)).await
             }),
         )
         .route(
@@ -864,7 +979,7 @@ pub fn router() -> Router {
         .route(
             "/cron/kinozal/parselatest",
             any(|Query(q): Query<HashMap<String, String>>| async move {
-                parse_latest(q_i32(&q, "pages", 5)).await
+                latest_response(q_i32(&q, "pages", 5)).await
             }),
         )
 }

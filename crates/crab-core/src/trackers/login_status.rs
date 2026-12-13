@@ -34,8 +34,15 @@ fn key(tracker: &str) -> String {
     tracker.trim().to_ascii_lowercase()
 }
 
+pub(super) fn clear_disabled(config: &crate::config::AppOptions) {
+    STATUS.retain(|slug, _| !config.is_tracker_disabled(slug));
+}
+
 /// Record a login outcome (`Ok(())` or the failure reason).
 pub fn report(tracker: &str, result: Result<(), String>) {
+    if super::is_tracker_disabled(tracker) {
+        return;
+    }
     let (ok, error) = match result {
         Ok(()) => (true, String::new()),
         Err(e) => (false, e.trim().chars().take(300).collect()),
@@ -66,6 +73,9 @@ pub fn has_checker(tracker: &str) -> bool {
 /// Run the tracker's login check now; `None` when the tracker has no checker.
 pub async fn check(tracker: &str) -> Option<Result<(), String>> {
     let f = CHECKERS.get(&key(tracker)).map(|c| c.clone())?;
+    if super::is_tracker_disabled(tracker) {
+        return Some(Err(super::DISABLED_RESULT.into()));
+    }
     let r = f().await;
     report(tracker, r.clone());
     Some(r)

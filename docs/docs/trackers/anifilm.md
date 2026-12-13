@@ -17,7 +17,7 @@ AniFilm (slug `anifilm`) - аниме-трекер. CrabIndex обходит в�
 | Авторизация | `cookie` или `login.u` / `login.p` |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | из `.torrent` со страницы релиза |
-| Учитывает `disable_trackers` | нет |
+| Учитывает `disable_trackers` | да |
 
 ## Конфигурация
 

@@ -121,7 +121,7 @@ impl Default for ParseArgs {
 }
 
 pub async fn parse(args: ParseArgs) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
         let s = args.size.clamp(1, MAX_SIZE);
         let p = args.pages.clamp(1, MAX_PAGES);
         let cats = parse_categories(args.categories.as_deref());
@@ -144,8 +144,7 @@ pub async fn parse(args: ParseArgs) -> String {
 }
 
 pub async fn backfill(size: i32, pages: i32, reset: bool) -> String {
-    let name = format!("{TRACKER_NAME}-backfill");
-    trackers::run_parse(&name, &BACKFILL_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &BACKFILL_LOCK, || async move {
         let s = size.clamp(1, MAX_SIZE);
         let p = pages.clamp(1, MAX_PAGES);
         backfill_core(s, p, reset, &trackers::app_stopping()).await

@@ -72,7 +72,7 @@ const CONFIG_MISSING: &str = "Config missing - add Anibelka.host";
 
 /// Parse one zero-based listing page of every section.
 pub async fn parse(page: i32) -> String {
-    trackers::run_parse(TRACKER, &PARSE_LOCK, true, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let host = host();
         if util::is_blank(&host) {
             parser_log::write(TRACKER, CONFIG_MISSING);
@@ -137,71 +137,61 @@ pub async fn parse(page: i32) -> String {
 
 /// Refresh the section → pages map from each section's first listing page (background).
 pub fn update_tasks_parse() -> String {
-    trackers::run_update_tasks_parse_in_background(
-        TRACKER,
-        &UPDATE_TASKS_WORK,
-        true,
-        |ct| async move {
-            let host = host();
-            if util::is_blank(&host) {
-                parser_log::write(TRACKER, CONFIG_MISSING);
-                return Ok(());
-            }
-            for cat in categories::MAP {
-                trackers::check(&ct)?;
-                let html = net::get(&parser::forum_url(&host, cat.id, 0), &get_req(&ct)).await;
-                let Some(html) = html.filter(|h| !h.is_empty()) else {
-                    parser_log::write(
-                        TRACKER,
-                        format!("UpdateTasksParse f={}: empty response", cat.id),
-                    );
-                    continue;
-                };
-                let max_page = parser::last_page_from_html(&html);
-                let (pruned, total) = {
-                    let mut g = TASK_PARSE.lock();
-                    let pruned = common::merge_forum_pages(&mut g, cat.id, max_page);
-                    (pruned, g.get(cat.id).map(|v| v.len()).unwrap_or(0))
-                };
-                let tail = if pruned > 0 {
-                    format!(", pruned={pruned}")
-                } else {
-                    String::new()
-                };
+    trackers::run_update_tasks_parse_in_background(TRACKER, &UPDATE_TASKS_WORK, |ct| async move {
+        let host = host();
+        if util::is_blank(&host) {
+            parser_log::write(TRACKER, CONFIG_MISSING);
+            return Ok(());
+        }
+        for cat in categories::MAP {
+            trackers::check(&ct)?;
+            let html = net::get(&parser::forum_url(&host, cat.id, 0), &get_req(&ct)).await;
+            let Some(html) = html.filter(|h| !h.is_empty()) else {
                 parser_log::write(
                     TRACKER,
-                    format!(
-                        "UpdateTasksParse f={}: maxPage={max_page}, total={total}{tail}",
-                        cat.id
-                    ),
+                    format!("UpdateTasksParse f={}: empty response", cat.id),
                 );
-            }
-            persist_task_parse();
-            Ok(())
-        },
-    )
+                continue;
+            };
+            let max_page = parser::last_page_from_html(&html);
+            let (pruned, total) = {
+                let mut g = TASK_PARSE.lock();
+                let pruned = common::merge_forum_pages(&mut g, cat.id, max_page);
+                (pruned, g.get(cat.id).map(|v| v.len()).unwrap_or(0))
+            };
+            let tail = if pruned > 0 {
+                format!(", pruned={pruned}")
+            } else {
+                String::new()
+            };
+            parser_log::write(
+                TRACKER,
+                format!(
+                    "UpdateTasksParse f={}: maxPage={max_page}, total={total}{tail}",
+                    cat.id
+                ),
+            );
+        }
+        persist_task_parse();
+        Ok(())
+    })
 }
 
 /// Resumable full crawl of every mapped page (background).
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(
-        TRACKER,
-        &PARSE_ALL_TASK_WORK,
-        true,
-        |ct| async move {
-            let host = host();
-            if util::is_blank(&host) {
-                parser_log::write(TRACKER, CONFIG_MISSING);
-                return Ok(());
-            }
-            if TASK_PARSE.lock().is_empty() {
-                rebuild_tasks(&host, &ct).await?;
-            }
-            let res = run_parse_all(&host, &ct).await;
-            persist_task_parse();
-            res.map_err(Into::into)
-        },
-    )
+    trackers::run_parse_all_task_in_background(TRACKER, &PARSE_ALL_TASK_WORK, |ct| async move {
+        let host = host();
+        if util::is_blank(&host) {
+            parser_log::write(TRACKER, CONFIG_MISSING);
+            return Ok(());
+        }
+        if TASK_PARSE.lock().is_empty() {
+            rebuild_tasks(&host, &ct).await?;
+        }
+        let res = run_parse_all(&host, &ct).await;
+        persist_task_parse();
+        res.map_err(Into::into)
+    })
 }
 
 async fn run_parse_all(host: &str, ct: &CancellationToken) -> Result<(), Cancelled> {
@@ -234,9 +224,8 @@ async fn run_parse_all(host: &str, ct: &CancellationToken) -> Result<(), Cancell
         trackers::yield_to_hourly_parse_and_throttle(&PARSE_LOCK, TRACKER, parse_delay(), ct)
             .await?;
 
-        parse_section_page(host, &cat, page, ct).await?;
-        // Empty listings still count as done.
-        note_attempt(&cat, page, &cycle, true);
+        let counts = parse_section_page(host, &cat, page, ct).await?;
+        note_attempt(&cat, page, &cycle, counts.failed == 0);
 
         trackers::note_request(TRACKER);
         done += 1;
@@ -261,7 +250,7 @@ fn note_attempt(cat: &str, page: i32, cycle: &cycle::ParseAllCycleState, ok: boo
 
 /// Cheap daily pass: first `pages` pages of every section (from the task map).
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER, &PARSE_LATEST_LOCK, true, || async move {
+    trackers::run_parse_latest(TRACKER, &PARSE_LATEST_LOCK, || async move {
         let host = host();
         if util::is_blank(&host) {
             parser_log::write(TRACKER, CONFIG_MISSING);
@@ -307,6 +296,12 @@ pub async fn parse_latest(pages: i32) -> String {
                     break;
                 }
                 match parse_section_page(&host, &cat, page, &ct).await {
+                    Ok(counts) if counts.failed > 0 => {
+                        parser_log::write(
+                            TRACKER,
+                            format!("ParseLatest f={cat} page={page} incomplete"),
+                        );
+                    }
                     Ok(_) => {
                         let mut g = TASK_PARSE.lock();
                         if let Some(slot) = g
@@ -377,11 +372,14 @@ async fn parse_section_page(
                 ("url", list_url),
             ],
         );
-        return Ok(Counts::default());
+        return Ok(Counts::failure());
     };
 
     let items = parser::parse_listing_html(&list_html);
-    attempt.finish(!items.is_empty() || list_html.contains("id=\"pagecontent\""));
+    if items.is_empty() && !list_html.contains("id=\"pagecontent\"") {
+        return Ok(Counts::failure());
+    }
+    attempt.finish(true);
     if items.is_empty() {
         return Ok(Counts::default());
     }

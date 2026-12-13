@@ -109,6 +109,25 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// Extract a validated v1 magnet from one release block. Do not copy source-specific
+/// tracker parameters or tokens into the index.
+pub fn embedded_magnet(block: &str) -> Option<String> {
+    let href = crate::rx::group_i(block, r#"((?:magnet:\?)[^"'<>\s]+)"#, 1);
+    let href = html_decode(&href);
+    let url = url::Url::parse(&href).ok()?;
+    url.query_pairs().find_map(|(name, value)| {
+        if name != "xt" || !value.to_ascii_lowercase().starts_with("urn:btih:") {
+            return None;
+        }
+        let token = &value["urn:btih:".len()..];
+        if !matches!(token.len(), 32 | 40) || !token.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let hash = magnet_infohash(&value)?;
+        Some(format!("magnet:?xt=urn:btih:{hash}"))
+    })
+}
+
 /// Lowercase 40-hex BitTorrent v1 infohash from a magnet link.
 /// Accepts hex or base32 `urn:btih:`.
 pub fn magnet_infohash(magnet: &str) -> Option<String> {
@@ -183,6 +202,20 @@ mod tests {
                 .as_deref(),
             Some("abcdef0123456789abcdef0123456789abcdef01")
         );
+    }
+
+    #[test]
+    fn embedded_magnet_accepts_encoded_xt_and_drops_other_parameters() {
+        let hash = "a".repeat(40);
+        let tag = format!(
+            r#"<a href="magnet:?dn=test&amp;xt=urn%3Abtih%3A{hash}&amp;tr=private">link</a>"#
+        );
+        assert_eq!(
+            embedded_magnet(&tag),
+            Some(format!("magnet:?xt=urn:btih:{hash}"))
+        );
+        assert!(embedded_magnet(&format!("magnet:?xt=urn:btih:{hash}-extra")).is_none());
+        assert!(embedded_magnet(&format!("magnet:?dn=urn:btih:{hash}")).is_none());
     }
 
     #[test]

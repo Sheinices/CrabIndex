@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 pub struct ParseAllResumeSnapshot {
     pub tracker: String,
     pub running: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,6 +37,8 @@ pub struct ParseAllResumeSnapshot {
     pub pagesCompleted: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pagesTotal: Option<i64>,
+    #[serde(flatten)]
+    pub outcomes: Option<trackers::PageCounts>,
 }
 
 fn sorted(mut starters: Vec<Arc<dyn ParseAllStarter>>) -> Vec<Arc<dyn ParseAllStarter>> {
@@ -50,6 +54,8 @@ pub fn describe(tracker: &str) -> ParseAllResumeSnapshot {
     ParseAllResumeSnapshot {
         tracker: tracker.to_string(),
         running: job.is_some(),
+        disabled: trackers::is_tracker_disabled(tracker),
+        outcomes: job.as_ref().and_then(|job| job.page_results),
         result: None,
         cycleId: c.as_ref().map(|c| c.CycleId.clone()),
         pending,
@@ -78,6 +84,11 @@ pub async fn resume_with(starters: Vec<Arc<dyn ParseAllStarter>>) -> Value {
     for starter in sorted(starters) {
         let name = starter.tracker_name();
         let mut snap = describe(name);
+        if snap.disabled {
+            snap.result = Some(trackers::DISABLED_RESULT.into());
+            items.push(snap);
+            continue;
+        }
         if snap.running {
             snap.result = Some(trackers::WORK_RESULT.into());
             items.push(snap);

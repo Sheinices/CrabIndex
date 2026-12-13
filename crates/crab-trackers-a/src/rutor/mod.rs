@@ -62,7 +62,7 @@ async fn parse_page(cat: String, page: i32, ct: CancellationToken) -> Result<boo
 }
 
 pub async fn parse(page: i32) -> String {
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
         let mut log = String::new();
         let sw = Instant::now();
         let base_url = format!("{}/browse", conf().Rutor.rq_host());
@@ -101,7 +101,6 @@ pub fn update_tasks_parse() -> String {
     trackers::run_update_tasks_parse_in_background(
         TRACKER_NAME,
         &UPDATE_TASKS_WORK,
-        false,
         |ct| async move {
             for cat in categories::ids() {
                 trackers::check(&ct)?;
@@ -147,7 +146,6 @@ pub fn parse_all_task() -> String {
     trackers::run_parse_all_task_in_background(
         TRACKER_NAME,
         &PARSE_ALL_TASK_WORK,
-        false,
         |ct| async move {
             common::flat_parse_all(
                 TRACKER_NAME,
@@ -164,7 +162,7 @@ pub fn parse_all_task() -> String {
 }
 
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, false, || {
+    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, || {
         common::flat_parse_latest(
             TRACKER_NAME,
             &TASK_PARSE,

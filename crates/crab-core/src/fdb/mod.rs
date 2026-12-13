@@ -210,7 +210,7 @@ impl FileDb {
         self.flush_changes();
     }
 
-    fn flush_changes(&self) -> bool {
+    pub(crate) fn flush_changes(&self) -> bool {
         let mut g = self.inner.lock();
         if !g.db.is_empty()
             && g.savechanges
@@ -249,7 +249,7 @@ impl FileDb {
         self.upsert(torrent, None);
     }
 
-    fn upsert(&self, torrent: &TorrentDetails, merge: Option<MergeExisting>) -> bool {
+    pub(crate) fn upsert(&self, torrent: &TorrentDetails, merge: Option<MergeExisting>) -> bool {
         let mut migrate: Option<(TorrentDetails, String, bool)> = None;
         {
             let mut g = self.inner.lock();

@@ -51,9 +51,10 @@ pub fn job_json(j: &JobSnapshot, now: DateTime<Utc>) -> Value {
     );
     m.insert("pagesCompleted".into(), json!(j.pages_completed));
     m.insert("pagesTotal".into(), json!(j.pages_total));
-    if let Some((ok, failed)) = j.page_results {
-        m.insert("pagesSucceeded".into(), json!(ok));
-        m.insert("pagesFailed".into(), json!(failed));
+    if let Some(counts) = j.page_results {
+        m.insert("pagesSucceeded".into(), json!(counts.succeeded));
+        m.insert("pagesSkipped".into(), json!(counts.skipped));
+        m.insert("pagesFailed".into(), json!(counts.failed));
     }
     if let Some(p) = trackers::percent(j.pages_completed, j.pages_total) {
         m.insert("percent".into(), json!(p));
@@ -211,9 +212,17 @@ mod tests {
         assert_eq!(v["summary"], "running");
         assert!(v.get("pagesFailed").is_none());
 
-        j.page_results = Some((3, 2));
+        j.pages_completed = 9;
+        j.pages_total = 10;
+        j.page_results = Some(trackers::PageCounts {
+            succeeded: 3,
+            skipped: 4,
+            failed: 2,
+        });
         let v = job_json(&j, Utc::now());
         assert_eq!(v["pagesSucceeded"], 3);
+        assert_eq!(v["pagesSkipped"], 4);
+        assert_eq!(v["percent"], 90);
         assert_eq!(v["pagesFailed"], 2);
     }
 }

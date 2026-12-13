@@ -114,6 +114,7 @@ function FillSparkline({ days, values, t }) {
 
 function LoginCell({ tracker, busy, onCheck }) {
   const t = useT()
+  if (tracker.enabled === false) return <span className="text-xs text-muted">-</span>
   const l = tracker.login
   if (!l || !l.required) return <span className="text-xs text-muted">{t('tr_login_not_required')}</span>
   let tone = 'warn'
@@ -289,7 +290,7 @@ export function TrackersPage() {
                             type="button"
                             className="btn btn-sm"
                             title={a.description}
-                            disabled={busy === `${tr.slug}:${a.id}`}
+                            disabled={tr.enabled === false || busy === `${tr.slug}:${a.id}`}
                             onClick={() => start(tr, a)}
                           >
                             {busy === `${tr.slug}:${a.id}` ? <Spinner className="size-3.5" /> : null}

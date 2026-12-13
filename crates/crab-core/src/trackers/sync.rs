@@ -156,6 +156,47 @@ impl Default for LatestLock {
 // Active background jobs
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PageOutcome {
+    Succeeded,
+    Skipped,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PageCounts {
+    #[serde(rename = "pagesSucceeded")]
+    pub succeeded: i64,
+    #[serde(rename = "pagesSkipped")]
+    pub skipped: i64,
+    #[serde(rename = "pagesFailed")]
+    pub failed: i64,
+}
+
+impl PageCounts {
+    pub fn record(&mut self, outcome: PageOutcome) {
+        match outcome {
+            PageOutcome::Succeeded => self.succeeded += 1,
+            PageOutcome::Skipped => self.skipped += 1,
+            PageOutcome::Failed => self.failed += 1,
+        }
+    }
+
+    pub fn total(self) -> i64 {
+        self.succeeded + self.skipped + self.failed
+    }
+}
+
+impl std::fmt::Display for PageCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} succeeded · {} skipped · {} failed",
+            self.succeeded, self.skipped, self.failed
+        )
+    }
+}
+
 pub struct JobInfo {
     pub key: String,
     pub tracker: String,
@@ -163,9 +204,10 @@ pub struct JobInfo {
     pub started_at_utc: DateTime<Utc>,
     pub pages_completed: AtomicI64,
     pub pages_total: AtomicI64,
-    page_results: Mutex<Option<(i64, i64)>>,
+    page_results: Mutex<Option<PageCounts>>,
     /// Unix millis of last activity.
     pub last_activity_ms: AtomicI64,
+    cancel: CancellationToken,
     pub cancel_reason: Mutex<Option<String>>,
     pub current_category: Mutex<Option<String>>,
     pub current_page: Mutex<Option<i32>>,
@@ -180,7 +222,7 @@ pub struct JobSnapshot {
     pub started_at_utc: DateTime<Utc>,
     pub pages_completed: i64,
     pub pages_total: i64,
-    pub page_results: Option<(i64, i64)>,
+    pub page_results: Option<PageCounts>,
     pub last_activity_utc: Option<DateTime<Utc>>,
     pub current_category: Option<String>,
     pub current_page: Option<i32>,
@@ -222,7 +264,7 @@ pub fn get_active_jobs() -> Vec<JobSnapshot> {
             let la = j.last_activity_ms.load(Ordering::SeqCst);
             let page_results = *j.page_results.lock();
             let pages_completed = match page_results {
-                Some((ok, failed)) => ok + failed,
+                Some(counts) => counts.total(),
                 None => j.pages_completed.load(Ordering::SeqCst),
             };
             JobSnapshot {
@@ -304,15 +346,12 @@ pub fn report_progress(
     }
 }
 
-pub fn report_page_outcome(tracker: &str, label: &str, success: bool) {
-    if let Some(job) = ACTIVE_JOBS.get(&job_key(tracker, label)) {
-        let mut results = job.page_results.lock();
-        let (ok, failed) = results.get_or_insert((0, 0));
-        if success {
-            *ok += 1;
-        } else {
-            *failed += 1;
-        }
+pub fn report_page_outcome(tracker: &str, outcome: PageOutcome) {
+    if let Some(job) = ACTIVE_JOBS.get(&job_key(tracker, "ParseAllTask")) {
+        job.page_results
+            .lock()
+            .get_or_insert_default()
+            .record(outcome);
     }
 }
 
@@ -329,8 +368,8 @@ pub fn format_summary(job: &JobSnapshot) -> String {
         return "running".into();
     }
     let mut s = format!("{}/{} pages", job.pages_completed, job.pages_total);
-    if let Some((ok, failed)) = job.page_results {
-        s.push_str(&format!(" attempted · {ok} succeeded · {failed} failed"));
+    if let Some(counts) = job.page_results {
+        s.push_str(&format!(" · {counts}"));
     }
     if let Some(c) = job.current_category.as_ref().filter(|c| !c.is_empty()) {
         s.push_str(&format!(" · category {c}"));
@@ -339,6 +378,20 @@ pub fn format_summary(job: &JobSnapshot) -> String {
         s.push_str(&format!(" · page {p}"));
     }
     s
+}
+
+/// Interrupt background crawls at their next cancellation checkpoint. The
+/// ordinary shutdown path persists their partial progress and releases locks.
+pub fn apply_tracker_config(config: &crate::config::AppOptions) {
+    for job in ACTIVE_JOBS.iter() {
+        if config.is_tracker_disabled(&job.tracker) {
+            job.cancel_reason
+                .lock()
+                .get_or_insert_with(|| DISABLED_RESULT.into());
+            job.cancel.cancel();
+        }
+    }
+    super::parse_status::clear_disabled(config);
 }
 
 pub fn is_tracker_disabled(tracker: &str) -> bool {
@@ -466,17 +519,12 @@ fn format_cancel_message(tracker: &str, label: &str, info: &JobInfo) -> String {
 // ---------------------------------------------------------------------------
 
 /// Hourly parse: exclusive per tracker; returns the action's log or `work`/`disabled`.
-pub async fn run_parse<F, Fut>(
-    tracker: &str,
-    lock: &ParseLock,
-    check_disabled: bool,
-    action: F,
-) -> String
+pub async fn run_parse<F, Fut>(tracker: &str, lock: &ParseLock, action: F) -> String
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = String>,
 {
-    if check_disabled && is_tracker_disabled(tracker) {
+    if is_tracker_disabled(tracker) {
         log_parse_skipped(tracker, DISABLED_RESULT);
         return DISABLED_RESULT.into();
     }
@@ -504,7 +552,6 @@ pub fn run_in_background<F, Fut>(
     tracker: &str,
     label: &str,
     flag: &'static WorkFlag,
-    check_disabled: bool,
     action: F,
     max_duration: Option<Duration>,
 ) -> String
@@ -512,7 +559,7 @@ where
     F: FnOnce(CancellationToken) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    if check_disabled && is_tracker_disabled(tracker) {
+    if is_tracker_disabled(tracker) {
         log_parse_skipped(tracker, DISABLED_RESULT);
         return DISABLED_RESULT.into();
     }
@@ -535,8 +582,9 @@ where
         started_at_utc: Utc::now(),
         pages_completed: AtomicI64::new(0),
         pages_total: AtomicI64::new(0),
-        page_results: Mutex::new(None),
+        page_results: Mutex::new((label == "ParseAllTask").then(PageCounts::default)),
         last_activity_ms: AtomicI64::new(now_ms()),
+        cancel: APP_STOPPING.child_token(),
         cancel_reason: Mutex::new(None),
         current_category: Mutex::new(None),
         current_page: Mutex::new(None),
@@ -546,7 +594,7 @@ where
     let tracker = tracker.to_string();
     let label = label.to_string();
     tokio::spawn(cf::with_crawl_lane(async move {
-        let ct = APP_STOPPING.child_token();
+        let ct = info.cancel.clone();
         if let Some(limit) = max_duration.filter(|d| !d.is_zero()) {
             let ct2 = ct.clone();
             let info2 = info.clone();
@@ -606,6 +654,9 @@ where
         let res = std::panic::AssertUnwindSafe(action(ct.clone()))
             .catch_unwind()
             .await;
+        if let Some(counts) = *info.page_results.lock() {
+            log::info(cat::TRACKERS, format!("{tracker}: {label} pages: {counts}"));
+        }
         match res {
             Ok(Ok(())) if !ct.is_cancelled() => {
                 log::info(cat::TRACKERS, format!("{tracker}: {label} finished"))
@@ -641,20 +692,18 @@ where
 pub fn run_parse_all_task_in_background<F, Fut>(
     tracker: &str,
     flag: &'static WorkFlag,
-    check_disabled: bool,
     action: F,
 ) -> String
 where
     F: FnOnce(CancellationToken) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    run_in_background(tracker, "ParseAllTask", flag, check_disabled, action, None)
+    run_in_background(tracker, "ParseAllTask", flag, action, None)
 }
 
 pub fn run_update_tasks_parse_in_background<F, Fut>(
     tracker: &str,
     flag: &'static WorkFlag,
-    check_disabled: bool,
     action: F,
 ) -> String
 where
@@ -665,24 +714,18 @@ where
         tracker,
         "UpdateTasksParse",
         flag,
-        check_disabled,
         action,
         Some(DEFAULT_UPDATE_TASKS_MAX_DURATION),
     )
 }
 
 /// ParseLatest: one run per tracker, excluded with ParseAll/UpdateTasks via the backfill gate.
-pub async fn run_parse_latest<F, Fut>(
-    tracker: &str,
-    lock: &LatestLock,
-    check_disabled: bool,
-    build_log: F,
-) -> String
+pub async fn run_parse_latest<F, Fut>(tracker: &str, lock: &LatestLock, build_log: F) -> String
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = String>,
 {
-    if check_disabled && is_tracker_disabled(tracker) {
+    if is_tracker_disabled(tracker) {
         log_parse_skipped(tracker, DISABLED_RESULT);
         return DISABLED_RESULT.into();
     }

@@ -43,7 +43,24 @@ static STATUS: Lazy<Mutex<StatusStore>> = Lazy::new(|| {
     })
 });
 
+/// Drop stale health signals on startup and config reload. Leave the crawl maps intact.
+pub(super) fn clear_disabled(config: &crate::config::AppOptions) {
+    {
+        let mut status = STATUS.lock();
+        let before = status.rows.len();
+        status
+            .rows
+            .retain(|slug, _| !config.is_tracker_disabled(slug));
+        status.dirty |= before != status.rows.len();
+    }
+    super::login_status::clear_disabled(config);
+    flush();
+}
+
 pub fn record(tracker: &str, success: bool) {
+    if super::is_tracker_disabled(tracker) {
+        return;
+    }
     let mut status = STATUS.lock();
     status
         .rows

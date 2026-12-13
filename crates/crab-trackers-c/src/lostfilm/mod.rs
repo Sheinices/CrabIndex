@@ -72,10 +72,13 @@ fn ensure_auth() -> bool {
 
 /// First `/new/` page only (latest releases).
 pub async fn parse() -> String {
+    if trackers::is_tracker_disabled(TRACKER) {
+        return trackers::DISABLED_RESULT.into();
+    }
     if !ensure_auth() {
         return "auth".into();
     }
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async {
         let sw = Instant::now();
         let host = host();
         let cookie = cookie();
@@ -89,10 +92,13 @@ pub async fn parse() -> String {
 
 /// `/new/` pages in `[page_from, page_to]` (clamped to the real page count).
 pub async fn parse_pages(page_from: i32, page_to: i32) -> String {
+    if trackers::is_tracker_disabled(TRACKER) {
+        return trackers::DISABLED_RESULT.into();
+    }
     if !ensure_auth() {
         return "auth".into();
     }
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let sw = Instant::now();
         let host = host();
         let cookie = cookie();
@@ -132,13 +138,16 @@ pub async fn parse_pages(page_from: i32, page_to: i32) -> String {
 
 /// `/series/{series}/seasons/` → full-season rows (`e=999`) for 1080p / 2160p.
 pub async fn parse_season_packs(series: Option<String>) -> String {
+    if trackers::is_tracker_disabled(TRACKER) {
+        return trackers::DISABLED_RESULT.into();
+    }
     if !ensure_auth() {
         return "auth".into();
     }
     let Some(series) = series.filter(|s| !is_blank(s)) else {
         return "series required".into();
     };
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let sw = Instant::now();
         let host = host();
         let cookie = cookie();
@@ -213,6 +222,9 @@ pub async fn parse_season_packs(series: Option<String>) -> String {
 
 /// Fetch `/new/` and report what the parser extracts (dates / years); optional series filter.
 pub async fn verify_page(series: Option<String>) -> Value {
+    if trackers::is_tracker_disabled(TRACKER) {
+        return json!({ "error": trackers::DISABLED_RESULT });
+    }
     let host = host();
     let cookie = cookie();
     let url = format!("{host}/new/");

@@ -193,7 +193,7 @@ pub async fn parse(parse_from: i32, parse_to: i32, limit_page: i32) -> String {
     if host().is_empty() {
         return trackers::DISABLED_RESULT.to_string();
     }
-    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async move {
         if !check_login().await {
             return "login error".to_string();
         }

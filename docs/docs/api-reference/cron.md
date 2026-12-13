@@ -28,10 +28,12 @@ curl -H "X-Dev-Key: YOUR_DEV_KEY" "https://crabindex.example.com/cron/rutor/pars
 
 | Маршрут | Как выполняется | Ответ |
 | --- | --- | --- |
-| `/cron/{tracker}/parse` | Синхронно, пока идёт обход. Один запуск на трекер: повторный вызов получает `work` | Текстовый лог (`{cat} - {page} / True`...), `ok` или `work`. Если трекер в `disable_trackers` и маршрут это учитывает, ответ `disabled` |
+| `/cron/{tracker}/parse` | Синхронно, пока идёт обход. Один запуск на трекер: повторный вызов получает `work` | Текстовый лог (`{cat} - {page} / True`...), `ok` или `work`. Если трекер в `disable_trackers`, ответ `disabled` |
 | `/cron/{tracker}/UpdateTasksParse` | В фоне. Перестраивает карту страниц (`Data/temp/{tracker}_taskParse.json`) по живому пейджеру, лишние хвосты удаляет. Лимит 30 минут (у kinozal 2 часа) | Сразу `ok`, `work` или `disabled` |
 | `/cron/{tracker}/ParseAllTask` | В фоне. Обходит все страницы карты, которые ещё не пройдены в текущем цикле. Новый цикл начинается, только когда в старом не осталось страниц (pending = 0). Если прогресса нет 45 минут, задача прерывается | Сразу `ok`, `work` или `disabled` |
 | `/cron/{tracker}/ParseLatest?pages=5` | Синхронно. Первые `pages` страниц каждого раздела карты. Не запускается одновременно с `ParseAllTask` и `UpdateTasksParse` | Список `{cat} - {page}`, `ok` или `work` |
+
+Для отключённых трекеров все четыре операции возвращают `disabled`. `ResumeParseAll` пропускает их без изменения карт и счётчиков попыток.
 
 RuTracker сохраняет страницу в очереди до успешной обработки всех подходящих тем. Во время паузы хоста архив ждёт на текущей странице. Трекеры с лимитом в три ошибки пропускают страницу до следующего цикла. Между страницами `ParseAllTask` и `ParseLatest` уступают часовому `parse` того же трекера.
 
@@ -225,7 +227,9 @@ curl "http://127.0.0.1:9117/cron/maintenance/ParseAllStatus"
 | `pending` | Страниц карты, не пройденных в этом цикле |
 | `mapCount` | Всего страниц в карте |
 | `cycleStartedAtUtc` | Начало цикла |
+| `disabled` | При значении `true` трекер отключён. Его очередь сохраняется |
 | `pagesCompleted`, `pagesTotal` | Прогресс текущего запуска (только при `running: true`) |
+| `pagesSucceeded`, `pagesSkipped`, `pagesFailed` | Число успешных чтений, пропусков и ошибок активной задачи |
 
 ### GET /cron/maintenance/ResumeParseAll
 
@@ -234,7 +238,7 @@ curl "http://127.0.0.1:9117/cron/maintenance/ParseAllStatus"
 - `work` - `ParseAllTask` уже идёт;
 - `idle` - цикла нет или `pending = 0`. Новый круг здесь **не** начинается, его запускает очередной вызов `/cron/{tracker}/ParseAllTask`;
 - `ok` - `ParseAllTask` запущен и продолжит цикл с места остановки;
-- `disabled` - трекер в `disable_trackers` (для трекеров, которые это проверяют).
+- `disabled` - трекер в `disable_trackers`.
 
 ```bash
 curl "http://127.0.0.1:9117/cron/maintenance/ResumeParseAll"

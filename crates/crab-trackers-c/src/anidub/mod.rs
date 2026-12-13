@@ -46,7 +46,7 @@ fn utf8_req() -> Req {
 }
 
 pub async fn parse(parse_from: i32, parse_to: i32) -> String {
-    trackers::run_parse(TRACKER, &PARSE_LOCK, false, || async move {
+    trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let sw = Instant::now();
         let base_url = host();
         let mut start = if parse_from > 0 { parse_from } else { 1 };

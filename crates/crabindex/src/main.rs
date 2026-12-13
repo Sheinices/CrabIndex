@@ -64,6 +64,8 @@ fn main() {
     admin::bootstrap::run_startup();
     // Loads init.yaml / init.conf and applies logging settings.
     let conf = crate::conf();
+    crab_core::trackers::apply_tracker_config(&conf);
+    crab_core::config::on_change(crab_core::trackers::apply_tracker_config);
 
     // Installs made from the old Data/example.yaml carry settings that make search slow; say so
     // in the log at startup and whenever the config is reloaded (the panel shows the same hints).
