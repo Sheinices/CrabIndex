@@ -31,6 +31,8 @@ struct Source {
     pause_next_listing: AtomicBool,
     listings: Mutex<Vec<String>>,
     topics_ready: AtomicBool,
+    topic_reads: AtomicUsize,
+    limit_topic: AtomicBool,
     feed_reads: AtomicUsize,
     limit_feed: AtomicBool,
     renamed: AtomicBool,
@@ -100,6 +102,9 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                     if cat == "842" {
+                        if source.limit_topic.load(SeqCst) {
+                            return LISTING.replace("9 GB", "12 GB").into_response();
+                        }
                         LISTING.into_response()
                     } else {
                         "Страница <b>1</b> из <b>1</b>".into_response()
@@ -112,10 +117,16 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
             get({
                 let source = source.clone();
                 move || async move {
+                    source.topic_reads.fetch_add(1, SeqCst);
+                    if source.limit_topic.load(SeqCst) {
+                        return (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER, "1")])
+                            .into_response();
+                    }
                     if source.topics_ready.load(SeqCst) {
                         format!(r#"<a href="{MAGNET}" class="magnet-link">download</a>"#)
+                            .into_response()
                     } else {
-                        String::from("unavailable")
+                        "unavailable".into_response()
                     }
                 }
             }),
@@ -142,7 +153,7 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     options.Rutracker.alias = Some(upstream.clone());
     options.Rutracker.feedUrl = Some(format!("{upstream}/atom/f"));
     options.Rutracker.reqMinute = -1;
-    options.Rutracker.topicFetchAttempts = 1;
+    options.Rutracker.topicFetchAttempts = 5;
     options.logParsers = false;
     set_current(options);
 
@@ -167,6 +178,7 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
         let slot = &slots()["842"][0];
         assert!(cycle::is_pending_in_cycle(slot, &active));
         assert_eq!(slot.parseAllFailCount, failures);
+        assert_eq!(source.topic_reads.load(SeqCst), failures as usize);
     }
 
     // In a bounded run the healthy forum gets its turn ahead of the failed page.
@@ -256,14 +268,39 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     assert!(source.paused.load(SeqCst));
     assert_eq!(source.listings.lock().unwrap().len(), start + 1);
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 2);
+    let first = source.listings.lock().unwrap()[start].clone();
+    assert!(slots()[&first][0].parseAllDeferredAt.is_some());
+    assert_eq!(slots()[&first][0].parseAllFailCount, 0);
 
     source.paused.store(false, SeqCst);
     wait_for_archive().await;
-    let listings = source.listings.lock().unwrap();
-    let order = &listings[start..];
-    assert_eq!(order.len(), 3);
-    assert_ne!(order[0], order[1]);
-    assert_eq!(order[0], order[2]);
+    {
+        let listings = source.listings.lock().unwrap();
+        let order = &listings[start..];
+        assert_eq!(order.len(), 3);
+        assert_ne!(order[0], order[1]);
+        assert_eq!(order[0], order[2]);
+    }
+    assert!(slots()[&first][0].parseAllDeferredAt.is_none());
+    assert_eq!(cycle::read_cycle_progress(TRACKER).1, 0);
+
+    // A changed topic that returns 429 twice cannot trap the entire worker.
+    // The failed revision must not replace the stored magnet or size.
+    let before = source.topic_reads.load(SeqCst);
+    source.limit_topic.store(true, SeqCst);
+    rutracker::parse_all_task(None, 0);
+    wait_for_archive().await;
+    assert_eq!(source.topic_reads.load(SeqCst), before + 2);
+    assert_eq!(cycle::read_cycle_progress(TRACKER).1, 1);
+    assert_eq!(slots()["842"][0].parseAllFailCount, 0);
+    assert!(slots()["842"][0].parseAllDeferredAt.is_some());
+    assert_eq!(fdb::open_read(key, false, false)[url].sizeName, "9 GB");
+
+    source.limit_topic.store(false, SeqCst);
+    rutracker::parse_all_task(None, 0);
+    wait_for_archive().await;
+    assert_eq!(source.topic_reads.load(SeqCst), before + 2);
+    assert!(slots()["842"][0].parseAllDeferredAt.is_none());
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 0);
 
     std::env::set_current_dir(original).unwrap();

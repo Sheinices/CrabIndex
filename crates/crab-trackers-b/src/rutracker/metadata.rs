@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use crab_core::config::TrackerSettings;
 use crab_core::models::TorrentDetails;
-use crab_core::net::{self, Req};
+use crab_core::net::Req;
 use crab_core::parsing::parser_log;
 use crab_core::{conf, fdb, time, trackers};
 use once_cell::sync::Lazy;
@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::{parser, TRACKER_NAME};
+use super::{forum, parser, TRACKER_NAME};
 
 const MAX_FORUMS: usize = 32;
 const BUDGET: Duration = Duration::from_secs(300);
@@ -102,7 +102,7 @@ impl Batch {
         let work = async {
             let mut consecutive_failures = 0;
             for (cat, forum) in forums {
-                if ct.is_cancelled() || net::cf::retry_at(&host).is_some() {
+                if ct.is_cancelled() || forum::retry_at(&host).is_some() {
                     break;
                 }
                 if trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct)
@@ -111,13 +111,13 @@ impl Batch {
                 {
                     break;
                 }
-                if net::cf::retry_at(&host).is_some() {
+                if forum::retry_at(&host).is_some() {
                     break;
                 }
                 trackers::note_request(TRACKER_NAME);
                 attempted += 1;
                 let url = format!("{host}/forum/viewforum.php?f={cat}");
-                let html = net::get(&url, &req).await;
+                let html = forum::get(&host, &url, &req).await;
                 let Some(list) = html
                     .as_deref()
                     .and_then(|page| parser::parse_listing(page, &cat))

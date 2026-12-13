@@ -423,6 +423,20 @@ fn drop_bare_lostfilm(st: &mut ShardState, t: &TorrentDetails) {
     }
 }
 
+fn find_by_id<'a>(
+    db: &'a ShardMap,
+    torrent: &TorrentDetails,
+) -> Option<(&'a String, &'a TorrentDetails)> {
+    let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
+    if id <= 0 {
+        return None;
+    }
+    db.iter().find(|(url, row)| {
+        row.trackerName.eq_ignore_ascii_case(&torrent.trackerName)
+            && torrent_id_from_url(&torrent.trackerName, url) == id
+    })
+}
+
 fn add_or_update_core(
     fdbkey: &str,
     st: &mut ShardState,
@@ -434,20 +448,12 @@ fn add_or_update_core(
     let mut existing: Option<TorrentDetails> = st.db.get(&torrent.url).cloned();
 
     if existing.is_none() {
-        let torrent_id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
-        if torrent_id > 0 {
-            let hit = st
-                .db
-                .iter()
-                .filter(|(_, v)| v.trackerName.eq_ignore_ascii_case(&torrent.trackerName))
-                .find(|(k, _)| torrent_id_from_url(&torrent.trackerName, k) == torrent_id)
-                .map(|(k, _)| k.clone());
-            if let Some(k) = hit {
-                if let Some(mut t) = st.db.shift_remove(&k) {
-                    t.url = torrent.url.clone();
-                    existing = Some(t);
-                    found_by_id = true;
-                }
+        let hit = find_by_id(&st.db, torrent).map(|(url, _)| url.clone());
+        if let Some(k) = hit {
+            if let Some(mut t) = st.db.shift_remove(&k) {
+                t.url = torrent.url.clone();
+                existing = Some(t);
+                found_by_id = true;
             }
         }
     }
@@ -941,6 +947,16 @@ pub fn by_url<T: AsRef<TorrentDetails>>(db: &ShardMap, t: &T) -> Option<TorrentD
     db.get(&t.as_ref().url).cloned()
 }
 
+/// Match the same row the write will update, including after a domain change.
+/// The caller still checks whether this revision's magnet can be reused.
+pub fn by_url_or_id<T: AsRef<TorrentDetails>>(db: &ShardMap, t: &T) -> Option<TorrentDetails> {
+    let torrent = t.as_ref();
+    db.get(&torrent.url)
+        .filter(|row| row.trackerName.eq_ignore_ascii_case(&torrent.trackerName))
+        .or_else(|| find_by_id(db, torrent).map(|(_, row)| row))
+        .cloned()
+}
+
 /// Update ffprobe attempt counter / streams for a torrent found by magnet.
 pub fn update_torrent_ffprobe_info(
     torrent_key: &str,
@@ -1124,6 +1140,24 @@ pub fn open_write_task_count() -> usize {
 /// Search helper: `search_name` re-export for callers building keys.
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cached_torrent_survives_a_host_change_but_ids_are_scoped_to_the_tracker() {
+        let mut row = super::TorrentDetails {
+            trackerName: "rutracker".into(),
+            url: "https://old.example/forum/viewtopic.php?t=42".into(),
+            ..Default::default()
+        };
+        let mut db = super::ShardMap::new();
+        db.insert(row.url.clone(), row.clone());
+        row.url = "https://new.example/forum/viewtopic.php?t=42".into();
+        assert!(super::by_url_or_id(&db, &row).is_some());
+        row.trackerName = "nnmclub".into();
+        assert!(super::by_url_or_id(&db, &row).is_none());
+        row.trackerName = "rutracker".into();
+        row.url.push('1');
+        assert!(super::by_url_or_id(&db, &row).is_none());
+    }
+
     #[test]
     fn shard_with_null_row_is_readable() {
         let dir = std::env::temp_dir().join(format!("crab-shard-{}", std::process::id()));

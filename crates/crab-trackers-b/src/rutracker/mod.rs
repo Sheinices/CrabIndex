@@ -5,6 +5,7 @@
 
 pub mod categories;
 mod feed;
+mod forum;
 mod metadata;
 pub mod parser;
 
@@ -15,7 +16,7 @@ use axum::routing::get;
 use axum::Router;
 use chrono::{DateTime, Utc};
 use crab_core::models::TaskMap;
-use crab_core::net::{self, Req};
+use crab_core::net::Req;
 use crab_core::parsing::parser_log;
 use crab_core::trackers::parse_status;
 use crab_core::trackers::{
@@ -26,6 +27,7 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -133,7 +135,7 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
                     .await
                     .map(PageOutcome::record)
             } else {
-                parse_page(c, page, &ct, max_topics).await
+                parse_page(c, page, &ct, max_topics, settings.topicFetchAttempts).await
             };
             match result {
                 Ok(PageOutcome::Deferred(until)) => {
@@ -210,8 +212,9 @@ pub fn update_tasks_parse(cat: Option<String>) -> String {
             let mut updated = 0;
             for c in &cats {
                 trackers::check(&ct)?;
-                let url = format!("{}/forum/viewforum.php?f={c}", conf().Rutracker.rq_host());
-                if let Some(until) = net::cf::retry_at(&url) {
+                let host = conf().Rutracker.rq_host();
+                let url = format!("{host}/forum/viewforum.php?f={c}");
+                if let Some(until) = forum::retry_at(&host) {
                     parser_log::write(
                         TRACKER_NAME,
                         format!("UpdateTasksParse deferred until {until}"),
@@ -220,7 +223,8 @@ pub fn update_tasks_parse(cat: Option<String>) -> String {
                 }
                 trackers::throttle(TRACKER_NAME, conf().Rutracker.parse_delay(), &ct).await?;
                 trackers::note_request(TRACKER_NAME);
-                let Some(html) = net::get(
+                let Some(html) = forum::get(
+                    &host,
                     &url,
                     &Req::new().useproxy(conf().Rutracker.useproxy).cancel(&ct),
                 )
@@ -279,6 +283,22 @@ pub fn parse_all_task(cat: Option<String>, max_pages: i32) -> String {
     )
 }
 
+struct ArchivePage {
+    category: String,
+    page: i32,
+    order: (Option<DateTime<Utc>>, i32),
+    retried: bool,
+}
+
+async fn wait_for_forum(ct: &CancellationToken) -> Result<(), Cancelled> {
+    while let Some(until) = forum::retry_at(&conf().Rutracker.rq_host()) {
+        trackers::note_job_activity(TRACKER_NAME, "ParseAllTask");
+        let wait_ms = (until - Utc::now()).num_milliseconds().clamp(1, 30_000);
+        trackers::sleep(wait_ms as u64, ct).await?;
+    }
+    Ok(())
+}
+
 async fn parse_all_inner(
     cat: Option<String>,
     max_pages: i32,
@@ -308,7 +328,7 @@ async fn parse_all_inner(
         }
     };
 
-    let mut pending: VecDeque<(String, i32, i32)> = {
+    let mut pending: VecDeque<ArchivePage> = {
         let map = TASK_PARSE.lock();
         let today = time::today_local();
         map.iter()
@@ -319,15 +339,19 @@ async fn parse_all_inner(
                         cycle::is_pending_in_cycle(p, &cycle_state)
                             || (!full_run && p.updateTime != today)
                     })
-                    .map(|p| (k.clone(), p.page, p.parseAllFailCount))
+                    .map(|p| ArchivePage {
+                        category: k.clone(),
+                        page: p.page,
+                        order: cycle::retry_order(p),
+                        retried: false,
+                    })
                     .collect::<Vec<_>>()
             })
             .collect()
     };
-    // A bad topic stays pending, but must not monopolize a limited or resumed run.
-    pending
-        .make_contiguous()
-        .sort_by_key(|(_, _, failures)| *failures);
+    // Keep the tail of the queue across restarts without charging a host
+    // pause against the page's failure budget.
+    pending.make_contiguous().sort_by_key(|item| item.order);
     if max_pages > 0 && pending.len() > max_pages as usize {
         pending.truncate(max_pages as usize);
     }
@@ -335,10 +359,14 @@ async fn parse_all_inner(
     let total = pending.len() as i64;
     let mut done: i64 = 0;
     let mut failed = 0;
+    let mut deferred = 0;
     trackers::report_progress(TRACKER_NAME, "ParseAllTask", 0, total, None, None);
 
-    while let Some((c, page, failures)) = pending.pop_front() {
+    while let Some(mut item) = pending.pop_front() {
         trackers::check(ct)?;
+        wait_for_forum(ct).await?;
+        let c = &item.category;
+        let page = item.page;
         trackers::yield_to_hourly_parse_and_throttle(
             &PARSE_LOCK,
             TRACKER_NAME,
@@ -346,28 +374,38 @@ async fn parse_all_inner(
             ct,
         )
         .await?;
-        let outcome = parse_page(&c, page, ct, 0).await?;
+        // A missing topic gets another turn through the persistent queue.
+        // Consecutive retries here can exhaust the host's whole request budget.
+        let outcome = parse_page(c, page, ct, 0, 1).await?;
         if let PageOutcome::Deferred(until) = outcome {
+            if let Some(slot) = TASK_PARSE
+                .lock()
+                .get_mut(c)
+                .and_then(|v| v.iter_mut().find(|p| p.page == page))
+            {
+                cycle::defer(slot);
+            }
             persist_task_parse();
             trackers::report_progress(
                 TRACKER_NAME,
                 "ParseAllTask",
                 done,
                 total,
-                Some(&c),
+                Some(c),
                 Some(page),
             );
             parser_log::write(
                 TRACKER_NAME,
                 format!("ParseAllTask paused at {c}/{page} until {until}"),
             );
-            while let Some(retry_at) = net::cf::retry_at(&conf().Rutracker.rq_host()) {
-                trackers::note_job_activity(TRACKER_NAME, "ParseAllTask");
-                let wait_ms = (retry_at - Utc::now()).num_milliseconds().clamp(1, 30_000);
-                trackers::sleep(wait_ms as u64, ct).await?;
+            // Give the remaining pages a turn. A second pause on the same
+            // page leaves it pending for ResumeParseAll, even on a one-page run.
+            if item.retried {
+                deferred += 1;
+            } else {
+                item.retried = true;
+                pending.push_back(item);
             }
-            // Once the host permits requests, give the other pending pages their turn.
-            pending.push_back((c, page, failures));
             continue;
         }
 
@@ -379,7 +417,7 @@ async fn parse_all_inner(
         {
             let mut map = TASK_PARSE.lock();
             if let Some(slot) = map
-                .get_mut(&c)
+                .get_mut(c)
                 .and_then(|v| v.iter_mut().find(|p| p.page == page))
             {
                 cycle::note_attempt(TRACKER_NAME, slot, &cycle_state, res);
@@ -390,7 +428,7 @@ async fn parse_all_inner(
                 "ParseAllTask",
                 done,
                 total,
-                Some(&c),
+                Some(c),
                 Some(page),
             );
             cycle::persist_after_page_if_needed(
@@ -409,7 +447,9 @@ async fn parse_all_inner(
 
     parser_log::write(
         TRACKER_NAME,
-        format!("ParseAllTask attempted {done}/{total} pages, {failed} failed"),
+        format!(
+            "ParseAllTask attempted {done}/{total} pages, {failed} failed, {deferred} deferred"
+        ),
     );
     anyhow::ensure!(failed == 0, "{failed} of {done} pages failed");
     Ok(())
@@ -500,7 +540,7 @@ async fn latest_step(
         ct,
     )
     .await?;
-    let res = parse_page(c, page, ct, 0).await?;
+    let res = parse_page(c, page, ct, 0, conf().Rutracker.topicFetchAttempts).await?;
     if !matches!(res, PageOutcome::Deferred(_)) {
         trackers::note_request(TRACKER_NAME);
     }
@@ -522,11 +562,12 @@ async fn parse_page(
     page: i32,
     ct: &CancellationToken,
     max_topics: i32,
+    topic_attempts: i32,
 ) -> Result<PageOutcome, Cancelled> {
     trackers::check(ct)?;
     let c = conf();
     let source = c.Rutracker.rq_host();
-    if let Some(until) = net::cf::retry_at(&source) {
+    if let Some(until) = forum::retry_at(&source) {
         return Ok(PageOutcome::Deferred(until));
     }
     let start = if page == 0 {
@@ -534,16 +575,13 @@ async fn parse_page(
     } else {
         format!("&start={}", i64::from(page) * 50)
     };
-    let url = format!(
-        "{}/forum/viewforum.php?f={cat}{start}",
-        c.Rutracker.rq_host()
-    );
+    let url = format!("{source}/forum/viewforum.php?f={cat}{start}");
     let req = Req::new().useproxy(c.Rutracker.useproxy).cancel(ct);
-    let html = net::get(&url, &req).await;
+    let html = forum::get(&source, &url, &req).await;
     trackers::check(ct)?;
     let Some(html) = html else {
         let outcome =
-            net::cf::retry_at(&source).map_or(PageOutcome::Unavailable, PageOutcome::Deferred);
+            forum::retry_at(&source).map_or(PageOutcome::Unavailable, PageOutcome::Deferred);
         return Ok(outcome.record());
     };
     let Some(list) = parser::parse_listing(&html, cat) else {
@@ -557,20 +595,26 @@ async fn parse_page(
     let parsed = torrents.len();
     let expected = parsed + list.unreadable;
     let delay_ms = c.Rutracker.parse_delay();
-    let topic_attempts = c.Rutracker.topicFetchAttempts.max(1);
+    let topic_attempts = topic_attempts.max(1);
     let req = &req;
     let source = source.as_str();
+    let settings = &c.Rutracker;
+    let cached_topics = &AtomicUsize::new(0);
+    let topic_requests = &AtomicUsize::new(0);
     let first_issue = &std::sync::OnceLock::new();
     if let Some(issue) = list.first_issue {
         let _ = first_issue.set(issue);
     }
 
-    let processed =
-        crab_core::fdb::upsert_counted(torrents, common::by_url, |mut row, cached| async move {
+    let processed = crab_core::fdb::upsert_counted(
+        torrents,
+        crab_core::fdb::by_url_or_id,
+        |mut row, cached| async move {
             if let Some(stored) = cached.as_ref() {
                 row.restore_missing_fields(stored);
             }
             if parser::should_skip_topic_fetch(cached.as_ref(), &row.torrent) {
+                cached_topics.fetch_add(1, Ordering::Relaxed);
                 return Some(row);
             }
             let t = &mut row.torrent;
@@ -578,14 +622,20 @@ async fn parse_page(
                 if ct.is_cancelled() {
                     return None;
                 }
-                if net::cf::retry_at(source).is_some() {
+                if forum::retry_at(source).is_some() {
                     first_issue.get_or_init(|| topic_issue(&t.url, "forum requests paused"));
                     return None;
                 }
                 if delay_ms > 0 && trackers::sleep(delay_ms as u64, ct).await.is_err() {
                     return None;
                 }
-                let full_news = net::get(&conf().Rutracker.rq_host_uri(&t.url), req).await;
+                let url = settings.rq_host_uri(&t.url);
+                topic_requests.fetch_add(1, Ordering::Relaxed);
+                let full_news = forum::get(source, &url, req).await;
+                if full_news.is_none() && forum::retry_at(source).is_some() {
+                    first_issue.get_or_init(|| topic_issue(&t.url, "forum requests paused"));
+                    return None;
+                }
                 if parser::apply_topic_page_details(t, full_news.as_deref()) {
                     if time::is_min(&t.createTime)
                         && cached.as_ref().is_none_or(|t| time::is_min(&t.createTime))
@@ -595,7 +645,7 @@ async fn parse_page(
                     }
                     return Some(row);
                 }
-                if attempt < topic_attempts && net::cf::retry_at(source).is_none() {
+                if attempt < topic_attempts && forum::retry_at(source).is_none() {
                     let wait = if delay_ms > 0 { delay_ms as u64 } else { 1500 };
                     if trackers::sleep(wait, ct).await.is_err() {
                         return None;
@@ -604,8 +654,9 @@ async fn parse_page(
             }
             first_issue.get_or_init(|| topic_issue(&t.url, "could not read a valid magnet"));
             None
-        })
-        .await;
+        },
+    )
+    .await;
 
     trackers::check(ct)?;
     let complete = processed == expected;
@@ -617,16 +668,18 @@ async fn parse_page(
             TRACKER_NAME,
             format!(
                 "Category {cat}, page {page}: {processed}/{expected} topics processed, \
-                 {} unreadable rows, {} topics not saved, first issue: {reason}",
+                 {} unreadable rows, {} topics not saved, cached={} topicRequests={}, first issue: {reason}",
                 list.unreadable,
-                parsed - processed
+                parsed - processed,
+                cached_topics.load(Ordering::Relaxed),
+                topic_requests.load(Ordering::Relaxed)
             ),
         );
     }
     let outcome = if complete {
         PageOutcome::Complete
     } else {
-        net::cf::retry_at(source).map_or(PageOutcome::Incomplete, PageOutcome::Deferred)
+        forum::retry_at(source).map_or(PageOutcome::Incomplete, PageOutcome::Deferred)
     };
     Ok(outcome.record())
 }

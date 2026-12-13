@@ -259,29 +259,44 @@ fn windows_1251(body: &str) -> Vec<u8> {
 async fn kinozal_keeps_missing_hash_pending_then_reuses_only_verified_magnets() {
     let _dir = TestDir::enter().await;
     let calls = Arc::new(AtomicUsize::new(0));
+    let visited = Arc::new(Mutex::new(Vec::new()));
     let source = Router::new()
-        .route("/browse.php", get(|Query(q): Query<HashMap<String, String>>| async move {
-            if q["c"] != "8" {
-                return windows_1251("<title>Кинозал</title><a>Выход</a>Нет активных раздач");
-            }
-            windows_1251(r#"<title>Кинозал</title><a>Выход</a><table class="t_peer">
-                <tr class="bg"><td class="nam"><a href="/details.php?id=4123" class="r0">Тест / Test / 2026 / HD</a></td>
-                <td class="s">1 ГБ</td><td class="sl_s">18</td>
-                <td class="sl_p">1</td><td class="s">01.02.2026 в 10:30</td></tr></table>"#)
-        }))
-        .route("/get_srv_details.php", get({
-            let calls = calls.clone();
-            move |headers: HeaderMap| {
-                let count = calls.fetch_add(1, SeqCst);
-                async move {
-                    assert!(headers["referer"].to_str().unwrap().ends_with("/details.php?id=4123"));
-                    if count < 2 {
-                        return windows_1251("Торрент файл не найден.");
+        .route(
+            "/browse.php",
+            get({
+                let visited = visited.clone();
+                move |Query(q): Query<HashMap<String, String>>| async move {
+                    if q.contains_key("d") {
+                        visited.lock().await.push(q["c"].clone());
                     }
-                    windows_1251(&format!("<li>Инфо хэш: <b>{}</b></li>", "A".repeat(40)))
+                    if q["c"] != "8" {
+                        return windows_1251(
+                            "<title>Кинозал</title><a>Выход</a>Нет активных раздач",
+                        );
+                    }
+                    windows_1251(
+                        r#"<title>Кинозал</title><a>Выход</a><table class="t_peer">
+                        <tr class="bg"><td class="nam"><a href="/details.php?id=4123" class="r0">Тест / Test / 2026 / HD</a></td>
+                        <td class="s">1 ГБ</td><td class="sl_s">18</td>
+                        <td class="sl_p">1</td><td class="s">01.02.2026 в 10:30</td></tr></table>"#,
+                    )
                 }
-            }
-        }));
+            }),
+        )
+        .route(
+            "/get_srv_details.php",
+            get({
+                let calls = calls.clone();
+                move |headers: HeaderMap| async move {
+                    assert!(headers["referer"].to_str().unwrap().ends_with("/details.php?id=4123"));
+                    match calls.fetch_add(1, SeqCst) {
+                        0 | 2 => windows_1251("Торрент файл не найден."),
+                        1 => windows_1251("Доступ запрещён"),
+                        _ => windows_1251(&format!("<li>Инфо хэш: <b>{}</b></li>", "A".repeat(40))),
+                    }
+                }
+            }),
+        );
     let mut config = AppOptions::default();
     config.Kinozal.host = serve(source).await;
     config.Kinozal.cookie = Some("session=test".into());
@@ -290,11 +305,14 @@ async fn kinozal_keeps_missing_hash_pending_then_reuses_only_verified_magnets() 
 
     let api = crab_trackers_a::kinozal::router();
     let mut tasks = crab_core::models::NestedTaskMap::new();
-    tasks
-        .entry("8".into())
-        .or_default()
-        .insert("&d=2026&t=1".into(), vec![TaskParse::new(1)]);
-    cycle::write_json_atomic(&cycle::task_parse_path_for_tracker("kinozal"), &tasks).unwrap();
+    for cat in ["8", "6"] {
+        tasks
+            .entry(cat.into())
+            .or_default()
+            .insert("&d=2026&t=1".into(), vec![TaskParse::new(1)]);
+    }
+    let path = cycle::task_parse_path_for_tracker("kinozal");
+    cycle::write_json_atomic(&path, &tasks).unwrap();
 
     let (status, log) = cron(&api, "kinozal/parse?page=1").await;
     assert_eq!(status, 502);
@@ -302,11 +320,105 @@ async fn kinozal_keeps_missing_hash_pending_then_reuses_only_verified_magnets() 
     assert_eq!(parse_status::snapshot()["kinozal"].consecutive_failures, 0);
     assert_eq!(cron(&api, "kinozal/parsealltask").await.0, 200);
     wait_for_jobs().await;
+    let saved: crab_core::models::NestedTaskMap = trackers::read_json_file(&path).unwrap();
+    let slot = &saved["8"]["&d=2026&t=1"][0];
+    assert!(slot.parseAllDeferredAt.is_some());
+    assert_eq!(slot.parseAllFailCount, 0);
+    assert_eq!(cycle::read_cycle_progress("kinozal").1, 2);
+    assert_eq!(cron(&api, "kinozal/parsealltask").await.0, 200);
+    wait_for_jobs().await;
+    assert_eq!(*visited.lock().await, ["8", "6", "8"]);
     assert_eq!(cycle::read_cycle_progress("kinozal").1, 1);
     assert_eq!(cron(&api, "kinozal/parselatest?pages=1").await.0, 200);
     assert_eq!(cycle::read_cycle_progress("kinozal").1, 0);
     assert_eq!(cron(&api, "kinozal/parselatest?pages=1").await.0, 200);
+    assert_eq!(calls.load(SeqCst), 4);
+}
+
+#[tokio::test]
+async fn kinozal_stops_repeated_unknown_replies_and_recovers_from_release_controls() {
+    let _dir = TestDir::enter().await;
+    let mode = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let details = Arc::new(AtomicUsize::new(0));
+    let source = Router::new()
+        .route(
+            "/browse.php",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                if q["c"] != "8" {
+                    return windows_1251("<title>Кинозал</title><a>Выход</a>Нет активных раздач");
+                }
+                let mut html = String::from(
+                    r#"<title>Кинозал</title><a>Выход</a><table class="t_peer">"#,
+                );
+                for id in 8101..=8105 {
+                    html.push_str(&format!(
+                        r#"<tr class="bg"><td class="nam">
+                        <a href="/details.php?id={id}" class="r0">Релиз {id} / Release / 2026 / HD</a></td>
+                        <td class="s">1 ГБ</td><td class="sl_s">18</td>
+                        <td class="sl_p">1</td><td class="s">01.02.2026 в 10:30</td></tr>"#
+                    ));
+                }
+                html.push_str("</table>");
+                windows_1251(&html)
+            }),
+        )
+        .route(
+            "/get_srv_details.php",
+            get({
+                let calls = calls.clone();
+                let mode = mode.clone();
+                move |headers: HeaderMap| async move {
+                    assert_eq!(headers["x-requested-with"], "XMLHttpRequest");
+                    calls.fetch_add(1, SeqCst);
+                    if mode.load(SeqCst) == 1 {
+                        return windows_1251("Доступ запрещён");
+                    }
+                    format!("{:117}", "private-token").into_bytes()
+                }
+            }),
+        )
+        .route(
+            "/details.php",
+            get({
+                let details = details.clone();
+                let mode = mode.clone();
+                move |Query(q): Query<HashMap<String, String>>| async move {
+                    details.fetch_add(1, SeqCst);
+                    let id = if mode.load(SeqCst) == 2 { &q["id"] } else { "1" };
+                    windows_1251(&format!(
+                        r#"<a>Выход</a><a href="/download.php?id={id}" data-infohash="{}">download</a>"#,
+                        "A".repeat(40)
+                    ))
+                }
+            }),
+        );
+    let mut config = AppOptions::default();
+    config.Kinozal.host = serve(source).await;
+    config.Kinozal.cookie = Some("session=test".into());
+    config.Kinozal.reqMinute = -1;
+    set_current(config);
+
+    let api = crab_trackers_a::kinozal::router();
+    let path = "kinozal/parse?page=1";
+    let (status, log) = cron(&api, path).await;
+    assert_eq!(status, 503);
+    assert!(log.contains("repeated=3"));
+    assert!(log.contains("bytes=117 kind=unknown"));
+    assert!(!log.contains("private-token"));
     assert_eq!(calls.load(SeqCst), 3);
+    assert_eq!(details.load(SeqCst), 3);
+
+    mode.store(1, SeqCst);
+    assert_eq!(cron(&api, path).await.0, 503);
+    assert_eq!(calls.load(SeqCst), 4);
+    assert_eq!(details.load(SeqCst), 3);
+
+    mode.store(2, SeqCst);
+    assert_eq!(cron(&api, path).await.0, 200);
+    assert_eq!(cron(&api, path).await.0, 200);
+    assert_eq!(calls.load(SeqCst), 9);
+    assert_eq!(details.load(SeqCst), 8);
 }
 
 const TORRENT: &[u8] = b"d4:infod6:lengthi12e4:name4:testee";

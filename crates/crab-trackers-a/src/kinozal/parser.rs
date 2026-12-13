@@ -81,13 +81,17 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
     };
 
     let html = tparse::replace_bad_names(html);
-    for row in rx::split_i(&html, ROW_SPLIT).into_iter().skip(1) {
+    for chunk in rx::split_i(&html, ROW_SPLIT).into_iter().skip(1) {
+        // The last split also contains the footer and potentially unrelated links.
+        let row = chunk
+            .split_once("</tr>")
+            .map_or(chunk.as_str(), |(row, _)| row);
         if row.trim().is_empty() {
             continue;
         }
 
         let listing_time = m(
-            &row,
+            row,
             r#"<td class=["']?sl_p["']?>[0-9]+</td>\s*<td class=["']?s["']?>([^<]+)</td>"#,
             1,
         );
@@ -95,15 +99,15 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
             continue;
         };
 
-        let Some(details_id) = details_id_from_row(&row) else {
+        let Some(details_id) = details_id_from_row(row) else {
             continue;
         };
 
-        let title = m(&row, r#"class=["']?r[0-9]+["']?>([^<]+)</a>"#, 1);
-        let sid = m(&row, r#"<td class=["']?sl_s["']?>([0-9]+)</td>"#, 1);
-        let pir = m(&row, r#"<td class=["']?sl_p["']?>([0-9]+)</td>"#, 1);
+        let title = m(row, r#"class=["']?r[0-9]+["']?>([^<]+)</a>"#, 1);
+        let sid = m(row, r#"<td class=["']?sl_s["']?>([0-9]+)</td>"#, 1);
+        let pir = m(row, r#"<td class=["']?sl_p["']?>([0-9]+)</td>"#, 1);
         let size_name = m(
-            &row,
+            row,
             r#"<td class=["']?s["']?>([0-9\.,]+ (МБ|ГБ|ТБ))</td>"#,
             1,
         );
@@ -116,8 +120,8 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
 
         let (mut name, originalname, relased) = match meta.title_kind {
             KinozalTitleKind::Movie => parse_movie_title(&title),
-            KinozalTitleKind::SerialRu => parse_serial_ru_title(&title, &row),
-            KinozalTitleKind::SerialEn => parse_serial_en_title(&title, &row),
+            KinozalTitleKind::SerialRu => parse_serial_ru_title(&title, row),
+            KinozalTitleKind::SerialEn => parse_serial_en_title(&title, row),
             KinozalTitleKind::TvShow => parse_tv_show_title(&title),
         };
         if !nb(&name) {
@@ -128,7 +132,7 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
         }
 
         let mut t = TorrentDetails::new(TRACKER_NAME, meta.types, url, title);
-        t.magnet = crab_core::util::embedded_magnet(&row).unwrap_or_default();
+        t.magnet = crab_core::util::embedded_magnet(row).unwrap_or_default();
         t.sid = parse_int(&sid);
         t.pir = parse_int(&pir);
         t.sizeName = size_name;
@@ -225,8 +229,33 @@ fn parse_tv_show_title(title: &str) -> Names {
     (x[1].clone(), String::new(), year(&x[3]))
 }
 
-/// Info hash from `get_srv_details.php?id=&action=2` (a short fragment with «Инфо хеш»).
-/// Browse-sized HTML (stale browser tab) is ignored so no fake magnet is minted.
+/// AJAX fragments may be UTF-8 even when browse.php uses Windows-1251.
+/// Only undo a lossless round trip. Leave actual Windows-1251 text alone.
+fn details_text(body: &str) -> std::borrow::Cow<'_, str> {
+    if !body.is_ascii() {
+        let (bytes, _, errors) = crab_core::net::cp1251().encode(body);
+        if !errors {
+            if let Ok(utf8) = String::from_utf8(bytes.into_owned()) {
+                return utf8.into();
+            }
+        }
+    }
+    body.into()
+}
+
+fn visible_text(html: &str) -> String {
+    crab_core::util::html_decode(&rx::replace(html, r"<[^>]*>", " "))
+}
+
+fn without_scripts(html: &str) -> String {
+    rx::replace_i(
+        html,
+        r"(?s)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>",
+        " ",
+    )
+}
+
+/// Do not use an arbitrary 40-character token from an error page or script.
 pub fn parse_info_hash(html: Option<&str>) -> Option<String> {
     let html = html.filter(|h| !h.trim().is_empty())?;
     if len16(html) > 8000
@@ -236,21 +265,88 @@ pub fn parse_info_hash(html: Option<&str>) -> Option<String> {
     {
         return None;
     }
-    let text = crab_core::util::html_decode(&rx::replace(html, r"<[^>]*>", " "));
-    let hash = rx::group_i(
-        &text,
-        r"(?:инфо[\s-]*х[еэ]ш|info[\s-]*hash)\s*[:=]\s*([a-f0-9]{40})\b",
-        1,
-    );
-    if !hash.is_empty() {
-        return Some(hash);
+    let fragment = without_scripts(&details_text(html));
+    let text = visible_text(&fragment);
+    if explicit_error(&text).is_some() {
+        return None;
     }
     let raw = text.trim();
+    let mut candidates = Vec::new();
     if raw.len() == 40 && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Some(raw.to_string());
+        candidates.push(raw.to_owned());
     }
-    crab_core::util::embedded_magnet(html)
-        .and_then(|magnet| crab_core::util::magnet_infohash(&magnet))
+    let labels = rx::all_groups_i(
+        &text,
+        r"\b(?:инфо[\s_-]*х[еэ]ш|info[\s_-]*hash)(?:\s*[:=：]\s*|\s+)([a-f0-9]{40})\b",
+    );
+    let attributes = rx::all_groups_i(
+        &fragment,
+        r#"<[a-z][^>]*\sdata-info-?hash\s*=\s*["']([a-f0-9]{40})["']"#,
+    );
+    for fields in labels.into_iter().chain(attributes) {
+        candidates.push(fields[1].clone());
+    }
+    for link in rx::all_groups_i(&fragment, r#"magnet:\?[^"'<>\s]+"#) {
+        if let Some(magnet) = crab_core::util::embedded_magnet(&link[0]) {
+            candidates.push(crab_core::util::magnet_infohash(&magnet)?);
+        }
+    }
+    let first = candidates.first()?;
+    candidates
+        .iter()
+        .all(|hash| hash.eq_ignore_ascii_case(first))
+        .then(|| first.clone())
+}
+
+/// A details page can contain recommendations and comments. Only accept the
+/// hash on the requested release's own download control or its adjacent magnet.
+pub(super) fn release_hash(html: &str, id: i32) -> Option<String> {
+    if !is_logged_in(html) || html.contains("t_peer") {
+        return None;
+    }
+    let clean = without_scripts(html);
+    let controls = rx::all_groups_i(
+        &clean,
+        r#"(?s)<a\b[^>]*\shref\s*=\s*["']/?download\.php\?id=(\d+)["'][^>]*>.*?</a>(?:\s*<a\b[^>]*\shref\s*=\s*["']magnet:\?[^"']+["'][^>]*>)?"#,
+    );
+    let control = controls.iter().find(|c| c[1].parse::<i32>() == Ok(id))?;
+    parse_info_hash(Some(&control[0]))
+}
+
+fn explicit_error(text: &str) -> Option<&'static str> {
+    if rx::is_match_i(
+        text,
+        r"авторизуйтесь|войдите на сайт|не авторизованы|необходимо войти|login required",
+    ) {
+        Some("login")
+    } else if rx::is_match_i(
+        text,
+        r"доступ (?:закрыт|запрещ[её]н)|нет доступа|превышен лимит|слишком много запросов|access denied|too many requests",
+    ) {
+        Some("refused")
+    } else if rx::is_match_i(text, r"(?:торрент[\s-]*файл|раздача|торрент)\s+не найдена?")
+    {
+        Some("not-found")
+    } else {
+        None
+    }
+}
+
+/// Only fixed labels are safe in logs, including when a response contains
+/// private account information, cookies or download links.
+pub(super) fn hash_failure_kind(html: &str) -> &'static str {
+    let text = visible_text(&without_scripts(&details_text(html)));
+    if let Some(error) = explicit_error(&text) {
+        error
+    } else if text.contains('\u{fffd}') {
+        "encoding"
+    } else if text.trim().is_empty() {
+        "empty-markup"
+    } else if rx::is_match_i(&text, r"\b[a-f0-9]{40}\b") {
+        "unlabelled-hash"
+    } else {
+        "unknown"
+    }
 }
 
 pub fn is_logged_in(html: &str) -> bool {
@@ -279,7 +375,7 @@ pub fn is_login_wall(html: Option<&str>) -> bool {
     let lower = h.to_lowercase();
     lower.contains("takelogin.php")
         || lower.contains("take_login")
-        || lower.contains("name=\"username\"")
+        || rx::is_match(&lower, r#"\bname\s*=\s*["']?username\b"#)
 }
 
 /// Torrent id from a details URL; `None` for `userdetails.php` profile links.
@@ -512,4 +608,55 @@ pub fn should_skip_hash_fetch(cached: &TorrentDetails, parsed: &TorrentDetails) 
         return false;
     }
     parsed.createTime <= cached.createTime
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
+
+    #[test]
+    fn hash_fragment_handles_mixed_encodings_and_rejects_unrelated_tokens() {
+        let body = format!("<li>Инфо хеш <b>{HASH}</b></li>");
+        let decoded = crab_core::net::cp1251().decode(body.as_bytes()).0;
+        assert_eq!(parse_info_hash(Some(&decoded)).as_deref(), Some(HASH));
+        let field = format!(r#"<span data-info-hash="{HASH}"></span>"#);
+        assert_eq!(parse_info_hash(Some(&field)).as_deref(), Some(HASH));
+
+        for body in [
+            format!("<script>var label = 'Инфо хеш: {HASH}'</script>"),
+            format!("<!-- info hash: {HASH} -->"),
+            format!("<li>Session: {HASH}</li>"),
+            format!("Info hash: {HASH} Info hash: {}", "0".repeat(40)),
+            format!("Info hash: {HASH} magnet:?xt=urn:btih:{}", "0".repeat(40)),
+            format!("Доступ запрещён <li>Инфо хеш: {HASH}</li>"),
+            format!("<input name='username'>Info hash: {HASH}"),
+        ] {
+            assert_eq!(parse_info_hash(Some(&body)), None);
+        }
+    }
+
+    #[test]
+    fn details_hash_must_match_the_release_and_be_logged_in() {
+        let html = format!(
+            r#"<a>Выход</a>
+            <a href="/download.php?id=41230">download</a>
+            <a href="magnet:?xt=urn:btih:{HASH}&amp;tr=private">magnet</a>
+            <a href="/download.php?id=42">download</a>
+            <p>comments</p><a href="magnet:?xt=urn:btih:{HASH}">comment</a>"#
+        );
+        assert_eq!(release_hash(&html, 41230), Some(HASH.to_ascii_lowercase()));
+        assert_eq!(release_hash(&html, 4123), None);
+        assert_eq!(release_hash(&html, 42), None);
+        assert_eq!(release_hash(&html.replace("Выход", "Вход"), 41230), None);
+    }
+
+    #[test]
+    fn refusal_and_missing_file_are_distinct_from_unknown_markup() {
+        assert_eq!(hash_failure_kind("Торрент файл не найден."), "not-found");
+        assert_eq!(hash_failure_kind("Доступ запрещён"), "refused");
+        assert_eq!(hash_failure_kind("<b>Авторизуйтесь</b>"), "login");
+        assert_eq!(hash_failure_kind("private account details"), "unknown");
+    }
 }

@@ -114,8 +114,19 @@ pub fn count_pending_in_cycle<'a>(
 
 pub fn mark_done_in_cycle(page: &mut TaskParse, cycle: &ParseAllCycleState) {
     page.parseAllFailCount = 0;
+    page.parseAllDeferredAt = None;
     page.parseAllCycleId = Some(cycle.CycleId.clone());
     page.updateTime = time::today_local();
+}
+
+/// A paused source did not give the page a full attempt. Preserve the tail
+/// order in the existing checkpoint without marking any page done.
+pub fn defer(page: &mut TaskParse) {
+    page.parseAllDeferredAt = Some(Utc::now());
+}
+
+pub fn retry_order(page: &TaskParse) -> (Option<DateTime<Utc>>, i32) {
+    (page.parseAllDeferredAt, page.parseAllFailCount)
 }
 
 /// A confirmed-only cycle keeps a failed slot pending until it succeeds.
@@ -140,6 +151,7 @@ fn settle_attempt(
         mark_done_in_cycle(page, cycle);
         return super::PageOutcome::Succeeded;
     }
+    page.parseAllDeferredAt = None;
     page.parseAllFailCount = page.parseAllFailCount.saturating_add(1);
     if cycle.ConfirmedPagesOnly || page.parseAllFailCount < DEFAULT_FAIL_BUDGET {
         return super::PageOutcome::Failed;
@@ -215,6 +227,7 @@ fn begin_cycle<'a>(
             if confirmed_only {
                 for page in pages {
                     page.parseAllFailCount = 0;
+                    page.parseAllDeferredAt = None;
                 }
             } else {
                 migrate_today_stamps(pages, &state);

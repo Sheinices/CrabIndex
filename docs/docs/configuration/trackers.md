@@ -26,7 +26,7 @@ Kinozal:
 | `log` | bool | `true` | Журнал парсера `Data/log/{трекер}.log` (работает при `logParsers: true`) |
 | `cookie` | string | пусто | Сессионная cookie, скопированная из браузера. Если задана, логин обычно не нужен |
 | `login.u`, `login.p` | string | пусто | Логин и пароль для трекеров, которые умеют авторизоваться сами |
-| `topicFetchAttempts` | int | `5` | Только Rutracker: число попыток загрузить страницу раздачи через FlareSolverr |
+| `topicFetchAttempts` | int | `5` | RuTracker использует этот лимит для HTML-режима `parse` и для `ParseLatest`. Архив запрашивает каждую тему один раз за проход страницы |
 | `feedUrl` | string | автоматически для rutracker.org | Каталог Atom-лент RuTracker для часового парсинга. Явная пустая строка включает HTML |
 
 ### reqMinute и пауза между запросами

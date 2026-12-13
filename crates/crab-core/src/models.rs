@@ -439,6 +439,9 @@ pub struct TaskParse {
     /// Consecutive ParseAllTask failures for this slot.
     #[serde(deserialize_with = "de::i32")]
     pub parseAllFailCount: i32,
+    /// Queue position after a host pause. Older checkpoints have no deferrals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parseAllDeferredAt: Option<DateTime<Utc>>,
     #[serde(deserialize_with = "de::i32")]
     pub page: i32,
 }
@@ -449,6 +452,7 @@ impl Default for TaskParse {
             updateTime: time::min(),
             parseAllCycleId: None,
             parseAllFailCount: 0,
+            parseAllDeferredAt: None,
             page: 0,
         }
     }

@@ -140,7 +140,7 @@ fn merge(row: &mut TorrentDetails, stored: &TorrentDetails) {
     }
 }
 
-fn retry_time(value: Option<&str>, now: DateTime<Utc>) -> DateTime<Utc> {
+pub(super) fn retry_time(value: Option<&str>, now: DateTime<Utc>) -> DateTime<Utc> {
     if let Some(value) = value {
         if let Ok(seconds) = value.trim().parse::<i64>() {
             if let Some(until) =

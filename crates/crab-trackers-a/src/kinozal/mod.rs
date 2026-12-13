@@ -9,6 +9,7 @@ pub mod parser;
 
 use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -393,43 +394,85 @@ struct HashStats {
     missing: usize,
     first_error: Option<String>,
     pause: Option<String>,
+    repeated: Option<(u64, usize)>,
 }
 
 enum HashError {
-    Missing(String),
+    Missing {
+        reason: String,
+        fingerprint: Option<u64>,
+    },
     Unavailable(String),
+}
+
+impl HashStats {
+    fn missing_hash(&mut self, id: i32, reason: String, fingerprint: Option<u64>) {
+        self.missing += 1;
+        self.first_error
+            .get_or_insert_with(|| format!("id={id} {reason}"));
+        // A missing file is local to one release. An identical, unrecognised
+        // response for several releases can affect the entire account.
+        self.repeated = fingerprint.map(|key| {
+            let count = self
+                .repeated
+                .filter(|(prev, _)| *prev == key)
+                .map_or(1, |(_, n)| n + 1);
+            if count >= 3 {
+                self.pause = Some(format!("id={id} repeated={count} {reason}"));
+            }
+            (key, count)
+        });
+    }
+}
+
+async fn get_details(
+    url: &str,
+    req: &Req,
+    ct: &CancellationToken,
+) -> Result<(Option<String>, u16), HashError> {
+    let delay = conf().Kinozal.parse_delay();
+    trackers::throttle(TRACKER_NAME, delay, ct)
+        .await
+        .map_err(|_| HashError::Unavailable("cancelled".into()))?;
+    if ct.is_cancelled() || net::cf::retry_at(url).is_some() {
+        return Err(HashError::Unavailable("source paused".into()));
+    }
+    trackers::note_request(TRACKER_NAME);
+    let (body, response) = net::http::base_get(url, req).await;
+    if matches!(response.status, 401 | 403 | 429) || response.header("retry-after").is_some() {
+        return Err(HashError::Unavailable(format!("HTTP {}", response.status)));
+    }
+    if parser::is_login_wall(body.as_deref()) {
+        *COOKIE.lock() = None;
+        return Err(HashError::Unavailable("login required".into()));
+    }
+    Ok((body, response.status))
 }
 
 async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError> {
     let c = conf();
     let host = c.Kinozal.host.trim_end_matches('/');
     let url = format!("{host}/get_srv_details.php?id={id}&action=2");
+    let details_url = parser::details_url(host, id);
     let req = Req::new()
         .cp1251()
         .cookie_opt(cookie_header())
-        .referer(format!("{host}/details.php?id={id}"))
         .useproxy(c.Kinozal.useproxy)
         .cancel(ct);
+    let ajax = req
+        .clone()
+        .referer(&details_url)
+        .header("X-Requested-With", "XMLHttpRequest");
 
     let mut retried = false;
     loop {
-        if ct.is_cancelled() || net::cf::retry_at(&url).is_some() {
-            return Err(HashError::Unavailable("source paused".into()));
-        }
-        let (body, response) = net::http::base_get(&url, &req).await;
+        let (body, status) = get_details(&url, &ajax, ct).await?;
         let html = body.as_deref();
-        if matches!(response.status, 401 | 403 | 429) || response.header("retry-after").is_some() {
-            return Err(HashError::Unavailable(format!("HTTP {}", response.status)));
-        }
-        if parser::is_login_wall(html) {
-            *COOKIE.lock() = None;
-            return Err(HashError::Unavailable("login required".into()));
-        }
         if let Some(hash) = parser::parse_info_hash(html) {
             return Ok(hash);
         }
-        let transient = response.status >= 500
-            || (response.is_ok()
+        let transient = status >= 500
+            || (status == 200
                 && (parser::is_transient_browse_failure(html)
                     || parser::is_valid_browse_page(html)));
         if transient && !retried && net::cf::retry_at(&url).is_none() {
@@ -439,15 +482,43 @@ async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError
                 .map_err(|_| HashError::Unavailable("cancelled".into()))?;
             continue;
         }
-        let reason = format!(
-            "status={} bytes={}",
-            response.status,
-            html.map_or(0, str::len)
-        );
+        let body = html.unwrap_or_default();
+        let kind = parser::hash_failure_kind(body);
+        let reason = format!("status={status} bytes={} kind={kind}", body.len());
         if transient || net::cf::retry_at(&url).is_some() {
             return Err(HashError::Unavailable(reason));
         }
-        return Err(HashError::Missing(reason));
+        if kind == "login" {
+            *COOKIE.lock() = None;
+            return Err(HashError::Unavailable(reason));
+        }
+        if kind == "refused" {
+            return Err(HashError::Unavailable(reason));
+        }
+        if status != 200 || kind == "not-found" {
+            return Err(HashError::Missing {
+                reason,
+                fingerprint: None,
+            });
+        }
+
+        let (page, page_status) = get_details(&details_url, &req, ct).await?;
+        if let Some(hash) = page.as_deref().and_then(|h| parser::release_hash(h, id)) {
+            return Ok(hash);
+        }
+        let reason = format!("{reason} details={page_status}");
+        if page_status >= 500
+            || net::cf::retry_at(&url).is_some()
+            || (page_status == 200 && parser::is_transient_browse_failure(page.as_deref()))
+        {
+            return Err(HashError::Unavailable(reason));
+        }
+        let mut fingerprint = DefaultHasher::new();
+        body.hash(&mut fingerprint);
+        return Err(HashError::Missing {
+            reason,
+            fingerprint: Some(fingerprint.finish()),
+        });
     }
 }
 
@@ -609,10 +680,10 @@ async fn parse_page(
 
     let parsed_count = torrents.len();
     let stats = Mutex::new(HashStats::default());
-    let saved = fdb::upsert_counted(torrents, fdb::by_url, |mut t, cached| {
+    let saved = fdb::upsert_counted(torrents, fdb::by_url_or_id, |mut t, cached| {
         let stats = &stats;
         async move {
-            if ct.is_cancelled() || stats.lock().pause.is_some() {
+            if ct.is_cancelled() {
                 return None;
             }
             if !t.magnet.is_empty() {
@@ -624,18 +695,21 @@ async fn parse_page(
                 stats.lock().cached += 1;
                 return Some(t);
             }
+            if stats.lock().pause.is_some() {
+                return None;
+            }
             let id = parser::try_get_details_id(&t.url)?;
             match fetch_hash(id, ct).await {
                 Ok(hash) => {
+                    stats.lock().repeated = None;
                     t.magnet = format!("magnet:?xt=urn:btih:{}", hash.to_ascii_uppercase());
                     Some(t)
                 }
-                Err(HashError::Missing(reason)) => {
-                    let mut stats = stats.lock();
-                    stats.missing += 1;
-                    stats
-                        .first_error
-                        .get_or_insert_with(|| format!("id={id} {reason}"));
+                Err(HashError::Missing {
+                    reason,
+                    fingerprint,
+                }) => {
+                    stats.lock().missing_hash(id, reason, fingerprint);
                     None
                 }
                 Err(HashError::Unavailable(reason)) => {
@@ -665,7 +739,10 @@ async fn parse_page(
     if let Some(reason) = stats.pause {
         anyhow::bail!("details unavailable: {reason}");
     }
-    attempt.finish(complete);
+    // Isolated missing hashes do not mean the listing could not be read.
+    // The slot and the HTTP result still require every row to be persisted.
+    let partial = saved > 0 && saved + stats.missing == parsed_count;
+    attempt.finish(complete || partial);
     Ok(complete)
 }
 
@@ -803,15 +880,15 @@ pub fn parse_all_task() -> String {
                         cycle::format_start_log(&cyc, pending_count, map_count)
                     ),
                 );
-                let mut pending: Vec<(String, String, i32, i32)> = Vec::new();
+                let mut pending = Vec::new();
                 for (cat, args) in g.iter() {
                     for (arg, pages) in args {
                         for p in pages.iter().filter(|p| cycle::is_pending_in_cycle(p, &cyc)) {
-                            pending.push((cat.clone(), arg.clone(), p.page, p.parseAllFailCount));
+                            pending.push((cat.clone(), arg.clone(), p.page, cycle::retry_order(p)));
                         }
                     }
                 }
-                pending.sort_by_key(|(_, _, _, failures)| *failures);
+                pending.sort_by_key(|(_, _, _, order)| *order);
                 (cyc, pending)
             };
             let total = pending.len() as i64;
@@ -829,10 +906,16 @@ pub fn parse_all_task() -> String {
                 )
                 .await?;
 
-                let res = parse_page(&cat, page, Some(&arg), &ct).await?;
+                let res = parse_page(&cat, page, Some(&arg), &ct).await;
+                trackers::check(&ct)?;
                 trackers::note_request(TRACKER_NAME);
 
                 let mut g = TASK_PARSE.lock();
+                let res = res.inspect_err(|_| {
+                    if let Some(slot) = find_slot(&mut g, &cat, &arg, page) {
+                        cycle::defer(slot);
+                    }
+                })?;
                 if let Some(slot) = find_slot(&mut g, &cat, &arg, page) {
                     counts.record(cycle::note_attempt(TRACKER_NAME, slot, &cyc, res));
                 }
