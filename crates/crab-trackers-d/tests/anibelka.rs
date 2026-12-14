@@ -183,7 +183,7 @@ fn sync_sources_never_log_in() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src")
         .join("anibelka");
-    for file in ["mod.rs", "parser.rs"] {
+    for file in ["mod.rs", "parser.rs", "source.rs"] {
         let src = std::fs::read_to_string(dir.join(file)).expect("source file");
         for forbidden in [
             "take_login",

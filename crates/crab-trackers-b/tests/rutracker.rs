@@ -489,3 +489,29 @@ fn sport_parses_as_sport_with_year_in_brackets() {
         assert_eq!(t.relased, year);
     }
 }
+
+#[test]
+fn topic_hash_field_needs_the_requested_canonical_id() {
+    let mut t = TorrentDetails {
+        url: "https://rutracker.org/forum/viewtopic.php?t=42".into(),
+        ..TorrentDetails::default()
+    };
+    let hash = "00112233445566778899aabbccddeeff00112233";
+    let canonical =
+        r#"<link rel="canonical" href="https://rutracker.org/forum/viewtopic.php?t=42">"#;
+    let field = format!(r#"<span id="tor-hash">{hash}</span>"#);
+    let link = format!(r#"<a class="med magnet-link" href = "{MAGNET}">"#);
+    for html in [
+        field.clone(),
+        format!("{}{}", canonical.replace("t=42", "t=421"), link),
+        format!("{canonical}{field}{}", field.replace(hash, &"0".repeat(40))),
+        format!("{canonical}{field}{link}"),
+        format!("{canonical}<!-- {field} --><script>{link}</script>"),
+    ] {
+        assert!(!parser::apply_topic_page_details(&mut t, Some(&html)));
+        assert!(t.magnet.is_empty());
+    }
+    let page = format!("{canonical}{field}");
+    assert!(parser::apply_topic_page_details(&mut t, Some(&page)));
+    assert_eq!(t.magnet, format!("magnet:?xt=urn:btih:{hash}"));
+}

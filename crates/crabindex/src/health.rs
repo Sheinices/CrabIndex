@@ -224,20 +224,45 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
         }
     }
 
-    let megapeer_refusal = crab_trackers_a::megapeer::last_refusal(&c.Megapeer.rq_host());
-    if let Some(pause) = megapeer_refusal
-        .as_ref()
-        .filter(|_| parsed_here(c, "megapeer"))
-    {
+    let source_refusals = [
+        (
+            "kinozal",
+            crab_trackers_a::kinozal::last_quota(&c.Kinozal.host)
+                .filter(|quota| quota.until > now)
+                .map(|quota| {
+                    (
+                        format!("суточный лимит в {} раздач", quota.limit),
+                        quota.until,
+                    )
+                }),
+        ),
+        (
+            "megapeer",
+            crab_trackers_a::megapeer::last_refusal(&c.Megapeer.rq_host())
+                .map(|pause| (pause.reason(), pause.until)),
+        ),
+        (
+            "anibelka",
+            crab_trackers_d::anibelka::last_refusal(&c.Anibelka.rq_host())
+                .map(|pause| (pause.reason(), pause.until)),
+        ),
+    ];
+    for &(slug, ref refusal) in &source_refusals {
+        let Some((reason, until)) = refusal else {
+            continue;
+        };
+        if !parsed_here(c, slug) {
+            continue;
+        }
         out.push(Issue::new(
             "parser_source_refused",
-            "megapeer",
-            "error",
+            slug,
+            if slug == "kinozal" { "warn" } else { "error" },
             "/trackers",
             json!({
-                "tracker": "megapeer",
-                "reason": pause.reason(),
-                "until": pause.until.format("%Y-%m-%d %H:%M UTC").to_string(),
+                "tracker": slug,
+                "reason": reason,
+                "until": until.format("%Y-%m-%d %H:%M UTC").to_string(),
             }),
         ));
     }
@@ -248,7 +273,10 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
         if slug == "toloka" && toloka_needs_login {
             continue;
         }
-        if slug == "megapeer" && megapeer_refusal.is_some() {
+        if source_refusals
+            .iter()
+            .any(|(name, pause)| slug == *name && pause.is_some())
+        {
             continue;
         }
         if parsed_here(c, &slug)

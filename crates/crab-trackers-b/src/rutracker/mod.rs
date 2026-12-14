@@ -56,13 +56,14 @@ fn persist_task_parse() {
 enum PageOutcome {
     Complete,
     Incomplete,
+    TopicDeferred,
     Unavailable,
     Deferred(DateTime<Utc>),
 }
 
 impl PageOutcome {
     fn record(self) -> Self {
-        if !matches!(self, Self::Deferred(_)) {
+        if !matches!(self, Self::Deferred(_) | Self::TopicDeferred) {
             parse_status::record(TRACKER_NAME, self == Self::Complete);
         }
         self
@@ -410,7 +411,9 @@ async fn parse_all_inner(
         }
 
         let res = outcome == PageOutcome::Complete;
-        if !res {
+        if outcome == PageOutcome::TopicDeferred {
+            deferred += 1;
+        } else if !res {
             failed += 1;
         }
         trackers::note_request(TRACKER_NAME);
@@ -420,7 +423,11 @@ async fn parse_all_inner(
                 .get_mut(c)
                 .and_then(|v| v.iter_mut().find(|p| p.page == page))
             {
-                cycle::note_attempt(TRACKER_NAME, slot, &cycle_state, res);
+                if outcome == PageOutcome::TopicDeferred {
+                    cycle::defer(slot);
+                } else {
+                    cycle::note_attempt(TRACKER_NAME, slot, &cycle_state, res);
+                }
             }
             done += 1;
             trackers::report_progress(
@@ -601,6 +608,7 @@ async fn parse_page(
     let settings = &c.Rutracker;
     let cached_topics = &AtomicUsize::new(0);
     let topic_requests = &AtomicUsize::new(0);
+    let deferred_topics = &AtomicUsize::new(0);
     let first_issue = &std::sync::OnceLock::new();
     if let Some(issue) = list.first_issue {
         let _ = first_issue.set(issue);
@@ -618,6 +626,16 @@ async fn parse_page(
                 return Some(row);
             }
             let t = &mut row.torrent;
+            let url = settings.rq_host_uri(&t.url);
+            let defer = |pause: forum::TopicPause| {
+                deferred_topics.fetch_add(1, Ordering::Relaxed);
+                let reason = format!("HTTP {}, retry after {}", pause.status, pause.until);
+                first_issue.get_or_init(|| topic_issue(&url, &reason));
+            };
+            if let Some(pause) = forum::topic_pause(&url) {
+                defer(pause);
+                return None;
+            }
             for attempt in 1..=topic_attempts {
                 if ct.is_cancelled() {
                     return None;
@@ -629,30 +647,41 @@ async fn parse_page(
                 if delay_ms > 0 && trackers::sleep(delay_ms as u64, ct).await.is_err() {
                     return None;
                 }
-                let url = settings.rq_host_uri(&t.url);
                 topic_requests.fetch_add(1, Ordering::Relaxed);
-                let full_news = forum::get(source, &url, req).await;
-                if full_news.is_none() && forum::retry_at(source).is_some() {
-                    first_issue.get_or_init(|| topic_issue(&t.url, "forum requests paused"));
+                let issue = match forum::topic(source, &url, req).await {
+                    Err(forum::ReadError::Topic(pause)) => {
+                        defer(pause);
+                        return None;
+                    }
+                    Err(forum::ReadError::Forum) => {
+                        first_issue.get_or_init(|| topic_issue(&t.url, "forum requests paused"));
+                        return None;
+                    }
+                    Err(forum::ReadError::Failed(reason)) => reason,
+                    Ok(html) => match parser::read_topic_details(t, &html) {
+                        Ok(()) => {
+                            if time::is_min(&t.createTime)
+                                && cached.as_ref().is_none_or(|t| time::is_min(&t.createTime))
+                            {
+                                first_issue.get_or_init(|| {
+                                    topic_issue(&t.url, "missing publication date")
+                                });
+                                return None;
+                            }
+                            return Some(row);
+                        }
+                        Err(reason) => reason.to_owned(),
+                    },
+                };
+                if attempt == topic_attempts || forum::retry_at(source).is_some() {
+                    first_issue.get_or_init(|| topic_issue(&t.url, &issue));
                     return None;
                 }
-                if parser::apply_topic_page_details(t, full_news.as_deref()) {
-                    if time::is_min(&t.createTime)
-                        && cached.as_ref().is_none_or(|t| time::is_min(&t.createTime))
-                    {
-                        first_issue.get_or_init(|| topic_issue(&t.url, "missing publication date"));
-                        return None;
-                    }
-                    return Some(row);
-                }
-                if attempt < topic_attempts && forum::retry_at(source).is_none() {
-                    let wait = if delay_ms > 0 { delay_ms as u64 } else { 1500 };
-                    if trackers::sleep(wait, ct).await.is_err() {
-                        return None;
-                    }
+                let wait = if delay_ms > 0 { delay_ms as u64 } else { 1500 };
+                if trackers::sleep(wait, ct).await.is_err() {
+                    return None;
                 }
             }
-            first_issue.get_or_init(|| topic_issue(&t.url, "could not read a valid magnet"));
             None
         },
     )
@@ -678,14 +707,22 @@ async fn parse_page(
     }
     let outcome = if complete {
         PageOutcome::Complete
+    } else if let Some(until) = forum::retry_at(source) {
+        PageOutcome::Deferred(until)
+    } else if processed + deferred_topics.load(Ordering::Relaxed) == expected {
+        PageOutcome::TopicDeferred
     } else {
-        forum::retry_at(source).map_or(PageOutcome::Incomplete, PageOutcome::Deferred)
+        PageOutcome::Incomplete
     };
     Ok(outcome.record())
 }
 
 fn topic_issue(url: &str, reason: &str) -> String {
-    let id = url.rsplit_once("?t=").map_or("?", |(_, id)| id);
+    let id = url
+        .rsplit_once("?t=")
+        .map(|(_, id)| id)
+        .filter(|id| id.parse::<u32>().is_ok())
+        .unwrap_or("?");
     format!("topic {id}: {reason}")
 }
 

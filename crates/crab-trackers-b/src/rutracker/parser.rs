@@ -198,23 +198,81 @@ pub(super) fn topic_url(host: &str, id: &str) -> String {
 
 /// Fill createTime/magnet from the topic page. True when a magnet was found.
 pub fn apply_topic_page_details(t: &mut TorrentDetails, full_news: Option<&str>) -> bool {
-    let Some(full_news) = full_news else {
-        return false;
-    };
+    full_news.is_some_and(|html| read_topic_details(t, html).is_ok())
+}
 
+fn topic_hash(html: &str, url: &str) -> Result<String, &'static str> {
+    let canonical = rx::group_i(
+        html,
+        r#"<link\b(?=[^>]*\srel\s*=\s*["']canonical["'])[^>]*\shref\s*=\s*["']([^"']+)["']"#,
+        1,
+    );
+    let expected = url.rsplit_once("?t=").map(|(_, id)| id);
+    let mut verified = false;
+    if let Some(expected) = expected.filter(|_| !canonical.is_empty()) {
+        let link = util::html_decode(&canonical);
+        let id = rx::group_i(&link, r"(?:^|/)viewtopic\.php\?t=(\d+)(?:[&#]|$)", 1);
+        if id != expected {
+            return Err("canonical URL does not match topic");
+        }
+        verified = true;
+    }
+    let magnet = util::html_decode(&rx::group_i(
+        html,
+        r#"<a\b(?=[^>]*\sclass\s*=\s*["'][^"']*\bmagnet-link\b[^"']*["'])[^>]*\shref\s*=\s*["'](magnet:[^"']+)["']"#,
+        1,
+    ));
+    // The hash field is useful only if the page identifies the exact requested topic.
+    let mut hash = String::new();
+    if verified {
+        for field in rx::all_groups_i(
+            html,
+            r#"<span\b[^>]*\sid\s*=\s*["']tor-hash["'][^>]*>\s*([a-f0-9]{40})\s*</span>"#,
+        ) {
+            if !hash.is_empty() && !hash.eq_ignore_ascii_case(&field[1]) {
+                return Err("conflicting topic hashes");
+            }
+            hash.clone_from(&field[1]);
+        }
+    }
+    if !magnet.is_empty() {
+        let token = infohash(&magnet).ok_or("invalid magnet")?;
+        if !hash.is_empty() && !hash.eq_ignore_ascii_case(&token) {
+            return Err("conflicting topic hashes");
+        }
+        return Ok(magnet);
+    }
+    if !hash.is_empty() {
+        return Ok(format!("magnet:?xt=urn:btih:{}", hash.to_ascii_lowercase()));
+    }
+    if rx::is_match_i(
+        html,
+        r"нет прав для (?:чтения|просмотра)|доступ к (?:этой )?теме (?:закрыт|ограничен)|необходимо авторизоваться",
+    ) {
+        return Err("topic access restricted");
+    }
+    if rx::is_match_i(
+        html,
+        r"тема (?:не найдена|не существует|удалена)|такой темы не существует",
+    ) {
+        return Err("topic reported unavailable");
+    }
+    Err("HTTP 200 without a topic magnet")
+}
+
+pub(super) fn read_topic_details(t: &mut TorrentDetails, html: &str) -> Result<(), &'static str> {
+    let clean = rx::replace_i(
+        html,
+        r"(?s)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>",
+        " ",
+    );
+    let full_news = clean.as_str();
+    let magnet = topic_hash(full_news, &t.url)?;
     let posted = rx::group_i(
         full_news,
         r#"<a\b[^>]*\bclass=["'][^"']*\bp-link\b[^"']*["'][^>]*>([^<]+)</a>"#,
         1,
     );
-    let magnet = util::html_decode(&rx::group_i(
-        full_news,
-        r#"<a\b(?=[^>]*\bclass=["'][^"']*\bmagnet-link\b[^"']*["'])[^>]*\bhref=["'](magnet:[^"']+)["']"#,
-        1,
-    ));
-    if infohash(&magnet).is_none() {
-        return false;
-    }
     let posted = cell_text(&posted);
     // Chrono's %Y also accepts two digits, interpreting 12-12-26 as year 12.
     let date = if rx::is_match(&posted, r"^\d{4}[-./]") {
@@ -235,7 +293,7 @@ pub fn apply_topic_page_details(t: &mut TorrentDetails, full_news: Option<&str>)
         t.sizeName = cell_text(&size);
     }
     t.magnet = magnet;
-    true
+    Ok(())
 }
 
 pub(super) fn infohash(magnet: &str) -> Option<String> {

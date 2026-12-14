@@ -4,8 +4,12 @@
 //! kinozal: `browse.php?c={cat}&page=N[&d={year}&t=1]` listings (cp1251, login cookie),
 //! info hash from `get_srv_details.php`. Task map is nested: category → year arg → pages.
 
+mod batch;
 pub mod categories;
 pub mod parser;
+mod quota;
+
+pub use quota::last_quota;
 
 use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
@@ -23,13 +27,14 @@ use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use crab_core::models::{NestedTaskMap, TaskParse};
+use crab_core::conf;
+use crab_core::models::{NestedTaskMap, TaskParse, TorrentDetails};
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
 use crab_core::rx;
 use crab_core::trackers::{self, cycle, LatestLock, ParseLock, WorkFlag};
-use crab_core::{conf, fdb};
 
+use self::batch::Batch;
 use crate::common::{self, q_i32};
 
 pub const TRACKER_NAME: &str = "kinozal";
@@ -47,6 +52,7 @@ static TASK_PARSE: Lazy<Mutex<NestedTaskMap>> = Lazy::new(|| {
 static COOKIE: Mutex<Option<String>> = parking_lot::const_mutex(None);
 static LAST_LOGIN_ERROR: Mutex<Option<String>> = parking_lot::const_mutex(None);
 static LOGIN_SEMAPHORE: Lazy<Semaphore> = Lazy::new(|| Semaphore::new(1));
+static HASH_REQUEST: Semaphore = Semaphore::const_new(1);
 /// Failed login: next attempt not before [`LOGIN_RETRY_AFTER`] (every page would retry otherwise).
 static LAST_LOGIN_FAIL: Mutex<Option<Instant>> = parking_lot::const_mutex(None);
 const LOGIN_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -449,9 +455,16 @@ async fn get_details(
     Ok((body, response.status))
 }
 
-async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError> {
+async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<String, HashError> {
+    let _permit = tokio::select! {
+        permit = HASH_REQUEST.acquire() => permit.expect("hash semaphore is never closed"),
+        _ = ct.cancelled() => return Err(HashError::Unavailable("cancelled".into())),
+    };
     let c = conf();
     let host = c.Kinozal.host.trim_end_matches('/');
+    if let Some(reason) = quota::blocked(host, archive) {
+        return Err(HashError::Unavailable(reason));
+    }
     let url = format!("{host}/get_srv_details.php?id={id}&action=2");
     let details_url = parser::details_url(host, id);
     let req = Req::new()
@@ -468,7 +481,11 @@ async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError
     loop {
         let (body, status) = get_details(&url, &ajax, ct).await?;
         let html = body.as_deref();
+        if let Some(limit) = html.and_then(parser::daily_limit) {
+            return Err(HashError::Unavailable(quota::pause(host, limit)));
+        }
         if let Some(hash) = parser::parse_info_hash(html) {
+            quota::recovered(host);
             return Ok(hash);
         }
         let transient = status >= 500
@@ -492,7 +509,7 @@ async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError
             *COOKIE.lock() = None;
             return Err(HashError::Unavailable(reason));
         }
-        if kind == "refused" {
+        if matches!(kind, "refused" | "ajax-required") {
             return Err(HashError::Unavailable(reason));
         }
         if status != 200 || kind == "not-found" {
@@ -503,10 +520,18 @@ async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError
         }
 
         let (page, page_status) = get_details(&details_url, &req, ct).await?;
-        if let Some(hash) = page.as_deref().and_then(|h| parser::release_hash(h, id)) {
-            return Ok(hash);
-        }
-        let reason = format!("{reason} details={page_status}");
+        let control = match page.as_deref() {
+            Some(html) => match parser::release_hash(html, host, id) {
+                Ok(hash) => {
+                    quota::recovered(host);
+                    return Ok(hash);
+                }
+                Err(issue) => issue,
+            },
+            None => "no-response",
+        };
+        let shape = parser::hash_reply_shape(body);
+        let reason = format!("{reason} details={page_status} control={control} {shape}");
         if page_status >= 500
             || net::cf::retry_at(&url).is_some()
             || (page_status == 200 && parser::is_transient_browse_failure(page.as_deref()))
@@ -522,12 +547,12 @@ async fn fetch_hash(id: i32, ct: &CancellationToken) -> Result<String, HashError
     }
 }
 
-async fn parse_page(
+async fn read_listing(
     cat: &str,
     page: i32,
     arg: Option<&str>,
     ct: &CancellationToken,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<Vec<TorrentDetails>>> {
     trackers::check(ct)?;
     anyhow::ensure!(
         net::cf::retry_at(&conf().Kinozal.host).is_none(),
@@ -550,7 +575,7 @@ async fn parse_page(
             format!("browse transient failure, skip login: {browse_url}"),
         );
         anyhow::ensure!(net::cf::retry_at(&browse_url).is_none(), "source paused");
-        return Ok(false);
+        return Ok(None);
     }
 
     let empty_here = |h: &Option<String>| {
@@ -574,7 +599,7 @@ async fn parse_page(
             );
             note_valid_browse();
             attempt.finish(true);
-            return Ok(true);
+            return Ok(Some(Vec::new()));
         }
     }
 
@@ -596,7 +621,7 @@ async fn parse_page(
             format!("browse stale/empty shell: {browse_url} {}", diag(&html)),
         );
         note_stale_browse().await;
-        return Ok(false);
+        return Ok(None);
     }
 
     if parser::browse_filters_mismatch(html.as_deref(), cat, arg) {
@@ -605,7 +630,7 @@ async fn parse_page(
             format!("browse filter mismatch: {browse_url} {}", diag(&html)),
         );
         note_stale_browse().await;
-        return Ok(false);
+        return Ok(None);
     }
 
     if parser::is_empty_search_result(html.as_deref()) {
@@ -615,7 +640,7 @@ async fn parse_page(
         );
         note_valid_browse();
         attempt.finish(true);
-        return Ok(true);
+        return Ok(Some(Vec::new()));
     }
 
     note_valid_browse();
@@ -634,7 +659,7 @@ async fn parse_page(
                 format!("browse filter mismatch: {browse_url} {}", diag(&html)),
             );
             note_stale_browse().await;
-            return Ok(false);
+            return Ok(None);
         }
         if parser::is_empty_search_result(html.as_deref()) {
             parser_log::write(
@@ -643,7 +668,7 @@ async fn parse_page(
             );
             note_valid_browse();
             attempt.finish(true);
-            return Ok(true);
+            return Ok(Some(Vec::new()));
         }
         anyhow::ensure!(
             !parser::is_login_wall(html.as_deref())
@@ -661,10 +686,10 @@ async fn parse_page(
             if stale {
                 note_stale_browse().await;
             }
-            return Ok(false);
+            return Ok(None);
         }
     } else if !parser::is_valid_browse_page(html.as_deref()) {
-        return Ok(false);
+        return Ok(None);
     }
 
     let html = html.unwrap_or_default();
@@ -675,74 +700,29 @@ async fn parse_page(
             TRACKER_NAME,
             format!("parse yielded 0 from {listing_href_count} listing hrefs: {browse_url}"),
         );
-        return Ok(false);
+        return Ok(None);
     }
 
-    let parsed_count = torrents.len();
-    let stats = Mutex::new(HashStats::default());
-    let saved = fdb::upsert_counted(torrents, fdb::by_url_or_id, |mut t, cached| {
-        let stats = &stats;
-        async move {
-            if ct.is_cancelled() {
-                return None;
-            }
-            if !t.magnet.is_empty() {
-                return Some(t);
-            }
-            if let Some(cached) = cached.filter(|cached| parser::should_skip_hash_fetch(cached, &t))
-            {
-                t.magnet = cached.magnet;
-                stats.lock().cached += 1;
-                return Some(t);
-            }
-            if stats.lock().pause.is_some() {
-                return None;
-            }
-            let id = parser::try_get_details_id(&t.url)?;
-            match fetch_hash(id, ct).await {
-                Ok(hash) => {
-                    stats.lock().repeated = None;
-                    t.magnet = format!("magnet:?xt=urn:btih:{}", hash.to_ascii_uppercase());
-                    Some(t)
-                }
-                Err(HashError::Missing {
-                    reason,
-                    fingerprint,
-                }) => {
-                    stats.lock().missing_hash(id, reason, fingerprint);
-                    None
-                }
-                Err(HashError::Unavailable(reason)) => {
-                    stats.lock().pause = Some(format!("id={id} {reason}"));
-                    None
-                }
-            }
-        }
-    })
-    .await;
-    trackers::check(ct)?;
+    attempt.finish(true);
+    Ok(Some(torrents))
+}
 
-    let complete = parser::should_mark_page_done(parsed_count, saved, listing_href_count);
-    let stats = stats.into_inner();
-    if !complete {
-        let reason = stats
-            .pause
-            .as_ref()
-            .or(stats.first_error.as_ref())
-            .map(String::as_str)
-            .unwrap_or("storage or invalid id");
-        parser_log::write(TRACKER_NAME, format!(
-            "Incomplete cat={cat}{} page={page} parsed={parsed_count} saved={saved} cached={} missingHash={} reason={reason}",
-            arg.unwrap_or_default(), stats.cached, stats.missing
-        ));
-    }
-    if let Some(reason) = stats.pause {
+async fn parse_page(
+    cat: &str,
+    page: i32,
+    arg: Option<&str>,
+    ct: &CancellationToken,
+) -> anyhow::Result<bool> {
+    if let Some(reason) = quota::blocked(&conf().Kinozal.host, true) {
         anyhow::bail!("details unavailable: {reason}");
     }
-    // Isolated missing hashes do not mean the listing could not be read.
-    // The slot and the HTTP result still require every row to be persisted.
-    let partial = saved > 0 && saved + stats.missing == parsed_count;
-    attempt.finish(complete || partial);
+    let Some(rows) = read_listing(cat, page, arg, ct).await? else {
+        return Ok(false);
+    };
+    let mut batch = Batch::default();
+    batch.add(cat, rows, ct).await;
+    batch.resolve(page, arg, ct).await?;
+    let complete = batch.results().all(|(_, ok)| ok);
     Ok(complete)
 }
 
@@ -751,19 +731,70 @@ pub async fn parse(page: i32) -> String {
 }
 
 async fn parse_response(page: i32) -> (StatusCode, String) {
-    common::parse_categories(
-        TRACKER_NAME,
-        &PARSE_LOCK,
-        page,
-        categories::ids(),
-        "",
-        |cat, page, ct| async move {
-            let result = parse_page(&cat, page, None, &ct).await;
+    let mut status = StatusCode::OK;
+    let body = trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async {
+        let start = Instant::now();
+        let ct = trackers::app_stopping();
+        let mut batch = Batch::default();
+        let mut results = HashMap::new();
+        let mut log = String::new();
+        parser_log::write(TRACKER_NAME, format!("Starting parse page={page}"));
+
+        for cat in categories::ids() {
+            let listing = read_listing(cat, page, None, &ct).await;
             trackers::note_request(TRACKER_NAME);
-            result
-        },
-    )
-    .await
+            match listing {
+                Ok(Some(rows)) => batch.add(cat, rows, &ct).await,
+                Ok(None) => {
+                    results.insert(cat, false);
+                }
+                Err(error) => {
+                    status = StatusCode::SERVICE_UNAVAILABLE;
+                    let line = format!("{cat} - {page} / {error}");
+                    parser_log::write(TRACKER_NAME, &line);
+                    log.push_str(&format!("{line}\n"));
+                    break;
+                }
+            }
+        }
+
+        // Do not start a second request stream after a listing refusal.
+        if status != StatusCode::SERVICE_UNAVAILABLE {
+            if let Err(error) = batch.resolve(page, None, &ct).await {
+                status = StatusCode::SERVICE_UNAVAILABLE;
+                parser_log::write(TRACKER_NAME, error.to_string());
+                log.push_str(&format!("error: {error}\n"));
+            }
+        }
+        results.extend(batch.results());
+        let mut succeeded = 0;
+        for cat in categories::ids() {
+            match results.get(cat) {
+                Some(true) => {
+                    succeeded += 1;
+                    log.push_str(&format!("{cat} - {page}\n"));
+                }
+                Some(false) => {
+                    if status == StatusCode::OK {
+                        status = StatusCode::BAD_GATEWAY;
+                    }
+                    log.push_str(&format!("{cat} - {page} / False\n"));
+                }
+                None => {}
+            }
+        }
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "Parse finished: {succeeded}/{} categories processed in {}s",
+                categories::MAP.len(),
+                common::took(start)
+            ),
+        );
+        log
+    })
+    .await;
+    (status, body)
 }
 
 /// Build the nested task map: every category × year (current year down to 1990), pages
@@ -866,6 +897,12 @@ fn find_slot<'a>(
 }
 
 pub fn parse_all_task() -> String {
+    if !trackers::is_tracker_disabled(TRACKER_NAME) {
+        if let Some(reason) = quota::blocked(&conf().Kinozal.host, true) {
+            trackers::log_parse_skipped(TRACKER_NAME, &reason);
+            return reason;
+        }
+    }
     trackers::run_parse_all_task_in_background(TRACKER_NAME, &CLUSTER, |ct| async move {
         let cycle_path = cycle::cycle_path_for_tracker(TRACKER_NAME);
         let run = async {

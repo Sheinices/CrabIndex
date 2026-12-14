@@ -342,7 +342,7 @@ pub fn flatten_task_parse_value(v: &serde_json::Value) -> Vec<TaskParse> {
 }
 
 fn confirmed_only(slug: &str) -> bool {
-    matches!(slug, "rutracker" | "toloka")
+    matches!(slug, "anibelka" | "rutracker" | "toloka")
 }
 
 /// (cycle, pending, mapCount) from disk.

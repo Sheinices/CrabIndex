@@ -121,6 +121,34 @@ pub fn prune_pages_beyond_max(tasks: &mut Vec<TaskParse>, max_page: i32) -> i32 
     crate::common::prune_pages_beyond_max(tasks, max_page)
 }
 
+/// phpBB uses the same page wrapper for listings and error messages. A bare
+/// pagecontent element is not enough evidence to discard the rest of a queue.
+pub(super) fn listing_for_section(body: &str, section: &str) -> Option<Vec<AnibelkaListingItem>> {
+    let canonical = rx::group_i(
+        body,
+        r#"<link\b(?=[^>]*\srel=["']canonical["'])[^>]*\shref=["']([^"']+)["']"#,
+        1,
+    );
+    if !canonical.is_empty() {
+        let id = rx::group_i(&canonical, r"(?:^|/)viewforum\.php\?f=(\d+)(?:[&#]|$)", 1);
+        if id != section {
+            return None;
+        }
+    }
+
+    let items = parse_listing_html(body);
+    if !items.is_empty() {
+        return Some(items);
+    }
+    let empty_forum = body.contains("id=\"pagecontent\"")
+        && (rx::is_match(body, ROW_TOPIC_RE)
+            || rx::is_match_i(
+                body,
+                r"в этом форуме (?:пока )?нет тем|нет тем для отображения|there are no topics",
+            ));
+    empty_forum.then_some(items)
+}
+
 pub fn parse_listing_html(body: &str) -> Vec<AnibelkaListingItem> {
     let mut out = Vec::new();
     if util::is_blank(body) {
@@ -300,4 +328,20 @@ fn clean_text(s: &str) -> String {
     let s = rx::replace(s, STRIP_TAGS_RE, "");
     let s = util::html_decode(&s);
     rx::replace(&s, WHITESPACE_RE, " ").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::listing_for_section;
+
+    #[test]
+    fn forum_identity_and_empty_state_are_required_before_pruning() {
+        let page = include_str!("../../tests/fixtures/Anibelka/forum_f32.html");
+        assert!(!listing_for_section(page, "32").unwrap().is_empty());
+        assert!(listing_for_section(page, "33").is_none());
+        let wrapper = r#"<div id="pagecontent">"#;
+        assert!(listing_for_section(wrapper, "32").is_none());
+        let empty = format!("{wrapper}В этом форуме нет тем</div>");
+        assert!(listing_for_section(&empty, "32").unwrap().is_empty());
+    }
 }

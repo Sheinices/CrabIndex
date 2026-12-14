@@ -186,6 +186,8 @@ async fn fast_path_serves_page_with_forwarded_headers() {
 
     let hdrs = vec![
         ("Accept".to_string(), "text/html".to_string()),
+        ("x-requested-with".to_string(), "XMLHttpRequest".to_string()),
+        ("X-Requested-With".to_string(), "ignored".to_string()),
         ("Cookie".to_string(), "no".to_string()),
     ];
     let got = fetch_async(
@@ -201,7 +203,11 @@ async fn fast_path_serves_page_with_forwarded_headers() {
     assert_eq!(call["cookies"], "uid=1");
     assert_eq!(
         call["headers"],
-        json!({"Referer":"https://ref/","Accept":"text/html"})
+        json!({
+            "Referer": "https://ref/",
+            "Accept": "text/html",
+            "X-Requested-With": "XMLHttpRequest"
+        })
     );
     assert_eq!(call["impersonate"], "chrome136");
 }

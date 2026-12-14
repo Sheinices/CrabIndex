@@ -450,7 +450,7 @@ pub fn header_ci<'a>(map: &'a IndexMap<String, String>, key: &str) -> Option<&'a
         .map(|(_, v)| v)
 }
 
-/// Referer + extra GET headers for cffetch (Referer / Accept / Accept-Language only).
+/// Forward the Referer, content negotiation and the fixed AJAX marker used by Kinozal.
 /// Cookie and User-Agent stay on their own fields so the TLS path is not overwritten.
 pub fn extra_browser_headers(
     referer: Option<&str>,
@@ -465,6 +465,10 @@ pub fn extra_browser_headers(
             continue;
         }
         let key = name.trim();
+        if key.eq_ignore_ascii_case("X-Requested-With") && val == "XMLHttpRequest" {
+            ci_set(&mut headers, "X-Requested-With", val.clone());
+            continue;
+        }
         let forwarded = ["Referer", "Accept", "Accept-Language"]
             .iter()
             .any(|h| key.eq_ignore_ascii_case(h));

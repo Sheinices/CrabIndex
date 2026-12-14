@@ -298,34 +298,115 @@ pub fn parse_info_hash(html: Option<&str>) -> Option<String> {
         .then(|| first.clone())
 }
 
-/// A details page can contain recommendations and comments. Only accept the
-/// hash on the requested release's own download control or its adjacent magnet.
-pub(super) fn release_hash(html: &str, id: i32) -> Option<String> {
-    if !is_logged_in(html) || html.contains("t_peer") {
-        return None;
+fn is_release_download(base: &url::Url, href: &str, id: i32) -> bool {
+    let Ok(link) = base.join(&crab_core::util::html_decode(href)) else {
+        return false;
+    };
+    if id <= 0
+        || link.path() != "/download.php"
+        || !link.username().is_empty()
+        || link.password().is_some()
+        || link.scheme() != base.scheme()
+        || link.port() != base.port()
+    {
+        return false;
     }
+    let Some(host) = base.host_str() else {
+        return false;
+    };
+    if link.host_str() != Some(host)
+        && link.host_str().and_then(|s| s.strip_prefix("dl.")) != Some(host)
+    {
+        return false;
+    }
+    let mut ids = link
+        .query_pairs()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("id"));
+    let Some((_, value)) = ids.next() else {
+        return false;
+    };
+    ids.next().is_none() && value == id.to_string()
+}
+
+/// The page can contain recommendations and comments. Only accept a hash on
+/// this release's own download control or its immediately adjacent magnet.
+pub(super) fn release_hash(html: &str, host: &str, id: i32) -> Result<String, &'static str> {
     let clean = without_scripts(html);
+    if !is_logged_in(&clean) {
+        return Err("no-login-marker");
+    }
+    if clean.contains("t_peer") {
+        return Err("listing");
+    }
+    let canonical = rx::group_i(
+        &clean,
+        r#"<link\b(?=[^>]*\srel\s*=\s*["']canonical["'])[^>]*\shref\s*=\s*["']([^"']+)["']"#,
+        1,
+    );
+    if !canonical.is_empty() && try_get_details_id(&canonical) != Some(id) {
+        return Err("wrong-release");
+    }
+    let base = url::Url::parse(host).map_err(|_| "invalid-host")?;
     let controls = rx::all_groups_i(
         &clean,
-        r#"(?s)<a\b[^>]*\shref\s*=\s*["']/?download\.php\?id=(\d+)["'][^>]*>.*?</a>(?:\s*<a\b[^>]*\shref\s*=\s*["']magnet:\?[^"']+["'][^>]*>)?"#,
+        r#"(?s)<a\b[^>]*\shref\s*=\s*["']([^"']*download\.php\?[^"']+)["'][^>]*>.*?</a>(?:\s*<a\b[^>]*\shref\s*=\s*["']magnet:\?[^"']+["'][^>]*>)?"#,
     );
-    let control = controls.iter().find(|c| c[1].parse::<i32>() == Ok(id))?;
-    parse_info_hash(Some(&control[0]))
+    let mut candidates = Vec::new();
+    for control in controls {
+        if is_release_download(&base, &control[1], id) {
+            // The download URL itself may contain unrelated query parameters.
+            candidates.push(control[0].replacen(&control[1], "", 1));
+        }
+    }
+    if candidates.is_empty() {
+        return Err("no-matching-download");
+    }
+    parse_info_hash(Some(&candidates.join(" "))).ok_or("no-unique-hash")
+}
+
+fn daily_limit_in_text(text: &str) -> Option<u32> {
+    let limit = rx::group_i(
+        text,
+        r"\bвам\s+доступно\s+к\s+[^0-9\r\n]{1,60}([0-9]{1,6})\s+раздач(?:а|и|у)?\s+в\s+сутки\b",
+        1,
+    );
+    limit.parse().ok()
+}
+
+pub(super) fn daily_limit(html: &str) -> Option<u32> {
+    let text = visible_text(&without_scripts(&details_text(html)));
+    daily_limit_in_text(&text)
 }
 
 fn explicit_error(text: &str) -> Option<&'static str> {
     if rx::is_match_i(
         text,
-        r"авторизуйтесь|войдите на сайт|не авторизованы|необходимо войти|login required",
+        concat!(
+            r"авторизуйтесь|войдите на сайт|не авторизованы|необходимо войти|",
+            r"требуется авторизация|только для зарегистрированных|login required|please log in",
+        ),
     ) {
         Some("login")
+    } else if daily_limit_in_text(text).is_some() {
+        Some("daily-limit")
     } else if rx::is_match_i(
         text,
-        r"доступ (?:закрыт|запрещ[её]н)|нет доступа|превышен лимит|слишком много запросов|access denied|too many requests",
+        concat!(
+            r"доступ (?:закрыт|ограничен|запрещ[её]н)|нет (?:доступа|прав)|недостаточно прав|",
+            r"превышен лимит|лимит (?:скачиваний|запросов)|слишком много запросов|",
+            r"access denied|too many requests|forbidden",
+        ),
     ) {
         Some("refused")
-    } else if rx::is_match_i(text, r"(?:торрент[\s-]*файл|раздача|торрент)\s+не найдена?")
-    {
+    } else if rx::is_match_i(
+        text,
+        r"only ajax requests|ajax request required|только ajax[\s-]*запрос",
+    ) {
+        Some("ajax-required")
+    } else if rx::is_match_i(
+        text,
+        r"(?:торрент[\s-]*файл|раздача|торрент)\s+(?:не найдена?|удал[её]на?)",
+    ) {
         Some("not-found")
     } else {
         None
@@ -347,6 +428,50 @@ pub(super) fn hash_failure_kind(html: &str) -> &'static str {
     } else {
         "unknown"
     }
+}
+
+/// Never include upstream text, attribute values, URLs or tokens in cron output.
+pub(super) fn hash_reply_shape(html: &str) -> String {
+    let decoded = details_text(html);
+    let clean = without_scripts(&decoded);
+    let text = visible_text(&clean);
+    let shape = if rx::is_match_i(&clean, r"<form\b") {
+        "form"
+    } else if rx::is_match_i(&clean, r"<(?:ul|li|ol)\b") {
+        "list"
+    } else if rx::is_match_i(&clean, r"<[a-z]\w*\b") {
+        "html"
+    } else if clean.trim_start().starts_with(['{', '[']) {
+        "json-like"
+    } else {
+        "text"
+    };
+    let mut markers = Vec::new();
+    for (pattern, marker) in [
+        (r"ошибк|error|неверн|invalid", "error"),
+        (r"ajax|xmlhttprequest", "ajax"),
+        (r"referer|referrer", "referer"),
+        (r"авторизац|регистрац|вход|войти|login|account", "account"),
+        (r"сесси|session|cookie", "session"),
+        (r"запрос|request", "request"),
+        (r"лимит|огранич|limit|превыш", "limit"),
+        (r"скача|загруз|download", "download"),
+        (r"х[еэ]ш|hash|btih", "hash"),
+        (r"магнет|magnet", "magnet"),
+        (r"торрент|раздач|torrent", "torrent"),
+    ] {
+        if rx::is_match_i(&text, pattern) {
+            markers.push(marker);
+        }
+    }
+    if markers.is_empty() {
+        markers.push("none");
+    }
+    format!(
+        "shape={shape} visible={} markers={}",
+        text.trim().chars().count(),
+        markers.join(",")
+    )
 }
 
 pub fn is_logged_in(html: &str) -> bool {
@@ -614,6 +739,21 @@ pub fn should_skip_hash_fetch(cached: &TorrentDetails, parsed: &TorrentDetails) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn account_quota_takes_precedence_over_hashes_and_handles_markup() {
+        let body = "Вам доступно к просмотру лишь <b>100</b> раздач в сутки.";
+        assert_eq!(daily_limit(body), Some(100));
+        assert_eq!(hash_failure_kind(body), "daily-limit");
+        assert!(parse_info_hash(Some(&format!("{body} Инфо хеш: {HASH}"))).is_none());
+        assert_eq!(
+            daily_limit("Вам доступно к просмотру 0 раздач в сутки"),
+            Some(0)
+        );
+        assert_eq!(daily_limit(&format!("<script>{body}</script>")), None);
+        assert_eq!(daily_limit("Всего 100 раздач в сутки"), None);
+        assert_eq!(daily_limit("Вам доступно к просмотру 100 файлов"), None);
+    }
+
     const HASH: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
 
     #[test]
@@ -646,10 +786,61 @@ mod tests {
             <a href="/download.php?id=42">download</a>
             <p>comments</p><a href="magnet:?xt=urn:btih:{HASH}">comment</a>"#
         );
-        assert_eq!(release_hash(&html, 41230), Some(HASH.to_ascii_lowercase()));
-        assert_eq!(release_hash(&html, 4123), None);
-        assert_eq!(release_hash(&html, 42), None);
-        assert_eq!(release_hash(&html.replace("Выход", "Вход"), 41230), None);
+        let host = "https://kinozal.test";
+        assert_eq!(
+            release_hash(&html, host, 41230),
+            Ok(HASH.to_ascii_lowercase())
+        );
+        assert!(release_hash(&html, host, 4123).is_err());
+        assert!(release_hash(&html, host, 42).is_err());
+        assert!(release_hash(&html.replace("Выход", "Вход"), host, 41230).is_err());
+    }
+
+    #[test]
+    fn absolute_download_links_are_scoped_to_the_source_and_exact_id() {
+        let host = "https://kinozal.test";
+        let card =
+            |href: &str| format!(r#"<a>Выход</a><a data-infohash="{HASH}" href="{href}">file</a>"#);
+        for href in [
+            "https://dl.kinozal.test/download.php?type=1&amp;id=42",
+            "//kinozal.test/download.php?id=42&amp;passkey=private",
+            "./download.php?id=42",
+        ] {
+            assert_eq!(release_hash(&card(href), host, 42).as_deref(), Ok(HASH));
+        }
+        for href in [
+            "https://unrelated.test/download.php?id=42",
+            "https://dl.kinozal.test.evil.test/download.php?id=42",
+            "https://user@kinozal.test/download.php?id=42",
+            "https://kinozal.test:1999/download.php?id=42",
+            "/download.php?id=42&amp;id=43",
+            "/download.php?id=420",
+            "/download.php?url=download.php?id=42",
+        ] {
+            assert!(release_hash(&card(href), host, 42).is_err(), "{href}");
+        }
+        let card = card("/download.php?id=42");
+        let unrelated = format!(r#"<link rel="canonical" href="/details.php?id=43">{card}"#);
+        assert_eq!(release_hash(&unrelated, host, 42), Err("wrong-release"));
+        let conflicting = card.clone() + &card.replace(HASH, &"0".repeat(40));
+        assert!(release_hash(&conflicting, host, 42).is_err());
+    }
+
+    #[test]
+    fn diagnostics_use_fixed_markers_only() {
+        let html = r#"<li data-user="private">Ошибка запроса. Cookie secret=abcdef</li>
+            <script>login(account)</script>"#;
+        let diag = hash_reply_shape(html);
+        assert!(diag.contains("shape=list"));
+        assert!(diag.contains("markers=error,session,request"));
+        for private in ["private", "secret", "abcdef", "Ошибка", "account"] {
+            assert!(!diag.contains(private));
+        }
+        assert_eq!(
+            hash_failure_kind("Only AJAX requests are supported"),
+            "ajax-required"
+        );
+        assert_eq!(hash_failure_kind("Лимит скачиваний исчерпан"), "refused");
     }
 
     #[test]

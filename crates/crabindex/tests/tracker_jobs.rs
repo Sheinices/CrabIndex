@@ -405,6 +405,8 @@ async fn kinozal_stops_repeated_unknown_replies_and_recovers_from_release_contro
     assert_eq!(status, 503);
     assert!(log.contains("repeated=3"));
     assert!(log.contains("bytes=117 kind=unknown"));
+    assert!(log.contains("control=no-matching-download"));
+    assert!(log.contains("shape=text visible=13 markers=none"));
     assert!(!log.contains("private-token"));
     assert_eq!(calls.load(SeqCst), 3);
     assert_eq!(details.load(SeqCst), 3);
@@ -419,6 +421,93 @@ async fn kinozal_stops_repeated_unknown_replies_and_recovers_from_release_contro
     assert_eq!(cron(&api, path).await.0, 200);
     assert_eq!(calls.load(SeqCst), 9);
     assert_eq!(details.load(SeqCst), 8);
+}
+
+#[tokio::test]
+async fn kinozal_uses_quota_for_new_ids_first_and_pauses_all_detail_jobs() {
+    let _dir = TestDir::enter().await;
+    let phase = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let browsed = Arc::new(AtomicUsize::new(0));
+    let source = Router::new()
+        .route(
+            "/browse.php",
+            get({
+                let phase = phase.clone();
+                let browsed = browsed.clone();
+                move |Query(q): Query<HashMap<String, String>>| async move {
+                    browsed.fetch_add(1, SeqCst);
+                    let update = phase.load(SeqCst) != 0;
+                    let (id, day, size) = match q["c"].as_str() {
+                        "8" => (7100, 3, if update { 2 } else { 1 }),
+                        "6" if update => (7110, 1, 1),
+                        "15" if update => (7120, 2, 1),
+                        _ => {
+                            return windows_1251(
+                                "<title>Кинозал</title><a>Выход</a>Нет активных раздач",
+                            );
+                        }
+                    };
+                    windows_1251(&format!(
+                        r#"<title>Кинозал</title><a>Выход</a><table class="t_peer">
+                        <tr class="bg"><td class="nam">
+                        <a href="/details.php?id={id}" class="r0">Фильм {id} / Release {id} / 2026 / HD</a></td>
+                        <td class="s">{size} ГБ</td><td class="sl_s">18</td>
+                        <td class="sl_p">1</td><td class="s">0{day}.02.2026 в 10:30</td></tr></table>"#
+                    ))
+                }
+            }),
+        )
+        .route(
+            "/get_srv_details.php",
+            get({
+                let calls = calls.clone();
+                move |Query(q): Query<HashMap<String, String>>| async move {
+                    let id = q["id"].parse::<i32>().unwrap();
+                    calls.lock().await.push(id);
+                    if id == 7110 {
+                        return windows_1251(
+                            "private-account. Вам доступно к просмотру лишь 100 раздач в сутки.",
+                        );
+                    }
+                    windows_1251(&format!("Инфо хеш: {id:040x}"))
+                }
+            }),
+        );
+    let mut config = AppOptions::default();
+    let host = serve(source).await;
+    config.Kinozal.host = host.clone();
+    config.Kinozal.cookie = Some("session=test".into());
+    config.Kinozal.reqMinute = -1;
+    set_current(config);
+
+    let api = crab_trackers_a::kinozal::router();
+    let path = "kinozal/parse?page=1";
+    assert_eq!(cron(&api, path).await.0, 200);
+    phase.store(1, SeqCst);
+    let (status, log) = cron(&api, path).await;
+    assert_eq!(status, 503);
+    assert!(log.contains("kind=daily-limit limit=100"));
+    assert!(!log.contains("private-account"));
+    assert!(log.contains("15 - 1\n"));
+    assert!(log.contains("8 - 1 / False"));
+    assert_eq!(*calls.lock().await, [7100, 7120, 7110]);
+    assert_eq!(parse_status::snapshot()["kinozal"].consecutive_failures, 0);
+
+    let pause = std::fs::read_to_string("Data/temp/kinozal-quota.json").unwrap();
+    assert!(!pause.contains("private-account"));
+    assert!(!pause.contains("session=test"));
+    assert!(crab_trackers_a::kinozal::last_quota(&host).is_some());
+    assert!(crab_trackers_a::kinozal::last_quota("https://example.org").is_none());
+    let before = browsed.load(SeqCst);
+    let (_, log) = cron(&api, "kinozal/parsealltask").await;
+    assert!(log.contains("daily-limit"));
+    assert_eq!(browsed.load(SeqCst), before);
+    let (status, log) = cron(&api, path).await;
+    assert_eq!(status, 503);
+    assert!(log.contains("15 - 1\n"));
+    assert!(browsed.load(SeqCst) > before);
+    assert_eq!(*calls.lock().await, [7100, 7120, 7110]);
 }
 
 const TORRENT: &[u8] = b"d4:infod6:lengthi12e4:name4:testee";
@@ -606,4 +695,196 @@ async fn broken_torrent_responses_do_not_generate_hundreds_of_downloads() {
     let result = cron(&api, "anistar/parse?limit_page=1").await;
     assert_eq!(result, (503, "unavailable".into()));
     assert_eq!(attempts.load(SeqCst), 3);
+}
+
+#[tokio::test]
+async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
+    let _dir = TestDir::enter().await;
+    let listings = Arc::new(AtomicUsize::new(0));
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(AtomicUsize::new(0));
+    let source = Router::new()
+        .route(
+            "/viewforum.php",
+            get({
+                let listings = listings.clone();
+                let mode = mode.clone();
+                move |Query(query): Query<HashMap<String, String>>| async move {
+                    listings.fetch_add(1, SeqCst);
+                    if mode.load(SeqCst) == 0 {
+                        return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "2")],
+                            "General Error SQL ERROR [ mysqli ] private-database is marked as crashed"
+                        ).into_response();
+                    }
+                    if mode.load(SeqCst) == 2 && query["f"] == "33" {
+                        return "General Error SQL ERROR [ mysqli ] private-database".into_response();
+                    }
+                    r#"<a href="./viewtopic.php?t=10" class="topictitle">[TV] Тест / Test [2026]</a>
+                       <a href="./viewtopic.php?t=11" class="topictitle">[TV] Другой / Another [2026]</a>"#
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/viewtopic.php",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                format!(r#"<a href="./download/file.php?id={}" tooltip="Скачать торрент">file</a>"#, q["t"])
+            }),
+        )
+        .route(
+            "/download/file.php",
+            get({
+                let downloads = downloads.clone();
+                move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                    assert!(headers.get("cookie").is_none());
+                    if downloads.fetch_add(1, SeqCst) == 1 {
+                        assert_eq!(q["id"], "11");
+                        return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "0")]).into_response();
+                    }
+                    TORRENT.into_response()
+                }
+            }),
+        );
+    let mut config = AppOptions::default();
+    let upstream = serve(source).await;
+    config.Anibelka.alias = Some(upstream.clone());
+    config.Anibelka.reqMinute = -1;
+    set_current(config);
+    let api = crab_trackers_d::anibelka::router();
+    let path = cycle::task_parse_path_for_tracker("anibelka");
+    let mut tasks = TaskMap::new();
+    // The old cycle could mark an outage as a completed page after three attempts.
+    let legacy = cycle::create_cycle("legacy", 2);
+    let mut skipped = TaskParse::new(0);
+    cycle::mark_done_in_cycle(&mut skipped, &legacy);
+    let mut pending = TaskParse::new(1);
+    pending.parseAllFailCount = 2;
+    tasks.insert("32".into(), vec![skipped, pending]);
+    cycle::write_json_atomic(&path, &tasks).unwrap();
+    cycle::save_state(&cycle::cycle_path_for_tracker("anibelka"), &legacy);
+    assert_eq!(cycle::read_cycle_progress("anibelka").1, 2);
+
+    let (status, body) = cron(&api, "anibelka/parse").await;
+    assert_eq!(status, 503);
+    assert!(body.contains("HTTP 503 (phpBB SQL error)"));
+    assert!(!body.contains("private-database"));
+    let pause = crab_trackers_d::anibelka::last_refusal(&upstream).unwrap();
+    let saved = std::fs::read_to_string("Data/temp/anibelka-source-pause.json").unwrap();
+    assert!(saved.contains("503") && !saved.contains("private-database"));
+    assert_eq!(cron(&api, "anibelka/parselatest").await.0, 503);
+    for job in ["anibelka/parsealltask", "anibelka/updatetasksparse"] {
+        assert_eq!(cron(&api, job).await.0, 200);
+        wait_for_jobs().await;
+    }
+    assert_eq!(listings.load(SeqCst), 1);
+    assert_eq!(parse_status::snapshot()["anibelka"].consecutive_failures, 1);
+    let queue: TaskMap = trackers::read_json_file(&path).unwrap();
+    assert!(queue["32"].iter().all(|s| s.parseAllFailCount == 0));
+    let (active, pending, _) = cycle::read_cycle_progress("anibelka");
+    assert_eq!(pending, 2);
+    assert!(active.unwrap().ConfirmedPagesOnly);
+
+    mode.store(1, SeqCst);
+    let wait = (pause.until - chrono::Utc::now())
+        .to_std()
+        .unwrap_or_default();
+    tokio::time::sleep(wait + Duration::from_millis(10)).await;
+    let latest = "anibelka/parselatest?pages=1";
+    assert_eq!(cron(&api, latest).await.0, 503);
+    assert_eq!(cycle::read_cycle_progress("anibelka").1, 2);
+    assert_eq!(cron(&api, latest).await.0, 200);
+    assert_eq!(downloads.load(SeqCst), 3);
+    assert_eq!(cycle::read_cycle_progress("anibelka").1, 1);
+    assert!(crab_trackers_d::anibelka::last_refusal(&upstream).is_none());
+
+    // If the second forum fails with HTTP 200, even the first forum's smaller
+    // pager must not truncate the existing queue.
+    mode.store(2, SeqCst);
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(cron(&api, "anibelka/updatetasksparse").await.0, 200);
+    wait_for_jobs().await;
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(cron(&api, latest).await.0, 503);
+    let pause = crab_trackers_d::anibelka::last_refusal(&upstream).unwrap();
+    assert_eq!(pause.reason(), "HTTP 200 (phpBB SQL error)");
+    assert!(pause.until > chrono::Utc::now() + chrono::Duration::minutes(14));
+}
+
+#[tokio::test]
+async fn rutracker_retries_only_the_refused_topic_and_respects_host_limits() {
+    let _dir = TestDir::enter().await;
+    let refused = Arc::new(AtomicUsize::new(0));
+    let healthy = Arc::new(AtomicUsize::new(0));
+    let listings = Arc::new(AtomicUsize::new(0));
+    let source = Router::new()
+        .route(
+            "/forum/viewforum.php",
+            get({
+                let listings = listings.clone();
+                move || async move {
+                    let blocked = if listings.fetch_add(1, SeqCst) < 2 { 41 } else { 43 };
+                    let mut html = String::new();
+                    for id in [blocked, 42] {
+                        html.push_str(&format!(
+                            r#"<div class="torTopic"><a id="tt-{id}" href="viewtopic.php?t={id}">Сериал / Series / Сезон: 1 (Director) [2026, WEB-DL]</a>
+                            <p>2026-11-02 13:45</p><a class="dl-stub">9 GB</a></div>"#
+                        ));
+                    }
+                    html
+                }
+            }),
+        )
+        .route(
+            "/forum/viewtopic.php",
+            get({
+                let refused = refused.clone();
+                let healthy = healthy.clone();
+                move |Query(q): Query<HashMap<String, String>>| async move {
+                    match q["t"].as_str() {
+                        "41" => {
+                            refused.fetch_add(1, SeqCst);
+                            StatusCode::FORBIDDEN.into_response()
+                        }
+                        "42" => {
+                            healthy.fetch_add(1, SeqCst);
+                            r#"<a href="magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233" class="magnet-link">download</a>"#
+                                .into_response()
+                        }
+                        _ => (StatusCode::FORBIDDEN, [("retry-after", "30")]).into_response(),
+                    }
+                }
+            }),
+        );
+    let mut config = AppOptions::default();
+    config.Rutracker.alias = Some(serve(source).await);
+    config.Rutracker.reqMinute = -1;
+    config.Rutracker.topicFetchAttempts = 5;
+    set_current(config);
+    let path = cycle::task_parse_path_for_tracker("rutracker");
+    let mut tasks = TaskMap::new();
+    tasks.insert("842".into(), vec![TaskParse::new(1)]);
+    cycle::write_json_atomic(&path, &tasks).unwrap();
+    let api = crab_trackers_b::rutracker::router();
+
+    assert_eq!(cron(&api, "rutracker/parsealltask").await.0, 200);
+    wait_for_jobs().await;
+    assert_eq!(cycle::read_cycle_progress("rutracker").1, 1);
+    let queue: TaskMap = trackers::read_json_file(&path).unwrap();
+    let slot = &queue["842"][0];
+    assert!(slot.parseAllDeferredAt.is_some());
+    assert_eq!(slot.parseAllFailCount, 0);
+
+    let latest = "rutracker/parselatest?pages=1";
+    assert_eq!(cron(&api, latest).await.0, 502);
+    assert_eq!(refused.load(SeqCst), 1);
+    assert_eq!(healthy.load(SeqCst), 1);
+    let key = crab_core::fdb::key_for_torrent("Сериал", "Series");
+    let db = crab_core::fdb::open_read(&key, false, false);
+    assert!(db.contains_key("https://rutracker.org/forum/viewtopic.php?t=42"));
+    assert!(!db.contains_key("https://rutracker.org/forum/viewtopic.php?t=41"));
+
+    assert_eq!(cron(&api, latest).await.0, 503);
+    assert_eq!(cron(&api, latest).await.0, 503);
+    assert_eq!(listings.load(SeqCst), 3);
+    assert_eq!(cycle::read_cycle_progress("rutracker").1, 1);
 }
