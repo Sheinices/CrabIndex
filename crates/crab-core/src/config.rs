@@ -512,6 +512,10 @@ pub fn is_valid_admin_token(token: &str) -> bool {
 pub struct AppOptions {
     pub listenip: String,
     pub listenport: u16,
+    /// Additional trusted reverse proxy IPs or CIDRs (loopback is always trusted).
+    pub trustedProxies: Vec<String>,
+    /// Client IP header trusted from `trustedProxies`: `xff` (default), `x-real-ip`, or `cloudflare`.
+    pub clientIpHeader: String,
     pub apikey: Option<String>,
     /// Admin panel password; also the access key for /dev/, /cron/ and /jsondb from outside the LAN.
     pub devkey: Option<String>,
@@ -624,6 +628,8 @@ impl Default for AppOptions {
         AppOptions {
             listenip: "any".into(),
             listenport: 9117,
+            trustedProxies: vec![],
+            clientIpHeader: "xff".into(),
             apikey: None,
             devkey: None,
             mergeduplicates: true,
@@ -1061,6 +1067,23 @@ fn strip_nulls(v: Value) -> Value {
 /// Atomic write via temp file + rename. A symlinked target (Docker: `/app/init.yaml` →
 /// config volume) is written through, so the link survives and the volume gets the change.
 pub fn write_atomically(path: &str, content: &str) -> std::io::Result<()> {
+    write_atomically_with_mode(path, content, None)
+}
+
+/// Atomic write that always restricts permissions to `0600` on Unix (for configs, keys, secrets).
+pub fn write_atomically_private(path: &str, content: &str) -> std::io::Result<()> {
+    write_atomically_with_mode(path, content, Some(0o600))
+}
+
+fn write_atomically_with_mode(
+    path: &str,
+    content: &str,
+    forced_mode: Option<u32>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
     let is_link = std::fs::symlink_metadata(path)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false);
@@ -1076,13 +1099,44 @@ pub fn write_atomically(path: &str, content: &str) -> std::io::Result<()> {
             std::fs::create_dir_all(dir)?;
         }
     }
-    let tmp = format!("{path}.tmp");
-    std::fs::write(&tmp, content)?;
-    // keep the original file mode (e.g. 0600 for a config holding keys)
-    if let Ok(meta) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = format!("{path}.tmp.{}.{seq}", std::process::id());
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    let target_mode = {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = forced_mode.or_else(|| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o777)
+        });
+        if let Some(m) = mode {
+            opts.mode(m);
+        }
+        mode
+    };
+    #[cfg(not(unix))]
+    let _ = forced_mode;
+
+    let mut file = opts.open(&tmp)?;
+    if let Err(e) = file.write_all(content.as_bytes()).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    std::fs::rename(&tmp, path)
+    drop(file);
+    #[cfg(unix)]
+    if let Some(m) = target_mode {
+        use std::os::unix::fs::PermissionsExt;
+        // Override umask when creating private files or preserving an existing mode.
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1278,12 +1332,37 @@ pub fn set_current(c: AppOptions) {
 }
 
 /// Keys whose values are redacted in logs / config API.
-pub const SENSITIVE_KEYS: [&str; 7] = [
-    "apikey", "devkey", "password", "p", "cookie", "token", "username",
+pub const SENSITIVE_KEYS: [&str; 10] = [
+    "apikey",
+    "devkey",
+    "password",
+    "p",
+    "cookie",
+    "token",
+    "username",
+    "telegramToken",
+    "webhookUrl",
+    "syncKey",
 ];
 
 pub fn is_sensitive_key(key: &str) -> bool {
     SENSITIVE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key))
+}
+
+/// Mask `user:pass@` inside URLs such as `http://user:pass@proxy:8080` or `socks5://u:p@host`.
+fn redact_url_userinfo(s: &str) -> Option<String> {
+    if !s.contains("://") || !s.contains('@') {
+        return None;
+    }
+    let mut u = url::Url::parse(s).ok()?;
+    if u.username().is_empty() && u.password().is_none() {
+        return None;
+    }
+    let _ = u.set_username("***");
+    if u.password().is_some() {
+        let _ = u.set_password(Some("***"));
+    }
+    Some(u.into())
 }
 
 /// Redact sensitive values in place (non-empty strings → "***").
@@ -1303,6 +1382,11 @@ pub fn redact_sensitive(v: &mut Value) {
             }
         }
         Value::Array(a) => a.iter_mut().for_each(redact_sensitive),
+        Value::String(s) => {
+            if let Some(masked) = redact_url_userinfo(s) {
+                *s = masked;
+            }
+        }
         _ => {}
     }
 }

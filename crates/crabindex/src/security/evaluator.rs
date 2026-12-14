@@ -6,7 +6,10 @@
 use axum::http::{HeaderMap, Method};
 
 use super::keys::{ApiKeyValidator, DevKeyValidator};
-use super::network::{has_proxy_client_identity_headers, ClientNetworkContext, RequestNetwork};
+use super::network::{
+    has_proxy_client_identity_headers, is_cross_origin_browser_request, ClientNetworkContext,
+    RequestNetwork,
+};
 use super::registry::{is_restricted_admin_path, resolve_policy, AccessPolicy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +60,8 @@ pub fn deny_status(key_configured: bool, method: &Method) -> u16 {
     }
 }
 
-pub fn should_set_private_network_header(network: &ClientNetworkContext, path: &str) -> bool {
-    network.is_trusted_context || !is_restricted_admin_path(path)
+pub fn should_set_private_network_header(_network: &ClientNetworkContext, path: &str) -> bool {
+    !is_restricted_admin_path(path)
 }
 
 pub fn evaluate_path(path: &str, req: &RequestView<'_>, keys: KeyConfig<'_>) -> AccessResult {
@@ -96,7 +99,7 @@ fn evaluate_dev_admin(
     let dev = DevKeyValidator {
         configured: keys.devkey,
     };
-    AccessResult::deny(deny_status(dev.is_configured(), req.method), true)
+    AccessResult::deny(deny_status(dev.is_configured(), req.method), false)
 }
 
 fn is_dev_endpoint_access_allowed(
@@ -116,11 +119,15 @@ fn is_dev_endpoint_access_allowed(
 
 /// LAN / direct localhost. A reverse proxy (loopback or Docker/LAN peer) alone is not enough:
 /// with proxy identity headers present the real client is behind the proxy and needs the DEV key.
+/// Cross-origin browser requests are also denied LAN trust to prevent drive-by CSRF from websites.
 fn is_trusted_lan_client(network: &ClientNetworkContext, headers: &HeaderMap) -> bool {
     if !network.is_direct_local_client {
         return false;
     }
     if network.is_via_local_peer && has_proxy_client_identity_headers(headers) {
+        return false;
+    }
+    if is_cross_origin_browser_request(headers) {
         return false;
     }
     true
@@ -297,6 +304,28 @@ mod tests {
         );
         assert!(!r.is_allowed);
         assert_eq!(r.deny_status_code, 403);
+    }
+
+    #[test]
+    fn cross_origin_browser_request_from_lan_requires_devkey() {
+        let r = eval(
+            DEV_PATH,
+            "127.0.0.1",
+            &[("Origin", "https://evil.com"), ("Host", "127.0.0.1:9117")],
+            Some("secret-dev-key"),
+        );
+        assert!(!r.is_allowed);
+        assert_eq!(r.deny_status_code, 401);
+        assert!(!r.set_private_network_header_on_deny);
+
+        let r = eval(
+            CONFIG_PATH,
+            "192.168.1.50",
+            &[("Sec-Fetch-Site", "cross-site")],
+            Some("secret-dev-key"),
+        );
+        assert!(!r.is_allowed);
+        assert_eq!(r.deny_status_code, 401);
     }
 
     #[test]

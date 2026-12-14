@@ -19,7 +19,7 @@ pub enum AccessPolicy {
 }
 
 static PATH_WHITELIST: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^/(api/v1\.0/conf|sync/)").expect("regex"));
+    Lazy::new(|| Regex::new(r"^/(api/v1\.0/conf/?$|sync/)").expect("regex"));
 
 fn starts_with_ci(s: &str, prefix: &str) -> bool {
     s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())

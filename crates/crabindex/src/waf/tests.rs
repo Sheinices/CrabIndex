@@ -320,7 +320,7 @@ fn admin_domain_lists_and_allowlist_only() {
     );
     assert!(w.remove_rule(ListKind::Blacklist, IpNet::parse("198.51.100.150").unwrap()));
 
-    // the domain whitelist skips UA / trap / rate, but never bans or the IP blacklist
+    // the domain whitelist only overrides domain blocks/allowlist, NEVER UA / trap / rate / bans
     w.upsert_domain(
         DomainKind::Whitelist,
         "friend.example".into(),
@@ -328,17 +328,28 @@ fn admin_domain_lists_and_allowlist_only() {
         None,
         now,
     );
-    assert_eq!(ev(&c, Some("app.friend.example"), "sqlmap"), None);
     assert_eq!(
-        w.evaluate_request(&c, pub1, "/.env", "", Some("friend.example"), None, now),
-        None
+        ev(&c, Some("app.friend.example"), "sqlmap")
+            .unwrap()
+            .reason,
+        Reason::Ua
     );
-    assert_eq!(ev(&c, None, "sqlmap").unwrap().reason, Reason::Ua);
+    w.unban(ip("198.51.100.150"));
+    assert_eq!(
+        w.evaluate_request(&c, pub1, "/.env", "", Some("friend.example"), None, now)
+            .unwrap()
+            .reason,
+        Reason::Trap
+    );
     assert_eq!(
         ev(&c, Some("friend.example"), "Mozilla").unwrap().reason,
         Reason::Ban
     );
     w.unban(ip("198.51.100.150"));
+    // double-encoded and dot-segment trap paths are caught too
+    assert!(trap_hit(&c.trapPaths, "/./wp-admin/index.php"));
+    assert!(trap_hit(&c.trapPaths, "/%252eenv"));
+    assert!(trap_hit(&c.trapPaths, "\\wp-login.php"));
 
     // allowlist-only: foreign domains 403, whitelisted / own host / no Origin pass
     let strict = WafSettings {
@@ -476,6 +487,7 @@ fn bot_rules_order_and_overrides() {
         w.evaluate(&c, Some(ip("127.0.0.1")), "/api", ahrefs, now),
         None
     );
+    // spoofed Origin matching domainWhitelist does NOT bypass bot blocking
     w.upsert_domain(
         DomainKind::Whitelist,
         "bots-friend.example".into(),
@@ -492,8 +504,10 @@ fn bot_rules_order_and_overrides() {
             Some("bots-friend.example"),
             None,
             now
-        ),
-        None
+        )
+        .unwrap()
+        .reason,
+        Reason::Bot
     );
     // the IP blacklist still comes first
     w.upsert_rule(
@@ -925,9 +939,10 @@ async fn admin_api_rules_add_remove_validate_and_protect() {
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
-    // no session → 401
+    // no session (with CSRF header) → 401
     let r = Req::get("/admin/api/waf/rules", me)
         .header("cookie", &format!("{GATE_COOKIE}={gate}"))
+        .header("x-crab-admin", "1")
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
@@ -1096,13 +1111,21 @@ async fn pipeline_domain_blocking() {
         None,
         now,
     );
+    // Spoofed Origin matching domainWhitelist must NOT bypass UA / trap blocking.
     let r = Req::get("/.env", "203.0.113.123")
         .header("origin", "https://pipe-good.example")
         .ua("sqlmap")
         .send()
         .await;
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    assert!(ban_reason("203.0.113.123").is_none());
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(ban_reason("203.0.113.123").as_deref(), Some("ua"));
+    WAF.unban(ip("203.0.113.123"));
+    // Legitimate browser request with whitelisted Origin passes normally.
+    let r = Req::get("/health", "203.0.113.123")
+        .header("origin", "https://pipe-good.example")
+        .send()
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
 }
 
 #[tokio::test]

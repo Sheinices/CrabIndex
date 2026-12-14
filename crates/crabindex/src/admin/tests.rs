@@ -251,7 +251,7 @@ async fn meta_injection() {
 
 #[tokio::test]
 async fn session_endpoint_and_login_flow() {
-    let r = Req::get("/admin/api/session").gate().send().await;
+    let r = Req::get("/admin/api/session").gate().csrf().send().await;
     assert_eq!(r.status(), StatusCode::OK);
     let v = json_body(r).await;
     assert_eq!(v["authenticated"], false);
@@ -277,7 +277,14 @@ async fn session_endpoint_and_login_flow() {
     assert_eq!(json_body(r).await, json!({ "ok": true }));
     let s = cookie_value(&c);
 
-    let v = json_body(Req::get("/admin/api/session").session(&s).send().await).await;
+    let v = json_body(
+        Req::get("/admin/api/session")
+            .session(&s)
+            .csrf()
+            .send()
+            .await,
+    )
+    .await;
     assert_eq!(v["authenticated"], true);
 
     let r = Req::post("/admin/api/logout", "")
@@ -289,7 +296,14 @@ async fn session_endpoint_and_login_flow() {
     assert!(set_cookie(&r, SESSION_COOKIE)
         .unwrap()
         .contains("Max-Age=0"));
-    let v = json_body(Req::get("/admin/api/session").session(&s).send().await).await;
+    let v = json_body(
+        Req::get("/admin/api/session")
+            .session(&s)
+            .csrf()
+            .send()
+            .await,
+    )
+    .await;
     assert_eq!(v["authenticated"], false);
 }
 
@@ -359,18 +373,38 @@ async fn csrf_header_is_required_for_mutations() {
         .await;
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(json_body(r).await["ok"], true);
+    // GET admin API also requires X-Crab-Admin: 1
+    let r = Req::get("/admin/api/session").gate().send().await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
     let r = Req::get("/admin/api/session")
         .gate()
+        .csrf()
         .header("sec-fetch-site", "cross-site")
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // Cross-origin Origin header rejected even without Sec-Fetch-Site, and no CORS headers emitted
     let r = Req::get("/admin/api/session")
         .gate()
+        .csrf()
+        .header("origin", "https://evil.com")
+        .header("host", "127.0.0.1:9117")
+        .send()
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(r.headers().get("access-control-allow-origin").is_none());
+    let r = Req::get("/admin/api/session")
+        .gate()
+        .csrf()
         .header("sec-fetch-site", "same-origin")
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["x-frame-options"], "DENY");
+    assert!(r.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("frame-ancestors 'none'"));
 }
 
 #[tokio::test]
@@ -382,12 +416,13 @@ async fn admin_api_requires_session() {
         "/admin/api/config",
         "/admin/api/cron/rutor/parsealltask",
     ] {
-        let r = Req::get(uri).gate().send().await;
+        let r = Req::get(uri).gate().csrf().send().await;
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{uri}");
         assert_eq!(json_body(r).await, json!({ "error": "unauthorized" }));
     }
     let r = Req::get("/admin/api/overview")
         .session(&"0".repeat(64))
+        .csrf()
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
@@ -398,6 +433,7 @@ async fn api_paths_map_to_existing_handlers() {
     let s = login("198.51.100.40").await;
     let r = Req::get("/admin/api/config/schema")
         .session(&s)
+        .csrf()
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -410,12 +446,13 @@ async fn api_paths_map_to_existing_handlers() {
         .iter()
         .any(|g| g["id"] == "admin"));
 
-    let v = json_body(Req::get("/admin/api/config").session(&s).send().await).await;
+    let v = json_body(Req::get("/admin/api/config").session(&s).csrf().send().await).await;
     assert_eq!(v["data"]["admin"]["token"], TOKEN);
 
     // cron handlers need no devkey from a public peer when reached through the admin API
     let r = Req::get("/admin/api/cron/Rutor/ParseAllTask?Page=2")
         .session(&s)
+        .csrf()
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::OK);
@@ -423,15 +460,24 @@ async fn api_paths_map_to_existing_handlers() {
 
     let r = Req::get("/admin/api/health/background-jobs")
         .session(&s)
+        .csrf()
         .send()
         .await;
     assert_eq!(json_body(r).await["jobs"], json!([]));
 
-    let r = Req::get("/admin/api/nope").session(&s).send().await;
+    let r = Req::get("/admin/api/nope")
+        .session(&s)
+        .csrf()
+        .send()
+        .await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_eq!(json_body(r).await, json!({ "error": "not found" }));
 
-    let r = Req::get("/admin/api/overview").session(&s).send().await;
+    let r = Req::get("/admin/api/overview")
+        .session(&s)
+        .csrf()
+        .send()
+        .await;
     assert_eq!(r.status(), StatusCode::OK);
     let v = json_body(r).await;
     assert_eq!(v["version"], version::VERSION);
@@ -441,7 +487,11 @@ async fn api_paths_map_to_existing_handlers() {
     assert!(v["sync"].is_object() && v["config"].is_object());
     assert!(v["hints"].is_array(), "performance hints array");
 
-    let r = Req::get("/admin/api/logs").session(&s).send().await;
+    let r = Req::get("/admin/api/logs")
+        .session(&s)
+        .csrf()
+        .send()
+        .await;
     assert_eq!(r.status(), StatusCode::OK);
     assert!(json_body(r).await.is_array());
     for bad in [
@@ -450,12 +500,19 @@ async fn api_paths_map_to_existing_handlers() {
         "/admin/api/logs/Cargo.toml",
         "/admin/api/logs/missing.log",
     ] {
-        let r = Req::get(bad).session(&s).send().await;
+        let r = Req::get(bad).session(&s).csrf().send().await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{bad}");
     }
 
     // FileDB change journal: state, validation, clear (the route wins over logs/{file})
-    let v = json_body(Req::get("/admin/api/logs/fdb").session(&s).send().await).await;
+    let v = json_body(
+        Req::get("/admin/api/logs/fdb")
+            .session(&s)
+            .csrf()
+            .send()
+            .await,
+    )
+    .await;
     for k in [
         "enabled",
         "retentionDays",

@@ -114,6 +114,7 @@ export const post = (path, body, opts) => api(path, { ...opts, method: 'POST', b
 export const getSession = () => get('session', { silent401: true })
 export const login = (devkey) => post('login', { devkey }, { silent401: true })
 export const logout = () => post('logout', undefined, { silent401: true })
+export const logoutAll = () => post('logout-all', undefined, { silent401: true })
 
 // --- UI language packs -------------------------------------------------------
 // Runtime translation packs from the server's `Data/lang/*.json`. Public (works before login)
@@ -124,16 +125,16 @@ export const getLang = (opts) => get('lang', { ...opts, silent401: true })
 export const getOverview = (opts) => get('overview', opts)
 export const getBackgroundJobs = (opts) => get('health/background-jobs', opts)
 export const getParseAllStatus = (opts) => get('cron/maintenance/parseallstatus', opts)
-export const resumeParseAll = () => get('cron/maintenance/resumeparseall', { raw: true })
+export const resumeParseAll = () => post('cron/maintenance/resumeparseall', undefined, { raw: true })
 
 // --- Sync ----------------------------------------------------------------------
 export const getSyncPeers = (opts) => get('cron/sync/peers', opts)
 export const getSyncKeys = (opts) => get('cron/sync/keys', opts)
-export const createSyncKey = (name) => get('cron/sync/keys/create', { query: { name } })
-export const revokeSyncKey = (name) => get('cron/sync/keys/revoke', { query: { name } })
-export const enableSyncKey = (name) => get('cron/sync/keys/enable', { query: { name } })
-export const deleteSyncKey = (name) => get('cron/sync/keys/delete', { query: { name } })
-export const startSyncCheck = () => get('cron/sync/check', { raw: true })
+export const createSyncKey = (name) => post('cron/sync/keys/create', undefined, { query: { name } })
+export const revokeSyncKey = (name) => post('cron/sync/keys/revoke', undefined, { query: { name } })
+export const enableSyncKey = (name) => post('cron/sync/keys/enable', undefined, { query: { name } })
+export const deleteSyncKey = (name) => post('cron/sync/keys/delete', undefined, { query: { name } })
+export const startSyncCheck = () => post('cron/sync/check', undefined, { raw: true })
 export const getSyncCheckStatus = (opts) => get('cron/sync/checkstatus', opts)
 
 // --- Health / notifications ------------------------------------------------------
@@ -147,8 +148,8 @@ export const getResources = (opts) => get('resources', opts)
 
 // --- Data quality check (weekly cron, read-only) -----------------------------------
 export const getDataCheck = (opts) => get('dev/checkdatastatus', opts)
-export const runDataCheck = () => get('dev/checkdata', { raw: true })
-export const startFixAll = () => get('dev/fixall')
+export const runDataCheck = () => post('dev/checkdata', undefined, { raw: true })
+export const startFixAll = () => post('dev/fixall')
 
 // --- Trackers ------------------------------------------------------------
 export const runCron = (slug, action, query) =>

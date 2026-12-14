@@ -838,7 +838,7 @@ async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(), Str
         .json(&json!({ "chat_id": chat_id, "text": text, "disable_web_page_preview": true }))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("telegram: {}", e.without_url()))?;
     if r.status().is_success() {
         Ok(())
     } else {
@@ -856,7 +856,7 @@ async fn send_webhook(url: &str, body: &Value) -> Result<(), String> {
         .json(body)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("webhook: {}", e.without_url()))?;
     if r.status().is_success() {
         Ok(())
     } else {

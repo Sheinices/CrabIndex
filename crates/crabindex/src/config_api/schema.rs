@@ -63,8 +63,18 @@ pub const TRACKER_BLOCK_NAMES: [&str; 25] = [
 ];
 
 /// Field names whose values are secrets (case-insensitive).
-pub const SENSITIVE_FIELD_NAMES: [&str; 8] = [
-    "apikey", "devkey", "cookie", "u", "p", "username", "password", "token",
+pub const SENSITIVE_FIELD_NAMES: [&str; 11] = [
+    "apikey",
+    "devkey",
+    "cookie",
+    "u",
+    "p",
+    "username",
+    "password",
+    "token",
+    "telegramToken",
+    "webhookUrl",
+    "syncKey",
 ];
 
 pub fn is_sensitive_field(name: &str) -> bool {
@@ -183,6 +193,8 @@ pub fn get() -> Value {
         group("server", "Сервер", Some("Прослушивание и ключи доступа"), vec![
             fd("listenip", "string", "IP прослушивания", Some("any или конкретный IP")),
             field("listenport", "int", "Порт", Some("1-65535"), F { min: Some(1), max: Some(65535), ..F::default() }),
+            fd("trustedProxies", "stringList", "Доверенные прокси (CIDR)", Some("Дополнительные IP/CIDR reverse proxy (например 172.16.0.0/12 в Docker); loopback доверяется всегда")),
+            field("clientIpHeader", "select", "Заголовок IP от прокси", Some("xff (X-Forwarded-For, по умолчанию), x-real-ip, cloudflare (CF-Connecting-IP)"), enums(&["xff", "x-real-ip", "cloudflare"])),
             field("apikey", "password", "API ключ", Some("Пусто - без проверки"), secret()),
             field("devkey", "password", "Dev ключ", Some("Пароль входа в админ-панель; ключ для /dev/, /cron/, /jsondb из интернета и через туннель"), secret()),
             fd("web", "bool", "Веб-интерфейс", Some("Раздавать сайт и документацию из wwwroot/ (админ-панель включается отдельно: admin.enable)")),
@@ -199,7 +211,7 @@ pub fn get() -> Value {
             fd("syncapi", "string", "Sync API URL", Some("URL удалённого инстанса")),
             field("synctrackers", "stringList", "Sync трекеры", Some("Трекеры для синхронизации с удалённым инстансом"), enums(&slugs)),
             field("disable_trackers", "stringList", "Отключённые трекеры", Some("Трекеры, которые не должны работать на этом инстансе"), enums(&slugs)),
-            fd("syncKey", "string", "Ключ sync", Some("Ключ, выданный сервером синхронизации на его странице Клиенты; уходит заголовком X-CrabIndex-Key")),
+            field("syncKey", "password", "Ключ sync", Some("Ключ, выданный сервером синхронизации на его странице Клиенты; уходит заголовком X-CrabIndex-Key"), secret()),
             fd("syncsport", "bool", "Sync sport", None),
             fd("syncspidr", "bool", "Sync spidr", None),
             field("timeSync", "int", "Интервал sync (мин)", None, min(1)),
@@ -324,7 +336,7 @@ pub fn get() -> Value {
             fd("notify.enable", "bool", "Включить", Some("Отправлять новые и закрытые сигналы")),
             field("notify.telegramToken", "password", "Telegram: токен бота", Some("От @BotFather, вида 123456:ABC…"), secret()),
             fd("notify.telegramChatId", "string", "Telegram: chat id", Some("Id чата или канала, куда пишет бот (узнать: @userinfobot)")),
-            fd("notify.webhookUrl", "string", "Вебхук (URL)", Some("POST JSON {host, at, new, resolved, active}")),
+            field("notify.webhookUrl", "password", "Вебхук (URL)", Some("POST JSON {host, at, new, resolved, active}"), secret()),
             field("notify.cooldownMinutes", "int", "Пауза повтора (мин)", Some("Один и тот же сигнал не повторяется чаще"), min(0)),
         ]),
         group("waf", "WAF", Some("Фильтр запросов: встроенные домены → whitelist → blacklist/баны → домены → User-Agent → ловушки → rate limit. Списки и баны - в разделе WAF (Data/waf.json)"), vec![
@@ -545,6 +557,17 @@ pub fn validate_against_schema(
     }
     if !(1..=8760).contains(&c.admin.sessionHours) {
         errors.push("admin.sessionHours: значение должно быть от 1 до 8760".into());
+    }
+
+    for entry in &c.trustedProxies {
+        let t = entry.trim();
+        if !t.is_empty() && crate::waf::net::IpNet::parse(t).is_none() {
+            errors.push(format!("trustedProxies: некорректный IP/CIDR «{t}»"));
+        }
+    }
+    let ip_hdr = c.clientIpHeader.trim().to_ascii_lowercase();
+    if !ip_hdr.is_empty() && !matches!(ip_hdr.as_str(), "xff" | "x-real-ip" | "cloudflare") {
+        errors.push("clientIpHeader: допустимы xff, x-real-ip или cloudflare".into());
     }
 
     validate_waf(&c.waf, errors, warnings);

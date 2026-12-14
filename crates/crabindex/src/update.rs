@@ -318,23 +318,54 @@ pub async fn apply() -> Result<Value, String> {
     Ok(json!({ "ok": true, "target": release.version }))
 }
 
+fn is_allowed_download_url(raw: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    if u.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = u.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    host == "github.com" || host.ends_with(".githubusercontent.com")
+}
+
 async fn download(url: &str) -> Result<Vec<u8>, String> {
-    let resp = client()
+    if !is_allowed_download_url(url) {
+        return Err(format!("недопустимый URL загрузки: {url}"));
+    }
+    let mut resp = client()
         .get(url)
         .send()
         .await
         .map_err(|e| format!("загрузка {url}: {e}"))?;
+    if !is_allowed_download_url(resp.url().as_str()) {
+        return Err(format!(
+            "редирект загрузки на недоверенный хост: {}",
+            resp.url()
+        ));
+    }
     if !resp.status().is_success() {
         return Err(format!("загрузка {url}: HTTP {}", resp.status().as_u16()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("загрузка {url}: {e}"))?;
-    if bytes.len() > MAX_ARCHIVE_BYTES {
-        return Err("архив слишком большой".into());
+    if let Some(len) = resp.content_length() {
+        if len > MAX_ARCHIVE_BYTES as u64 {
+            return Err("архив слишком большой".into());
+        }
     }
-    Ok(bytes.to_vec())
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("загрузка {url}: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_ARCHIVE_BYTES {
+            return Err("архив слишком большой".into());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// Expected hash for `name` from a `sha256sum` listing (`<hex>  <name>` or `<hex> *<name>`).
@@ -377,6 +408,10 @@ fn install(dir: &Path, archive: &[u8]) -> Result<(), String> {
         let mut tar = tar::Archive::new(gz);
         for entry in tar.entries().map_err(|e| format!("архив: {e}"))? {
             let mut entry = entry.map_err(|e| format!("архив: {e}"))?;
+            let ty = entry.header().entry_type();
+            if !(ty.is_file() || ty.is_dir()) {
+                return Err("архив содержит недопустимый тип записи (ссылка или устройство)".into());
+            }
             // unpack_in refuses absolute paths and `..` components
             entry
                 .unpack_in(&staging)

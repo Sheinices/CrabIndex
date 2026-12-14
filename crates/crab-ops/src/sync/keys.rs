@@ -10,7 +10,9 @@ use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
-use rand::{distributions::Alphanumeric, Rng};
+use rand::distributions::Alphanumeric;
+use rand::rngs::OsRng;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,7 +93,7 @@ pub fn create(name: &str) -> Result<Value, String> {
     if g.iter().any(|k| k.name.eq_ignore_ascii_case(name)) {
         return Err("a key with this name exists".into());
     }
-    let key: String = rand::thread_rng()
+    let key: String = OsRng
         .sample_iter(&Alphanumeric)
         .take(KEY_LEN)
         .map(char::from)
@@ -161,6 +163,10 @@ pub fn key_from_request(headers: &HeaderMap, query: Option<&str>) -> Option<Stri
         .filter(|v| !v.trim().is_empty())
 }
 
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 /// Check a request's key and, when valid, note the use (time and ip).
 pub fn check(headers: &HeaderMap, query: Option<&str>, ip: &str) -> Access {
     let Some(raw) = key_from_request(headers, query) else {
@@ -168,7 +174,13 @@ pub fn check(headers: &HeaderMap, query: Option<&str>, ip: &str) -> Access {
     };
     ensure_loaded();
     let mut g = KEYS.write();
-    match g.iter_mut().find(|k| k.key == raw) {
+    let mut matched: Option<usize> = None;
+    for (idx, k) in g.iter().enumerate() {
+        if ct_eq(k.key.as_bytes(), raw.as_bytes()) {
+            matched = Some(idx);
+        }
+    }
+    match matched.map(|i| &mut g[i]) {
         Some(k) if !k.disabled => {
             k.lastUsedAt = Some(Utc::now());
             if !ip.is_empty() && k.lastIp != ip {
@@ -202,8 +214,7 @@ pub fn save_if_dirty() {
     }
     let g = KEYS.read();
     if let Ok(json) = serde_json::to_string_pretty(&*g) {
-        let _ = std::fs::create_dir_all("Data/temp");
-        let _ = std::fs::write(KEYS_PATH, json);
+        let _ = crab_core::config::write_atomically_private(KEYS_PATH, &json);
     }
 }
 

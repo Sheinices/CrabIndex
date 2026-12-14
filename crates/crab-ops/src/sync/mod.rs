@@ -12,16 +12,17 @@ pub mod cron;
 pub mod keys;
 pub mod peers;
 
-use axum::extract::{ConnectInfo, Query};
+use axum::extract::{ConnectInfo, Extension, Query};
 use axum::http::HeaderMap;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::any;
+use axum::routing::{any, get, post};
 use axum::Router;
 use crab_core::fdb;
 use crab_core::log::{self, cat};
 use crab_core::models::sync::{Collection, Value as SyncValue};
 use crab_core::models::{MasterDbShard, TorrentDetails};
+use crab_core::net::ResolvedClientIp;
 use crab_core::{conf, hooks, time};
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
@@ -79,14 +80,14 @@ pub fn router() -> Router {
         .layer(axum::middleware::from_fn(sync_gate));
     // DevAdmin policy (everything under /cron/), used by the admin panel.
     let cron = Router::new()
-        .route("/cron/sync/peers", any(cron_peers))
+        .route("/cron/sync/peers", get(cron_peers))
         .route("/cron/sync/check", any(cron_check))
-        .route("/cron/sync/checkstatus", any(cron_check_status))
-        .route("/cron/sync/keys", any(cron_keys))
-        .route("/cron/sync/keys/create", any(cron_keys_create))
-        .route("/cron/sync/keys/revoke", any(cron_keys_revoke))
-        .route("/cron/sync/keys/enable", any(cron_keys_enable))
-        .route("/cron/sync/keys/delete", any(cron_keys_delete));
+        .route("/cron/sync/checkstatus", get(cron_check_status))
+        .route("/cron/sync/keys", get(cron_keys))
+        .route("/cron/sync/keys/create", post(cron_keys_create))
+        .route("/cron/sync/keys/revoke", post(cron_keys_revoke))
+        .route("/cron/sync/keys/enable", post(cron_keys_enable))
+        .route("/cron/sync/keys/delete", post(cron_keys_delete));
     sync.merge(cron)
 }
 
@@ -95,7 +96,7 @@ pub fn router() -> Router {
 /// `syncRequireKey` is on.
 async fn sync_gate(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let ip = peers::client_ip(
-        req.headers(),
+        req.extensions().get::<ResolvedClientIp>(),
         req.extensions().get::<ConnectInfo<SocketAddr>>(),
     );
     match keys::check(req.headers(), req.uri().query(), &ip) {
@@ -202,12 +203,16 @@ async fn cron_check_status() -> axum::Json<serde_json::Value> {
 
 /// `[[key, fileTime], ...]` for every bucket: the integrity check on a client compares it with
 /// its own masterDb and refetches or drops buckets that differ.
-async fn fdb_digest(headers: HeaderMap, peer: Option<ConnectInfo<SocketAddr>>) -> Response {
+async fn fdb_digest(
+    headers: HeaderMap,
+    resolved: Option<Extension<ResolvedClientIp>>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+) -> Response {
     if !conf().opensync {
         return axum::Json(json!({ "count": 0, "buckets": [] })).into_response();
     }
     peers::record(
-        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_ip(resolved.as_ref().map(|e| &e.0), peer.as_ref()),
         &peers::client_version(&headers),
         peers::Hit::Digest,
     );
@@ -255,10 +260,11 @@ pub fn served_trackers() -> Vec<String> {
 
 async fn sync_conf(
     headers: HeaderMap,
+    resolved: Option<Extension<ResolvedClientIp>>,
     peer: Option<ConnectInfo<SocketAddr>>,
 ) -> axum::Json<serde_json::Value> {
     peers::record(
-        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_ip(resolved.as_ref().map(|e| &e.0), peer.as_ref()),
         &peers::client_version(&headers),
         peers::Hit::Conf {
             status: peers::client_status(&headers),
@@ -307,12 +313,13 @@ pub fn fdb_key_items(key: &str) -> Vec<serde_json::Value> {
 
 async fn fdb_key(
     headers: HeaderMap,
+    resolved: Option<Extension<ResolvedClientIp>>,
     peer: Option<ConnectInfo<SocketAddr>>,
     q: Query<HashMap<String, String>>,
 ) -> Response {
     let p = Params::from_query(q);
     peers::record(
-        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_ip(resolved.as_ref().map(|e| &e.0), peer.as_ref()),
         &peers::client_version(&headers),
         peers::Hit::Bucket,
     );
@@ -418,6 +425,7 @@ pub fn build_torrents_page(
 
 async fn fdb_torrents(
     headers: HeaderMap,
+    resolved: Option<Extension<ResolvedClientIp>>,
     peer: Option<ConnectInfo<SocketAddr>>,
     q: Query<HashMap<String, String>>,
 ) -> Response {
@@ -426,7 +434,7 @@ async fn fdb_torrents(
     let start = p.i64("start", -1);
     let spidr = p.bool("spidr", false);
     peers::record(
-        &peers::client_ip(&headers, peer.as_ref()),
+        &peers::client_ip(resolved.as_ref().map(|e| &e.0), peer.as_ref()),
         &peers::client_version(&headers),
         peers::Hit::Torrents {
             cursor: time,

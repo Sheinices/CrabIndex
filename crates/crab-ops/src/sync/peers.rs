@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! Sync clients seen by this host. Every `/sync/*` request is attributed to a client by IP
-//! (behind a reverse proxy: `CF-Connecting-IP`, `X-Real-IP`, first `X-Forwarded-For`); CrabIndex
-//! clients also send `X-CrabIndex-Version`. The registry lives in memory and is saved to
-//! `Data/temp/sync_peers.json` by the sync worker so it survives restarts.
+//! Sync clients seen by this host. Every `/sync/*` request is attributed to a client by its
+//! trusted resolved IP (`crab_core::net::ResolvedClientIp`, else TCP peer); CrabIndex clients
+//! also send `X-CrabIndex-Version`. The registry lives in memory (bounded to [`MAX_PEERS`]) and
+//! is saved to `Data/temp/sync_peers.json` by the sync worker so it survives restarts.
 
 use axum::extract::ConnectInfo;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
+use crab_core::net::ResolvedClientIp;
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const PEERS_PATH: &str = "Data/temp/sync_peers.json";
 /// Clients not seen for this long are dropped from the list.
 const KEEP_DAYS: i64 = 30;
+/// Upper bound on tracked peers (evicts oldest anonymous peers first).
+pub const MAX_PEERS: usize = 2_000;
+const EVICT_SLACK: usize = 100;
 pub const VERSION_HEADER: &str = "x-crabindex-version";
 /// Compact JSON the client sends with `/sync/conf`: `{buckets, issues, errors, check, idIndex}`.
 pub const STATUS_HEADER: &str = "x-crabindex-status";
@@ -63,23 +67,14 @@ pub enum Hit {
     Digest,
 }
 
-/// Client address: proxy headers first (the sync host usually sits behind nginx or
-/// Cloudflare), then the socket peer.
-pub fn client_ip(headers: &HeaderMap, peer: Option<&ConnectInfo<SocketAddr>>) -> String {
-    for name in ["cf-connecting-ip", "x-real-ip"] {
-        if let Some(v) = headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            return v.to_string();
-        }
-    }
-    if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = v.split(',').map(str::trim).find(|s| !s.is_empty()) {
-            return first.to_string();
-        }
+/// Trusted client IP resolved by the host pipeline, falling back to the TCP socket peer.
+/// Never blindly trusts unauthenticated proxy headers from untrusted peers.
+pub fn client_ip(
+    resolved: Option<&ResolvedClientIp>,
+    peer: Option<&ConnectInfo<SocketAddr>>,
+) -> String {
+    if let Some(ip) = resolved.and_then(|r| r.0) {
+        return ip.to_string();
     }
     peer.map(|p| p.0.ip().to_string()).unwrap_or_default()
 }
@@ -124,6 +119,22 @@ pub fn client_version(headers: &HeaderMap) -> String {
         .unwrap_or_default()
 }
 
+fn evict_if_needed(g: &mut HashMap<String, Peer>) {
+    if g.len() <= MAX_PEERS + EVICT_SLACK {
+        return;
+    }
+    let excess = g.len().saturating_sub(MAX_PEERS);
+    // Evict oldest anonymous peers first; keep keyed/named clients whenever possible.
+    let mut order: Vec<(bool, DateTime<Utc>, String)> = g
+        .iter()
+        .map(|(k, p)| (!p.name.is_empty(), p.lastSeen, k.clone()))
+        .collect();
+    order.sort();
+    for (_, _, k) in order.into_iter().take(excess) {
+        g.remove(&k);
+    }
+}
+
 pub fn record(ip: &str, version: &str, hit: Hit) {
     if ip.is_empty() {
         return;
@@ -166,6 +177,7 @@ pub fn record(ip: &str, version: &str, hit: Hit) {
         Hit::Bucket => p.lastRefetch = Some(now),
         Hit::Digest => p.lastCheck = Some(now),
     }
+    evict_if_needed(&mut g);
     DIRTY.store(true, Ordering::Relaxed);
 }
 
@@ -200,6 +212,7 @@ pub fn note_name(ip: &str, name: &str) {
                 name: name.to_string(),
             },
         );
+        evict_if_needed(&mut g);
         DIRTY.store(true, Ordering::SeqCst);
     }
 }
@@ -248,18 +261,12 @@ mod tests {
     use axum::http::HeaderValue;
 
     #[test]
-    fn ip_prefers_proxy_headers_then_socket() {
-        let mut h = HeaderMap::new();
+    fn ip_uses_resolved_extension_then_socket() {
         let peer = ConnectInfo("10.0.0.5:4444".parse::<SocketAddr>().unwrap());
-        assert_eq!(client_ip(&h, Some(&peer)), "10.0.0.5");
-        h.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static(" 203.0.113.9 , 10.0.0.1"),
-        );
-        assert_eq!(client_ip(&h, Some(&peer)), "203.0.113.9");
-        h.insert("cf-connecting-ip", HeaderValue::from_static("198.51.100.2"));
-        assert_eq!(client_ip(&h, Some(&peer)), "198.51.100.2");
-        assert_eq!(client_ip(&HeaderMap::new(), None), "");
+        assert_eq!(client_ip(None, Some(&peer)), "10.0.0.5");
+        let resolved = ResolvedClientIp(Some("198.51.100.2".parse().unwrap()));
+        assert_eq!(client_ip(Some(&resolved), Some(&peer)), "198.51.100.2");
+        assert_eq!(client_ip(None, None), "");
     }
 
     #[test]

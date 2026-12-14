@@ -179,6 +179,9 @@ impl BotList {
     }
 }
 
+/// Upper bound on active automatic/manual bans kept in memory and `Data/waf.json`.
+pub const MAX_BANS: usize = 20_000;
+
 /// In-memory lists (parsed networks, bans keyed by address, canonical domain entries, bot rules).
 #[derive(Debug, Default)]
 pub struct Lists {
@@ -485,6 +488,23 @@ impl Lists {
         list.len() != before
     }
 
+    fn enforce_ban_cap(&mut self, ip: IpAddr, now: DateTime<Utc>) {
+        if self.bans.contains_key(&ip) || self.bans.len() < MAX_BANS {
+            return;
+        }
+        self.bans.retain(|_, b| b.expires > now);
+        if self.bans.len() >= MAX_BANS {
+            if let Some(earliest) = self
+                .bans
+                .iter()
+                .min_by_key(|(_, b)| b.expires)
+                .map(|(k, _)| *k)
+            {
+                self.bans.remove(&earliest);
+            }
+        }
+    }
+
     /// Ban `ip` until `expires` (an existing longer ban is kept). Returns true when changed.
     pub fn ban(
         &mut self,
@@ -500,6 +520,7 @@ impl Lists {
                 return false;
             }
         }
+        self.enforce_ban_cap(ip, now);
         self.bans.insert(
             ip,
             BanEntry {
@@ -522,6 +543,7 @@ impl Lists {
     ) {
         let ip = unmap(ip);
         let (expires, now) = (whole_secs(expires), whole_secs(now));
+        self.enforce_ban_cap(ip, now);
         self.bans.insert(
             ip,
             BanEntry {

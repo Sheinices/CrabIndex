@@ -38,8 +38,8 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::security::keys::secure_equals;
-use crate::security::network::ClientNetworkContext;
-use crate::security::{request_network, AdminAuthorized};
+use crate::security::network::{is_cross_origin_browser_request, ClientNetworkContext};
+use crate::security::{request_network, AdminAuthorized, ADMIN_CSP};
 use crate::static_files::{resolve_file, ADMIN_DIR, WWWROOT};
 use crate::version;
 
@@ -97,11 +97,15 @@ pub fn cookie_values(headers: &HeaderMap, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn gate_ok(headers: &HeaderMap, base: &str, token: &str) -> bool {
+pub fn has_gate_cookie(headers: &HeaderMap, base: &str, token: &str) -> bool {
     let expected = crypto::gate_value(base, token);
     cookie_values(headers, GATE_COOKIE)
         .iter()
         .any(|v| crypto::ct_eq(v.as_bytes(), expected.as_bytes()))
+}
+
+fn gate_ok(headers: &HeaderMap, base: &str, token: &str) -> bool {
+    has_gate_cookie(headers, base, token)
 }
 
 fn has_session(headers: &HeaderMap, c: &AppOptions) -> bool {
@@ -109,6 +113,17 @@ fn has_session(headers: &HeaderMap, c: &AppOptions) -> bool {
     cookie_values(headers, SESSION_COOKIE)
         .iter()
         .any(|v| session::is_valid(v, devkey))
+}
+
+/// True when the request targets the admin panel with both a valid gate cookie and active session.
+pub fn is_authenticated_admin_request(req: &Request, c: &AppOptions) -> bool {
+    if !c.admin.enable || c.admin.token.is_empty() {
+        return false;
+    }
+    let base = c.admin_path();
+    classify(req.uri().path(), &base).is_some()
+        && gate_ok(req.headers(), &base, &c.admin.token)
+        && has_session(req.headers(), c)
 }
 
 fn cookie(name: &str, value: &str, base: &str, max_age: u64, secure: bool) -> HeaderValue {
@@ -128,6 +143,14 @@ fn no_store(h: &mut HeaderMap) {
     h.insert(
         header::HeaderName::from_static("x-robots-tag"),
         HeaderValue::from_static("noindex, nofollow"),
+    );
+    h.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(ADMIN_CSP),
     );
 }
 
@@ -170,24 +193,28 @@ pub async fn admin_mw(req: Request, next: Next) -> Response {
         return next.run(req).await;
     };
     let is_get = req.method() == Method::GET || req.method() == Method::HEAD;
-    let entry_token_ok = is_get
-        && matches!(target, Target::Entry | Target::Inner(""))
-        && query_token(req.uri().query())
-            .map(|t| secure_equals(Some(&t), Some(&c.admin.token)))
-            .unwrap_or(false);
-
-    // Entry URL: `{path}?{token}` (also tolerated as `{path}/?{token}`).
-    if entry_token_ok {
-        let mut r = redirect(&format!("{base}/"));
-        let v = cookie(
-            GATE_COOKIE,
-            &crypto::gate_value(&base, &c.admin.token),
-            &base,
-            GATE_MAX_AGE_SECS,
-            is_https(&req),
-        );
-        r.headers_mut().append(header::SET_COOKIE, v);
-        return r;
+    if is_get && matches!(target, Target::Entry | Target::Inner("")) {
+        if let Some(supplied_token) = query_token(req.uri().query()) {
+            let client = client_key(&req);
+            if !session::is_gate_rate_limited(&client)
+                && secure_equals(Some(&supplied_token), Some(&c.admin.token))
+            {
+                session::clear_gate_failures(&client);
+                let mut r = redirect(&format!("{base}/"));
+                let v = cookie(
+                    GATE_COOKIE,
+                    &crypto::gate_value(&base, &c.admin.token),
+                    &base,
+                    GATE_MAX_AGE_SECS,
+                    is_https(&req),
+                );
+                r.headers_mut().append(header::SET_COOKIE, v);
+                return r;
+            }
+            if !gate_ok(req.headers(), &base, &c.admin.token) {
+                session::record_gate_failure(&client);
+            }
+        }
     }
     if !gate_ok(req.headers(), &base, &c.admin.token) {
         // Same response as any unknown route.
@@ -327,10 +354,6 @@ pub fn internal_path(sub: &str) -> Option<String> {
     }
 }
 
-fn is_mutating(m: &Method) -> bool {
-    !(m == Method::GET || m == Method::HEAD || m == Method::OPTIONS)
-}
-
 fn client_key(req: &Request) -> String {
     let net = request_network(req);
     ClientNetworkContext::from_request(&net, req.headers())
@@ -346,22 +369,17 @@ async fn api_request(
     base: &str,
     sub: &str,
 ) -> Response {
-    // Browsers mark cross-site / sibling-subdomain requests; the admin API is same-origin only.
-    if let Some(site) = req
-        .headers()
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-    {
-        if site.eq_ignore_ascii_case("cross-site") || site.eq_ignore_ascii_case("same-site") {
-            return json_response(StatusCode::FORBIDDEN, json!({ "error": "forbidden" }));
-        }
+    // Reject cross-site / cross-origin browser requests (both Sec-Fetch-Site and Origin vs Host).
+    if is_cross_origin_browser_request(req.headers()) {
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "forbidden" }));
     }
-    if is_mutating(req.method())
-        && req
-            .headers()
-            .get(CSRF_HEADER)
-            .map(|v| v.as_bytes() != b"1")
-            .unwrap_or(true)
+    // Require `X-Crab-Admin: 1` on every admin API call (including GET) to prevent CSRF and
+    // accidental browser navigation to state-changing or sensitive endpoints.
+    if req
+        .headers()
+        .get(CSRF_HEADER)
+        .map(|v| v.as_bytes() != b"1")
+        .unwrap_or(true)
     {
         return json_response(
             StatusCode::FORBIDDEN,
@@ -400,6 +418,15 @@ async fn api_request(
     }
     if !has_session(req.headers(), c) {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "unauthorized" }));
+    }
+    if method == Method::POST && sub == "logout-all" {
+        session::destroy_all();
+        let mut r = json_response(StatusCode::OK, json!({ "ok": true }));
+        r.headers_mut().append(
+            header::SET_COOKIE,
+            cookie(SESSION_COOKIE, "", base, 0, is_https(&req)),
+        );
+        return r;
     }
     if sub == "waf" || sub.starts_with("waf/") {
         return crate::waf::api::handle(
@@ -599,8 +626,7 @@ async fn api_request(
     }
     req.extensions_mut().insert(AdminAuthorized);
     let mut resp = next.run(req).await;
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    no_store(resp.headers_mut());
     resp
 }
 

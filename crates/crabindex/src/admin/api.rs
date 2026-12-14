@@ -28,13 +28,22 @@ pub const LANG_DIR: &str = "Data/lang";
 /// language the panel can switch to without a rebuild: `_name` is the display name, every other
 /// key is a translation string. Built-in languages (ru, en) ship in the panel bundle; these are
 /// merged on top. Returns `{ "languages": [ { code, name, strings } ] }`, sorted by code.
+const MAX_LANG_FILES: usize = 50;
+const MAX_LANG_FILE_BYTES: u64 = 512 * 1024;
+
 pub fn lang_packs() -> Value {
     let mut langs: Vec<Value> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(LANG_DIR) {
         let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         paths.sort();
-        for path in paths {
+        for path in paths.into_iter().take(MAX_LANG_FILES) {
             if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > MAX_LANG_FILE_BYTES {
                 continue;
             }
             let Some(code) = path.file_stem().and_then(|s| s.to_str()) else {

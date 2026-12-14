@@ -4,6 +4,8 @@
 
 listenip: any
 listenport: 9117
+trustedProxies: [] # Дополнительные IP/CIDR reverse proxy (например ["172.16.0.0/12"] в Docker); loopback доверяется всегда
+clientIpHeader: xff # Заголовок клиентского IP от trustedProxies: xff (по умолчанию), x-real-ip, cloudflare (CF-Connecting-IP)
 apikey: "" # Ключ авторизации API (пусто - без проверки)
 devkey: "" # Пароль админ-панели и ключ для /dev/, /cron/, /jsondb из интернета (пусто, сгенерируется при первом запуске)
 
@@ -17,11 +19,12 @@ admin:
   token: "" # [A-Za-z0-9]{18}, генерируется автоматически
   sessionHours: 12 # время жизни сессии после входа
 
-# WAF: фильтр запросов до роутинга (реальный IP клиента; X-Forwarded-For доверяется только от loopback-прокси).
+# WAF: фильтр запросов до роутинга (реальный IP клиента; proxy-заголовки доверяются только от loopback и trustedProxies).
 # Порядок: loopback → встроенные заблокированные домены (403, для всех, кроме loopback)
 # → LAN при whitelistLan / whitelist → blacklist/бан (403) → чёрный список доменов / domainAllowlistOnly (403)
-# → белый список доменов (пропуск проверок ниже) → User-Agent (403 + бан) → trapPaths (404 + бан)
-# → rateLimit (429 + Retry-After + бан). Домен запроса - хост Origin, иначе Referer.
+# → боты → User-Agent (403 + бан) → trapPaths (404 + бан) → rateLimit (429 + Retry-After + бан).
+# Белый список доменов разрешает только проверку домена (не отключает rate limit, ботов и ловушки).
+# Домен запроса - хост Origin, иначе Referer.
 # Списки IP и доменов и баны хранятся не здесь, а в Data/waf.json (управляются из админ-панели).
 # Встроенный список заблокированных доменов зашит в программу и не настраивается.
 waf:

@@ -62,16 +62,32 @@ pub fn resolve_file(root: &Path, url_path: &str) -> Option<PathBuf> {
         return None;
     }
     let full = root.join(rel_path);
-    if full.is_file() {
-        return Some(full);
+    let candidate = if full.is_file() {
+        full
+    } else {
+        let index = full.join("index.html");
+        if url_path.ends_with('/') && index.is_file() {
+            index
+        } else {
+            return None;
+        }
+    };
+    // Refuse symlinks that escape `root`.
+    if let (Ok(canon_root), Ok(canon_file)) = (
+        std::fs::canonicalize(root),
+        std::fs::canonicalize(&candidate),
+    ) {
+        if !canon_file.starts_with(&canon_root) {
+            return None;
+        }
     }
-    let index = full.join("index.html");
-    (url_path.ends_with('/') && index.is_file()).then_some(index)
+    Some(candidate)
 }
 
 /// `/docs` → `/docs/` when that directory has an index.html.
+/// Rejects leading `//` so `Location` can never become a protocol-relative open redirect.
 fn directory_redirect(root: &Path, url_path: &str) -> Option<String> {
-    if url_path.ends_with('/') || url_path == "" {
+    if url_path.ends_with('/') || url_path.is_empty() || url_path.starts_with("//") {
         return None;
     }
     resolve_file(root, &format!("{url_path}/")).map(|_| format!("{url_path}/"))
@@ -212,6 +228,7 @@ mod tests {
         );
         assert!(resolve_file(&dir, "/docs").is_none());
         assert_eq!(directory_redirect(&dir, "/docs").as_deref(), Some("/docs/"));
+        assert!(directory_redirect(&dir, "//docs").is_none());
         assert!(directory_redirect(&dir, "/nope").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }

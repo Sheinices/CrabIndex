@@ -312,10 +312,10 @@ pub fn save_config_object(
     // (a script that meant to change one key) is undone by copying it back
     if let Ok(prev) = std::fs::read_to_string(&target) {
         if prev != serialized {
-            let _ = config::write_atomically(&format!("{target}.bak"), &prev);
+            let _ = config::write_atomically_private(&format!("{target}.bak"), &prev);
         }
     }
-    config::write_atomically(&target, &serialized).map_err(|e| e.to_string())?;
+    config::write_atomically_private(&target, &serialized).map_err(|e| e.to_string())?;
     config::reload_from_disk(&target)?;
     Ok(config::get_config_source_info())
 }

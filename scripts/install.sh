@@ -77,6 +77,8 @@ CFFETCH_CPUS="${CFFETCH_CPUS:-0.5}"
 CFFETCH_MEMORY="${CFFETCH_MEMORY:-256m}"
 MANAGED_LABEL="crabindex.managed=1"
 
+# 1 = opt-in access to /var/run/docker.sock for container RAM/CPU stats (root-equivalent on host).
+WITH_DOCKER_STATS=0
 # Interface language: "ru" or "en" (see the language selection below).
 UI_LANG="en"
 # 1 = no --lang / CRABINDEX_LANG: ask interactively once arguments are parsed.
@@ -181,6 +183,9 @@ Options:
   --flaresolverr      install FlareSolverr and cffetch in Docker to bypass Cloudflare
                       (rutracker, kinozal and others) with CPU and memory limits
   --no-flaresolverr   do not install and do not ask
+  --docker-stats      grant the service user access to /var/run/docker.sock for container
+                      memory/CPU stats in the panel (WARNING: grants root-equivalent access
+                      to the host; disabled by default)
   -h, --help          show this help
 
 Missing packages (curl, ca-certificates, tar, xz, gzip, rsync, cron, util-linux/flock,
@@ -226,6 +231,9 @@ EOF
   --flaresolverr      поставить FlareSolverr и cffetch в Docker для обхода Cloudflare
                       (rutracker, kinozal и др.) с ограничением CPU и памяти
   --no-flaresolverr   не ставить и не спрашивать
+  --docker-stats      выдать пользователю службы доступ к /var/run/docker.sock для виджета
+                      ресурсов контейнеров (ВНИМАНИЕ: даёт права, эквивалентные root на
+                      хосте; по умолчанию выключено)
   -h, --help          эта справка
 
 Недостающие пакеты (curl, ca-certificates, tar, xz, gzip, rsync, cron, util-linux/flock,
@@ -338,6 +346,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-flaresolverr)
       WITH_FLARESOLVERR=0
+      shift
+      ;;
+    --docker-stats)
+      WITH_DOCKER_STATS=1
       shift
       ;;
     -h | --help)
@@ -1446,18 +1458,18 @@ docker_socket_group() {
   stat -c %G /var/run/docker.sock 2>/dev/null || true
 }
 
-# Read-only access to the Docker API for the admin panel (Overview -> Resources: memory and CPU
-# of FlareSolverr and the other containers, a health signal when one nears its memory limit).
-# The service user joins the socket's group and the unit lists it in SupplementaryGroups, so it
-# works right after the install. Applied on install and on --update; no-op without Docker.
+# Optional access to /var/run/docker.sock for container memory/CPU stats in the admin panel.
+# WARNING: access to the Docker socket is root-equivalent on the host, so it is opt-in only
+# (`--docker-stats`).
 grant_docker_socket() {
+  [[ "$WITH_DOCKER_STATS" -eq 1 ]] || return 0
   local grp
   grp="$(docker_socket_group)"
   [[ -n "$grp" && "$grp" != "root" ]] || return 0
   if id -nG "$SERVICE_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$grp"; then
     return 0
   fi
-  info "$(t "Доступ к Docker API для панели: $SERVICE_USER добавлен в группу $grp" "Docker API access for the panel: $SERVICE_USER added to group $grp")"
+  warn "$(t "Доступ к /var/run/docker.sock (--docker-stats): $SERVICE_USER добавлен в группу $grp (эквивалент root на хосте)" "Access to /var/run/docker.sock (--docker-stats): $SERVICE_USER added to group $grp (root-equivalent on host)")"
   usermod -aG "$grp" "$SERVICE_USER" 2>/dev/null ||
     warn "$(t "не удалось добавить $SERVICE_USER в группу $grp; ресурсы контейнеров в панели будут недоступны" \
       "failed to add $SERVICE_USER to group $grp; container resources will be unavailable in the panel")"
@@ -1466,10 +1478,11 @@ grant_docker_socket() {
 write_unit() {
   info "$(t "Установка systemd unit $UNIT_FILE" "Installing systemd unit $UNIT_FILE")"
   local grp groups_line=""
-  grp="$(docker_socket_group)"
-  # Docker socket group -> container resources in the panel (see grant_docker_socket)
-  if [[ -n "$grp" && "$grp" != "root" ]]; then
-    groups_line="SupplementaryGroups=$grp"
+  if [[ "$WITH_DOCKER_STATS" -eq 1 ]]; then
+    grp="$(docker_socket_group)"
+    if [[ -n "$grp" && "$grp" != "root" ]]; then
+      groups_line="SupplementaryGroups=$grp"
+    fi
   fi
   {
     cat <<EOF
@@ -1491,8 +1504,14 @@ LimitNOFILE=65536
 UMask=0027
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=full
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 ReadWritePaths=$INSTALL_DIR
 EOF
     [[ -n "$groups_line" ]] && echo "$groups_line"

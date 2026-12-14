@@ -70,19 +70,7 @@ fn load_or_create_secret(path: &str) -> Vec<u8> {
         }
     }
     let fresh = random_bytes::<32>().to_vec();
-    let write = || -> std::io::Result<()> {
-        if let Some(dir) = std::path::Path::new(path).parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, hex::encode(&fresh))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(())
-    };
-    if let Err(e) = write() {
+    if let Err(e) = crab_core::config::write_atomically_private(path, &hex::encode(&fresh)) {
         crab_core::log::warn(
             "admin",
             format!("{path}: {e}; admin cookies will reset on restart"),

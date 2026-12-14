@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! Per-IP sliding-minute request counter (60 one-second buckets per address).
+//! Per-IP sliding-minute request counter (60 one-second buckets per address; IPv6 aggregated by `/64`).
 
 use dashmap::DashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
-/// Upper bound on tracked addresses; idle windows are pruned first, then everything is reset.
+use super::net::unmap;
+
+/// Upper bound on tracked keys; idle windows are pruned first, then the oldest 25% are evicted.
 const MAX_TRACKED: usize = 100_000;
+
+/// Normalised rate-limit key: IPv4 as-is, IPv6 masked to `/64` so rotating addresses within
+/// a single `/64` allocation cannot bypass per-IP limits.
+pub fn bucket_key(ip: IpAddr) -> IpAddr {
+    match unmap(ip) {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & (u128::MAX << 64);
+            IpAddr::V6(Ipv6Addr::from(masked))
+        }
+    }
+}
 
 struct Window {
     buckets: [u32; 60],
@@ -50,13 +64,14 @@ pub struct RateLimiter {
 impl RateLimiter {
     /// Count one request at unix second `now`; returns the requests within the last 60 seconds.
     pub fn hit(&self, ip: IpAddr, now: i64) -> u32 {
-        if self.map.len() >= MAX_TRACKED && !self.map.contains_key(&ip) {
+        let key = bucket_key(ip);
+        if self.map.len() >= MAX_TRACKED && !self.map.contains_key(&key) {
             self.prune(now);
             if self.map.len() >= MAX_TRACKED {
-                self.map.clear();
+                self.evict_oldest(MAX_TRACKED / 4);
             }
         }
-        let mut w = self.map.entry(ip).or_insert_with(|| Window::new(now));
+        let mut w = self.map.entry(key).or_insert_with(|| Window::new(now));
         w.advance(now);
         let slot = &mut w.buckets[now.rem_euclid(60) as usize];
         *slot = slot.saturating_add(1);
@@ -64,7 +79,19 @@ impl RateLimiter {
     }
 
     pub fn clear(&self, ip: IpAddr) {
-        self.map.remove(&ip);
+        self.map.remove(&bucket_key(ip));
+    }
+
+    fn evict_oldest(&self, count: usize) {
+        let mut entries: Vec<(i64, IpAddr)> = self
+            .map
+            .iter()
+            .map(|r| (r.value().last, *r.key()))
+            .collect();
+        entries.sort_by_key(|(last, _)| *last);
+        for (_, k) in entries.into_iter().take(count) {
+            self.map.remove(&k);
+        }
     }
 
     /// Forget addresses idle for a minute or more.
@@ -98,5 +125,19 @@ mod tests {
         assert_eq!(l.hit(ip, t0 + 500), 1);
         l.prune(t0 + 1000);
         assert_eq!(l.len(), 0);
+    }
+
+    #[test]
+    fn ipv6_aggregates_by_64() {
+        let l = RateLimiter::default();
+        let t0 = 1_700_000_000;
+        let a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2::ffff".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        assert_eq!(l.hit(a, t0), 1);
+        assert_eq!(l.hit(b, t0), 2);
+        assert_eq!(l.hit(other, t0), 1);
+        l.clear(a);
+        assert_eq!(l.hit(b, t0), 1);
     }
 }

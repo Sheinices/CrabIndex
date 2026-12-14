@@ -27,6 +27,8 @@ pub async fn capture_network(mut req: Request, next: Next) -> Response {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let net = RequestNetwork::capture(peer, req.headers());
+    req.extensions_mut()
+        .insert(crab_core::net::ResolvedClientIp(net.remote_ip));
     req.extensions_mut().insert(net);
     next.run(req).await
 }
@@ -40,11 +42,16 @@ pub fn request_network(req: &Request) -> RequestNetwork {
 
 const CSP: &str = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https: http:; manifest-src 'self'; worker-src 'self'";
 
-/// Documentation (mdBook) needs inline scripts for its theme/sidebar bootstrap.
+/// Strict CSP for the admin panel: no outbound connect-src, no framing at all.
+pub const ADMIN_CSP: &str = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'";
+
+/// Swagger UI loads its bundle from jsDelivr; restrict everything else tightly.
+const SWAGGER_CSP: &str = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src 'self' data: https://cdn.jsdelivr.net; img-src 'self' data: https://validator.swagger.io; connect-src 'self'";
+
+/// Documentation (mdBook/Docusaurus) needs inline scripts for its theme/sidebar bootstrap.
 const DOCS_CSP: &str = "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'";
 
-/// Security headers for a response to `path` (CSP omitted for Swagger UI / openapi.yaml,
-/// relaxed for the /docs book).
+/// Security headers for a response to `path`.
 pub fn security_headers(path: &str) -> Vec<(&'static str, &'static str)> {
     let mut v = vec![
         ("x-content-type-options", "nosniff"),
@@ -58,7 +65,9 @@ pub fn security_headers(path: &str) -> Vec<(&'static str, &'static str)> {
     let lower = path.to_ascii_lowercase();
     if lower == "/docs" || lower.starts_with("/docs/") {
         v.push(("content-security-policy", DOCS_CSP));
-    } else if !(lower.starts_with("/swagger") || lower == "/openapi.yaml") {
+    } else if lower.starts_with("/swagger") {
+        v.push(("content-security-policy", SWAGGER_CSP));
+    } else if lower != "/openapi.yaml" {
         v.push(("content-security-policy", CSP));
     }
     v
@@ -190,10 +199,9 @@ mod tests {
     }
 
     #[test]
-    fn csp_skipped_for_swagger() {
+    fn csp_policy_per_path() {
         assert!(security_headers("/swagger/index.html")
-            .iter()
-            .all(|(k, _)| *k != "content-security-policy"));
+            .contains(&("content-security-policy", SWAGGER_CSP)));
         assert!(security_headers("/OpenApi.yaml")
             .iter()
             .all(|(k, _)| *k != "content-security-policy"));

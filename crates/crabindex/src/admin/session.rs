@@ -13,8 +13,11 @@ use sha2::{Digest, Sha256};
 
 /// Failed logins allowed per client IP within [`FAILURE_WINDOW`].
 pub const MAX_FAILURES: usize = 5;
+/// Failed entry-gate token attempts allowed per client IP within [`FAILURE_WINDOW`].
+pub const MAX_GATE_FAILURES: usize = 20;
 pub const FAILURE_WINDOW: Duration = Duration::from_secs(600);
 const MAX_SESSIONS: usize = 1000;
+const MAX_FAILURE_TRACKED: usize = 10_000;
 
 struct Session {
     expires: Instant,
@@ -24,6 +27,8 @@ struct Session {
 /// Keyed by SHA-256 of the cookie value, so the map never holds usable tokens.
 static SESSIONS: Lazy<Mutex<HashMap<[u8; 32], Session>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static FAILURES: Lazy<Mutex<HashMap<String, Vec<Instant>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static GATE_FAILURES: Lazy<Mutex<HashMap<String, Vec<Instant>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn session_key(token: &str) -> [u8; 32] {
@@ -77,35 +82,74 @@ pub fn destroy(token: &str) {
     SESSIONS.lock().remove(&session_key(token));
 }
 
+/// Revoke every active admin session immediately.
+pub fn destroy_all() {
+    SESSIONS.lock().clear();
+}
+
 fn prune(v: &mut Vec<Instant>, now: Instant) {
     v.retain(|t| now.duration_since(*t) < FAILURE_WINDOW);
 }
 
-/// True when the client already used up its failed attempts.
-pub fn is_rate_limited(client: &str) -> bool {
+fn check_limit(map: &Mutex<HashMap<String, Vec<Instant>>>, client: &str, max: usize) -> bool {
     let now = Instant::now();
-    let mut m = FAILURES.lock();
+    let mut m = map.lock();
     match m.get_mut(client) {
         Some(v) => {
             prune(v, now);
-            v.len() >= MAX_FAILURES
+            v.len() >= max
         }
         None => false,
     }
 }
 
-pub fn record_failure(client: &str) {
+fn record_in(map: &Mutex<HashMap<String, Vec<Instant>>>, client: &str) {
     let now = Instant::now();
-    let mut m = FAILURES.lock();
-    m.retain(|_, v| {
-        prune(v, now);
-        !v.is_empty()
-    });
-    m.entry(client.to_string()).or_default().push(now);
+    let mut m = map.lock();
+    if m.len() >= MAX_FAILURE_TRACKED && !m.contains_key(client) {
+        m.retain(|_, v| {
+            prune(v, now);
+            !v.is_empty()
+        });
+        if m.len() >= MAX_FAILURE_TRACKED {
+            if let Some(oldest) = m
+                .iter()
+                .min_by_key(|(_, v)| v.last().copied().unwrap_or(now))
+                .map(|(k, _)| k.clone())
+            {
+                m.remove(&oldest);
+            }
+        }
+    }
+    let entry = m.entry(client.to_string()).or_default();
+    prune(entry, now);
+    entry.push(now);
+}
+
+/// True when the client already used up its failed login attempts.
+pub fn is_rate_limited(client: &str) -> bool {
+    check_limit(&FAILURES, client, MAX_FAILURES)
+}
+
+pub fn record_failure(client: &str) {
+    record_in(&FAILURES, client);
 }
 
 pub fn clear_failures(client: &str) {
     FAILURES.lock().remove(client);
+}
+
+/// True when the client already used up its failed entry-gate token attempts.
+pub fn is_gate_rate_limited(client: &str) -> bool {
+    check_limit(&GATE_FAILURES, client, MAX_GATE_FAILURES)
+}
+
+pub fn record_gate_failure(client: &str) {
+    record_in(&GATE_FAILURES, client);
+}
+
+pub fn clear_gate_failures(client: &str) {
+    GATE_FAILURES.lock().remove(client);
 }
 
 #[cfg(test)]
@@ -135,5 +179,17 @@ mod tests {
         assert!(is_rate_limited(ip));
         clear_failures(ip);
         assert!(!is_rate_limited(ip));
+    }
+
+    #[test]
+    fn gate_failure_limiter() {
+        let ip = "gate-limiter-unit-test";
+        for _ in 0..MAX_GATE_FAILURES {
+            assert!(!is_gate_rate_limited(ip));
+            record_gate_failure(ip);
+        }
+        assert!(is_gate_rate_limited(ip));
+        clear_gate_failures(ip);
+        assert!(!is_gate_rate_limited(ip));
     }
 }

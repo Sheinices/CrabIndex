@@ -5,27 +5,27 @@
 //!
 //! Pipeline, outermost first:
 //! 1. panic → `500 {"error":"internal server error"}`
-//! 2. CORS (any origin, credentials, any header/method)
+//! 2. CORS (public/search API only; never on admin, `/dev/`, `/cron/`, `/jsondb`, `/api/v1.0/config`)
 //! 3. response compression (gzip, br)
-//! 4. network capture (TCP peer; `X-Forwarded-For`/`-Proto` trusted only from loopback)
+//! 4. network capture (TCP peer; proxy headers trusted only from loopback / `trustedProxies`)
 //! 5. WAF (lists, bans, User-Agent, trap paths, rate limit; request log)
-//! 6. `/openapi.yaml`, `/swagger/v1/swagger.json`, Swagger UI
-//! 7. security headers
+//! 6. security headers
+//! 7. `/openapi.yaml`, `/swagger/v1/swagger.json`, Swagger UI
 //! 8. admin panel gate, session and API path rewriting (under `admin.path`)
 //! 9. static files from `wwwroot/` (when `web: true`; never `wwwroot/admin/**`)
 //! 10. authorization (apikey/devkey policies, `/cron/` request log)
 //! 11. normalisation (lowercase path and query names) → router
 
 use axum::body::Body;
-use axum::http::{header, HeaderValue, StatusCode};
-use axum::middleware::from_fn;
+use axum::extract::Request;
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::middleware::{from_fn, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use std::any::Any;
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 
 use crate::{admin, config_api, controllers, normalize, openapi, security, static_files, waf};
 
@@ -73,29 +73,104 @@ pub fn api_router() -> Router {
         .fallback(|| async { StatusCode::NOT_FOUND })
 }
 
+/// True for paths that must never expose cross-origin CORS headers:
+/// - always for `/dev/`, `/cron/`, `/jsondb`, `/api/v1.0/config`;
+/// - for the admin panel once the caller presents a valid gate cookie (requests without the
+///   gate cookie stay indistinguishable from unknown routes, preventing path enumeration).
+fn is_cors_forbidden(req: &Request) -> bool {
+    let path = req.uri().path();
+    if security::registry::is_restricted_admin_path(path) {
+        return true;
+    }
+    let c = crate::conf();
+    if c.admin.enable && !c.admin.token.is_empty() {
+        let base = c.admin_path();
+        if admin::classify(path, &base).is_some()
+            && admin::has_gate_cookie(req.headers(), &base, &c.admin.token)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scoped CORS: public/search API mirrors Origin for media players (Lampa, Prisma, web apps);
+/// admin (with gate), `/dev/`, `/cron/`, `/jsondb` and `/api/v1.0/config` never emit CORS headers.
+async fn cors_mw(req: Request, next: Next) -> Response {
+    if is_cors_forbidden(&req) {
+        return next.run(req).await;
+    }
+    let origin = req.headers().get(header::ORIGIN).cloned();
+    let is_preflight = req.method() == Method::OPTIONS
+        && origin.is_some()
+        && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+
+    if is_preflight {
+        let mut r = StatusCode::NO_CONTENT.into_response();
+        let h = r.headers_mut();
+        if let Some(o) = origin {
+            h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+            h.insert(
+                header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                HeaderValue::from_static("true"),
+            );
+        }
+        if let Some(m) = req.headers().get(header::ACCESS_CONTROL_REQUEST_METHOD) {
+            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, m.clone());
+        }
+        if let Some(ah) = req.headers().get(header::ACCESS_CONTROL_REQUEST_HEADERS) {
+            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, ah.clone());
+        }
+        if req
+            .headers()
+            .get("access-control-request-private-network")
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"))
+        {
+            h.insert(
+                header::HeaderName::from_static("access-control-allow-private-network"),
+                HeaderValue::from_static("true"),
+            );
+        }
+        h.insert(
+            header::VARY,
+            HeaderValue::from_static(
+                "origin, access-control-request-method, access-control-request-headers",
+            ),
+        );
+        return r;
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(o) = origin {
+        let h = resp.headers_mut();
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        );
+        h.append(header::VARY, HeaderValue::from_static("origin"));
+    }
+    resp
+}
+
 /// Wrap a router with the full middleware pipeline.
 pub fn build_app(routes: Router) -> Router {
     // Path rewriting must happen before routing, so it wraps the router as a service.
     let inner = ServiceBuilder::new()
         .layer(from_fn(normalize::normalize_request))
         .service(routes);
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
-        .allow_headers(AllowHeaders::mirror_request())
-        .allow_methods(AllowMethods::mirror_request())
-        .allow_credentials(true);
 
     Router::new()
         .fallback_service(inner)
         .layer(from_fn(security::authorization))
         .layer(from_fn(static_files::static_files_mw))
         .layer(from_fn(admin::admin_mw))
-        .layer(from_fn(security::security_headers_mw))
         .layer(from_fn(openapi::openapi_mw))
+        .layer(from_fn(security::security_headers_mw))
         .layer(from_fn(waf::waf_mw))
         .layer(from_fn(security::capture_network))
         .layer(CompressionLayer::new())
-        .layer(cors)
+        .layer(from_fn(cors_mw))
         .layer(CatchPanicLayer::custom(panic_response))
 }
 
@@ -151,23 +226,29 @@ mod tests {
     async fn case_insensitive_routing_and_query_names() {
         let r = call("/Cron/Rutor/ParseAllTask?Page=2&Name=AbC", "127.0.0.1", &[]).await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(
+        assert!(
             r.headers()
                 .get("access-control-allow-private-network")
-                .unwrap(),
-            "true"
+                .is_none(),
+            "dev/cron routes must not emit Private-Network CORS header"
         );
         assert_eq!(body(r).await, "page=2&name=AbC");
     }
 
     #[tokio::test]
-    async fn dev_paths_denied_from_public_peer() {
-        let r = call("/cron/rutor/parsealltask", "203.0.113.9", &[]).await;
+    async fn dev_paths_denied_from_public_peer_and_no_cors() {
+        let r = call(
+            "/cron/rutor/parsealltask",
+            "203.0.113.9",
+            &[("Origin", "https://evil.com")],
+        )
+        .await;
         assert!(r.status() == StatusCode::FORBIDDEN || r.status() == StatusCode::UNAUTHORIZED);
         assert!(r
             .headers()
             .get("access-control-allow-private-network")
-            .is_some());
+            .is_none());
+        assert!(r.headers().get("access-control-allow-origin").is_none());
     }
 
     #[tokio::test]
@@ -218,12 +299,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn swagger_ui_without_csp() {
+    async fn swagger_ui_has_security_headers_and_csp() {
         let r = call("/swagger", "10.0.0.2", &[]).await;
         assert_eq!(r.status(), StatusCode::MOVED_PERMANENTLY);
         let r = call("/swagger/index.html", "10.0.0.2", &[]).await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert!(r.headers().get("content-security-policy").is_none());
+        assert_eq!(r.headers().get("x-frame-options").unwrap(), "SAMEORIGIN");
+        assert_eq!(
+            r.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert!(r
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("cdn.jsdelivr.net"));
         assert!(body(r)
             .await
             .contains("cdn.jsdelivr.net/npm/swagger-ui-dist"));

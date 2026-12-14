@@ -247,6 +247,7 @@ async fn run(addr: SocketAddr) -> i32 {
     ct.cancel();
 
     crab_core::trackers::parse_status::flush();
+    waf::flush_if_dirty();
 
     // Persist dirty FileDB shards and masterDb.
     if let Err(e) = tokio::task::spawn_blocking(crab_core::fdb::flush_all).await {

@@ -32,6 +32,12 @@ pub const BUILTIN_BLOCKED_DOMAINS: &[&str] = &[
     "xabb.ru",
     "kinohub.uk",
     "zoominfo.com",
+    "torrstream.online",
+    "siaivo.tv",
+    "uspeh.my",
+    "netcraft.com",
+    "lampa-alex.ru",
+    "jac.red",
     // FreeDNS-style shared zone: only this site and its subdomains, never all of qzz.io
     "my.lampa.qzz.io",
     // FreeDNS shared zone: only this site and its subdomains, never all of mooo.com
@@ -64,8 +70,8 @@ pub fn builtin_blocked(host: &str) -> Option<&'static str> {
 }
 
 /// Host part of an `Origin` / `Referer` / `Host` value, normalised: lowercase, no scheme,
-/// userinfo, port, path or trailing dot; IPv6 literals without brackets; IDN kept as is.
-/// `None` for an empty value or `null` (opaque origin).
+/// userinfo, port, path or trailing dot; IPv6 literals without brackets; Unicode IDNs converted
+/// to ASCII Punycode (matching browser `Origin` headers). `None` for empty or `null`.
 pub fn normalize_host(raw: &str) -> Option<String> {
     let s = raw.trim();
     let s = match s.find("://") {
@@ -85,6 +91,11 @@ pub fn normalize_host(raw: &str) -> Option<String> {
     let host = host.trim().trim_end_matches('.').to_lowercase();
     if host.is_empty() || host == "null" {
         return None;
+    }
+    if !host.is_ascii() {
+        if let Ok(url::Host::Domain(ascii)) = url::Host::parse(&host) {
+            return Some(ascii.trim_end_matches('.').to_string());
+        }
     }
     Some(host)
 }
@@ -133,7 +144,7 @@ mod tests {
 
     #[test]
     fn builtin_list_is_lowercase_and_valid() {
-        assert_eq!(BUILTIN_BLOCKED_DOMAINS.len(), 28);
+        assert_eq!(BUILTIN_BLOCKED_DOMAINS.len(), 34);
         for d in BUILTIN_BLOCKED_DOMAINS {
             assert_eq!(parse_rule(d).as_deref(), Ok(*d));
         }
@@ -205,7 +216,7 @@ mod tests {
         );
         assert_eq!(
             normalize_host("https://пример.рф").as_deref(),
-            Some("пример.рф")
+            Some("xn--e1afmkfd.xn--p1ai")
         );
         assert_eq!(normalize_host("null"), None);
         assert_eq!(normalize_host("  "), None);
@@ -237,7 +248,14 @@ mod tests {
             Ok("sub.example.com")
         );
         assert_eq!(parse_rule("example.com.").as_deref(), Ok("example.com"));
-        assert_eq!(parse_rule("пример.рф").as_deref(), Ok("пример.рф"));
+        assert_eq!(
+            parse_rule("пример.рф").as_deref(),
+            Ok("xn--e1afmkfd.xn--p1ai")
+        );
+        assert!(domain_matches(
+            "sub.xn--e1afmkfd.xn--p1ai",
+            &parse_rule("пример.рф").unwrap()
+        ));
         for bad in [
             "",
             "localhost",

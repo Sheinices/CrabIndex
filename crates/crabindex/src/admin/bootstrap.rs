@@ -98,7 +98,7 @@ pub fn bootstrap_file(path: &str, env_path: Option<&str>) -> Result<Option<Gener
     };
     // Refuse to write a document the loader would reject.
     config::options_from_value(doc.clone())?;
-    config::write_atomically(path, &config::render_config_value(&doc, format))
+    config::write_atomically_private(path, &config::render_config_value(&doc, format))
         .map_err(|e| e.to_string())?;
     Ok(Some(generated))
 }
@@ -141,9 +141,14 @@ pub fn run_startup() {
                 return;
             }
             let c = crab_core::conf();
-            log::warn("admin", format!("generated admin credentials in {path}"));
+            log::warn(
+                "admin",
+                format!("generated admin credentials in {path} (run `crabindex admin` to display)"),
+            );
+            // Print generated credentials to stderr only (visible in docker logs / journalctl),
+            // never persist plaintext secrets into Data/log/app.log.
             for line in credential_lines(&c) {
-                log::warn("admin", line);
+                eprintln!("admin: {line}");
             }
         }
         Ok(None) => {}
