@@ -428,8 +428,7 @@ impl Waf {
             if l.ban_of(ip, now).is_some() {
                 return Some(forbidden(Reason::Ban));
             }
-            let domain_allowed =
-                domain.is_some_and(|d| l.domain_in(DomainKind::Whitelist, d, now));
+            let domain_allowed = domain.is_some_and(|d| l.domain_in(DomainKind::Whitelist, d, now));
             if let Some(d) = domain {
                 if !domain_allowed && l.domain_in(DomainKind::Blacklist, d, now) {
                     return Some(forbidden(Reason::Domain));

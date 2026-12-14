@@ -329,9 +329,7 @@ fn admin_domain_lists_and_allowlist_only() {
         now,
     );
     assert_eq!(
-        ev(&c, Some("app.friend.example"), "sqlmap")
-            .unwrap()
-            .reason,
+        ev(&c, Some("app.friend.example"), "sqlmap").unwrap().reason,
         Reason::Ua
     );
     w.unban(ip("198.51.100.150"));

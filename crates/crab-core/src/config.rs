@@ -1120,7 +1120,10 @@ fn write_atomically_with_mode(
     let _ = forced_mode;
 
     let mut file = opts.open(&tmp)?;
-    if let Err(e) = file.write_all(content.as_bytes()).and_then(|_| file.flush()) {
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.flush())
+    {
         drop(file);
         let _ = std::fs::remove_file(&tmp);
         return Err(e);

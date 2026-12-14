@@ -446,7 +446,14 @@ async fn api_paths_map_to_existing_handlers() {
         .iter()
         .any(|g| g["id"] == "admin"));
 
-    let v = json_body(Req::get("/admin/api/config").session(&s).csrf().send().await).await;
+    let v = json_body(
+        Req::get("/admin/api/config")
+            .session(&s)
+            .csrf()
+            .send()
+            .await,
+    )
+    .await;
     assert_eq!(v["data"]["admin"]["token"], TOKEN);
 
     // cron handlers need no devkey from a public peer when reached through the admin API
@@ -465,11 +472,7 @@ async fn api_paths_map_to_existing_handlers() {
         .await;
     assert_eq!(json_body(r).await["jobs"], json!([]));
 
-    let r = Req::get("/admin/api/nope")
-        .session(&s)
-        .csrf()
-        .send()
-        .await;
+    let r = Req::get("/admin/api/nope").session(&s).csrf().send().await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert_eq!(json_body(r).await, json!({ "error": "not found" }));
 
@@ -487,11 +490,7 @@ async fn api_paths_map_to_existing_handlers() {
     assert!(v["sync"].is_object() && v["config"].is_object());
     assert!(v["hints"].is_array(), "performance hints array");
 
-    let r = Req::get("/admin/api/logs")
-        .session(&s)
-        .csrf()
-        .send()
-        .await;
+    let r = Req::get("/admin/api/logs").session(&s).csrf().send().await;
     assert_eq!(r.status(), StatusCode::OK);
     assert!(json_body(r).await.is_array());
     for bad in [

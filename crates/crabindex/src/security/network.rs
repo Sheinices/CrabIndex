@@ -246,10 +246,7 @@ impl ClientNetworkContext {
 /// True when browser fetch-metadata or `Origin` indicates a cross-origin request.
 /// Requests without `Sec-Fetch-Site` and `Origin` (curl, cron, CLI) return `false`.
 pub fn is_cross_origin_browser_request(headers: &HeaderMap) -> bool {
-    if let Some(site) = headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         if site.eq_ignore_ascii_case("cross-site") || site.eq_ignore_ascii_case("same-site") {
             return true;
         }
@@ -429,8 +426,7 @@ pub(crate) mod tests {
             ("Host", "127.0.0.1:9117"),
         ])));
         assert!(is_cross_origin_browser_request(&headers(&[(
-            "Origin",
-            "null"
+            "Origin", "null"
         )])));
     }
 

@@ -410,7 +410,9 @@ fn install(dir: &Path, archive: &[u8]) -> Result<(), String> {
             let mut entry = entry.map_err(|e| format!("архив: {e}"))?;
             let ty = entry.header().entry_type();
             if !(ty.is_file() || ty.is_dir()) {
-                return Err("архив содержит недопустимый тип записи (ссылка или устройство)".into());
+                return Err(
+                    "архив содержит недопустимый тип записи (ссылка или устройство)".into(),
+                );
             }
             // unpack_in refuses absolute paths and `..` components
             entry
