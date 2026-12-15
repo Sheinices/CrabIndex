@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ArrowDown, Ban, Clock, ListFilter, RefreshCw, Search, ShieldCheck, ShieldX, Unlock } from 'lucide-react'
 import { addWafRule, banWafIp, getWafIps, unbanWafIp } from '../../lib/api.js'
@@ -43,11 +43,9 @@ export function WafIps() {
   const [sort, setSort] = useState('requests')
   const [filter, setFilter] = useState('')
   const [dialog, setDialog] = useState(null) // { kind: 'blacklist'|'whitelist'|'ban', ip }
-  const { data, error, loading, reload } = usePolling(() => getWafIps({ sort, limit: 200 }), 15_000)
-
-  useEffect(() => {
-    reload()
-  }, [sort, reload])
+  const { data, error, loading, reload } = usePolling((opts) => getWafIps({ sort, limit: 200 }, opts), 15_000, {
+    key: sort,
+  })
 
   const rows = useMemo(() => {
     const arr = Array.isArray(data) ? data : Array.isArray(data?.ips) ? data.ips : []

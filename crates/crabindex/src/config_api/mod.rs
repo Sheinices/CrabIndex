@@ -19,6 +19,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use crab_core::config;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use validator::{
     options_to_value, parse_content_to_value, parse_options, validate_config_model,
@@ -51,7 +52,7 @@ fn fail(msg: &str) -> Response {
     config_json(json!({ "ok": false, "error": msg }))
 }
 
-/// Request body: `{ content?: string, format?: string, data?: object }`.
+/// A full document, or a partial update when `merge` is set.
 #[derive(Debug, Default)]
 pub struct ConfigSaveRequest {
     pub content: Option<String>,
@@ -61,6 +62,8 @@ pub struct ConfigSaveRequest {
     /// it `data` (or `content`) is the whole document and every key left out returns to its
     /// default - the admin panel sends full documents, scripts should send `merge: true`.
     pub merge: bool,
+    /// Optional revision from GET config. Older clients may omit it.
+    pub expected_revision: Option<String>,
 }
 
 /// `Ok(None)` for an empty body or a non-object root; `Err` for malformed JSON.
@@ -86,11 +89,16 @@ pub fn parse_request_body(text: &str) -> Result<Option<ConfigSaveRequest>, Strin
         _ => None,
     };
     let merge = matches!(obj.get("merge"), Some(Value::Bool(true)));
+    let expected_revision = obj
+        .get("expectedRevision")
+        .filter(|value| !value.is_null())
+        .map(|value| value.as_str().unwrap_or_default().to_owned());
     Ok(Some(ConfigSaveRequest {
         content,
         format,
         data,
         merge,
+        expected_revision,
     }))
 }
 
@@ -150,6 +158,25 @@ fn source_info_value() -> Value {
     serde_json::to_value(config::get_config_source_info()).unwrap_or(Value::Null)
 }
 
+// Include both the running values and the file metadata. This detects a manual
+// edit before hot reload, and consecutive saves on filesystems with coarse timestamps.
+fn revision(info: &Value, data: &Value) -> String {
+    let mut digest = Sha256::new();
+    digest.update(info.to_string());
+    digest.update(data.to_string());
+    hex::encode(digest.finalize())
+}
+
+fn check_revision(expected: &str, current: &Value) -> Result<(), String> {
+    if expected != revision(&source_info_value(), current) {
+        return Err(
+            "Конфигурация изменилась на сервере. Скопируйте нужные правки из редактора и нажмите «Перезагрузить»."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 async fn schema_handler() -> Response {
     config_json(json!({ "ok": true, "schema": schema::get() }))
 }
@@ -167,6 +194,7 @@ async fn get_config(RawQuery(q): RawQuery) -> Response {
         .unwrap_or_else(|| "yaml".into());
     let data = config::config_value(false);
     let content = config::render_config_value(&data, &fmt);
+    let revision = revision(&info, &data);
     config_json(json!({
         "ok": true,
         "path": info["path"],
@@ -174,6 +202,7 @@ async fn get_config(RawQuery(q): RawQuery) -> Response {
         "displayFormat": fmt,
         "exists": info["exists"],
         "lastModifiedUtc": info["lastModifiedUtc"],
+        "revision": revision,
         "data": data,
         "content": content,
         "schema": schema::get(),
@@ -207,8 +236,14 @@ async fn diff_handler(body: Bytes) -> Response {
         Ok(v) => v,
         Err(e) => return fail(&e),
     };
+    let current = config::config_value(false);
+    if let Some(expected) = &body.expected_revision {
+        if let Err(e) = check_revision(expected, &current) {
+            return fail(&e);
+        }
+    }
     let validation = validate_config_object(&proposed);
-    let diffs = diff::compute_config_diff(&config::config_value(false), &proposed, false);
+    let diffs = diff::compute_config_diff(&current, &proposed, false);
     config_json(json!({
         "ok": true,
         "diffs": diffs,
@@ -288,17 +323,23 @@ async fn format_handler(body: Bytes) -> Response {
     }
 }
 
-/// Validate and write the config file atomically, then reload it.
-pub fn save_config_object(
-    data: &Value,
-    format: Option<&str>,
-) -> Result<config::ConfigSourceInfo, String> {
-    let jo = prepare(data)?;
+/// Serialise the read/modify/write cycle for both the editor and the FileDB
+/// journal. Check the revision again here, even after a successful preview.
+pub fn save_config_request(body: ConfigSaveRequest) -> Result<config::ConfigSourceInfo, String> {
+    static SAVE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _guard = SAVE_LOCK.lock();
+    if let Some(expected) = &body.expected_revision {
+        check_revision(expected, &config::config_value(false))?;
+    }
+    let jo = prepare(&resolve_payload(&body)?)?;
     let info = config::get_config_source_info();
-    let output_format = format
-        .map(str::to_string)
-        .or_else(|| info.format.clone())
-        .unwrap_or_else(|| "yaml".into());
+    // The parser is chosen by path on reload. A YAML editor must never write YAML
+    // into an existing init.conf, which is read exclusively as JSON.
+    let output_format = info
+        .format
+        .as_deref()
+        .or(body.format.as_deref())
+        .unwrap_or("yaml");
     let target = info.path.clone().unwrap_or_else(|| {
         if output_format == "json" {
             config::CONFIG_FILE_JSON
@@ -307,7 +348,7 @@ pub fn save_config_object(
         }
         .to_string()
     });
-    let serialized = config::render_config_value(&jo, &output_format);
+    let serialized = config::render_config_value(&jo, output_format);
     // the previous document survives one save as `{path}.bak`: a wrong full-document write
     // (a script that meant to change one key) is undone by copying it back
     if let Ok(prev) = std::fs::read_to_string(&target) {
@@ -326,13 +367,7 @@ async fn save(body: Bytes) -> Response {
         Ok(None) => return fail("Тело запроса пусто"),
         Err(r) => return r,
     };
-    let jo = match resolve_payload(&body) {
-        Ok(v) => v,
-        Err(e) => return fail(&e),
-    };
-    let format = body.format.clone();
-    let result =
-        tokio::task::spawn_blocking(move || save_config_object(&jo, format.as_deref())).await;
+    let result = tokio::task::spawn_blocking(move || save_config_request(body)).await;
     match result {
         Ok(Ok(info)) => {
             let info = serde_json::to_value(info).unwrap_or(Value::Null);
@@ -364,6 +399,25 @@ mod tests {
         assert_eq!(b.content.as_deref(), Some("a: 1"));
         assert_eq!(b.format.as_deref(), Some("yaml"));
         assert!(b.data.is_none());
+    }
+
+    #[test]
+    fn revision_accounts_for_external_edits_and_changes_at_the_same_timestamp() {
+        let data = json!({ "logFdbMaxFiles": 10 });
+        let info = json!({ "lastModifiedUtc": "2026-12-01T10:00:00Z" });
+        let before = revision(&info, &data);
+        assert_eq!(before, revision(&info, &data));
+        assert_ne!(before, revision(&info, &json!({ "logFdbMaxFiles": 11 })));
+        assert_ne!(
+            before,
+            revision(&json!({ "lastModifiedUtc": "2026-12-01T10:01:00Z" }), &data)
+        );
+
+        let body = parse_request_body(r#"{"data": {}, "expectedRevision": "old"}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(body.expected_revision.as_deref(), Some("old"));
+        assert!(check_revision("old", &data).is_err());
     }
 
     #[test]

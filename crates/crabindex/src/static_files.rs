@@ -147,6 +147,13 @@ pub async fn static_files_mw(req: Request, next: Next) -> Response {
             .unwrap_or_default();
     }
     let is_sw = req.uri().path().eq_ignore_ascii_case("/sw.js");
+    // HTML and the search index reference chunks that are replaced on every release.
+    // Revalidate them on navigation, while hashed assets can retain normal caching.
+    let doc_entry = file.starts_with(Path::new(WWWROOT).join("docs"))
+        && (file.extension().is_some_and(|ext| ext == "html")
+            || file
+                .file_name()
+                .is_some_and(|name| name == "search-index.json"));
     let ct = content_type_override(&file);
     let resp = match ServeFile::new(&file).oneshot(req).await {
         Ok(r) => r.map(Body::new),
@@ -159,7 +166,10 @@ pub async fn static_files_mw(req: Request, next: Next) -> Response {
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
         }
     }
-    if is_sw {
+    if doc_entry {
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    } else if is_sw {
         let h = resp.headers_mut();
         h.insert(
             header::CACHE_CONTROL,

@@ -19,11 +19,35 @@
      "key": "listenport",
      "type": "int",
      "label": "Порт",
-     "description": "1–65535",
+     "description": "1-65535",
      "sensitive": false,
      "min": 1,
      "max": 65535,
      "enumValues": null
+    },
+    {
+     "key": "trustedProxies",
+     "type": "stringList",
+     "label": "Доверенные прокси (CIDR)",
+     "description": "Укажите IP или CIDR своих прокси, например 172.18.0.2. Loopback доверяется всегда.",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "clientIpHeader",
+     "type": "select",
+     "label": "Заголовок IP от прокси",
+     "description": "Новые установки используют xff (X-Forwarded-For). Для X-Real-IP выберите x-real-ip, для CF-Connecting-IP выберите cloudflare. В старых файлах без этого поля действует автоопределение только на loopback.",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": [
+      "xff",
+      "x-real-ip",
+      "cloudflare"
+     ]
     },
     {
      "key": "apikey",
@@ -39,7 +63,7 @@
      "key": "devkey",
      "type": "password",
      "label": "Dev ключ",
-     "description": "LAN или ключ для /dev/, /cron/, /jsondb, /api/v1.0/config/* из интернета и через туннель",
+     "description": "Пароль входа в админ-панель; ключ для /dev/, /cron/, /jsondb из интернета и через туннель",
      "sensitive": true,
      "min": null,
      "max": null,
@@ -49,7 +73,7 @@
      "key": "web",
      "type": "bool",
      "label": "Веб-интерфейс",
-     "description": "Раздавать статику (PWA)",
+     "description": "Раздавать сайт и документацию из wwwroot/ (админ-панель включается отдельно: admin.enable)",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -65,8 +89,8 @@
     {
      "key": "admin.enable",
      "type": "bool",
-     "label": "Включена",
-     "description": null,
+     "label": "Включить",
+     "description": "false - панель недоступна (404)",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -76,7 +100,7 @@
      "key": "admin.path",
      "type": "string",
      "label": "Путь",
-     "description": "Один сегмент, например /admin",
+     "description": "Один сегмент [a-z0-9_-], 2-32 символа, например /admin",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -86,7 +110,7 @@
      "key": "admin.token",
      "type": "password",
      "label": "Токен входа",
-     "description": "18 символов [A-Za-z0-9]",
+     "description": "[A-Za-z0-9], 12-64 символа; генерируется при первом запуске",
      "sensitive": true,
      "min": null,
      "max": null,
@@ -95,11 +119,11 @@
     {
      "key": "admin.sessionHours",
      "type": "int",
-     "label": "Длительность сессии (ч)",
-     "description": null,
+     "label": "Сессия (ч)",
+     "description": "Время жизни сессии после входа",
      "sensitive": false,
      "min": 1,
-     "max": 720,
+     "max": 8760,
      "enumValues": null
     }
    ]
@@ -130,6 +154,26 @@
      "enumValues": null
     },
     {
+     "key": "syncRequireKey",
+     "type": "bool",
+     "label": "Sync только по ключу",
+     "description": "Отдавать /sync/* только клиентам с действующим ключом (раздел Клиенты → Ключи)",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "syncClientStaleHours",
+     "type": "int",
+     "label": "Молчание клиента (ч)",
+     "description": "Сигнал здоровья, если известный клиент CrabIndex не приходил столько часов; 0 - выключить",
+     "sensitive": false,
+     "min": 0,
+     "max": null,
+     "enumValues": null
+    },
+    {
      "key": "mergeduplicates",
      "type": "bool",
      "label": "Объединять дубликаты",
@@ -152,6 +196,63 @@
    ]
   },
   {
+   "id": "notify",
+   "title": "Уведомления",
+   "description": "Сигналы карточки «Здоровье» (обзор): Telegram и/или вебхук. Пустые поля - канал выключен",
+   "fields": [
+    {
+     "key": "notify.enable",
+     "type": "bool",
+     "label": "Включить",
+     "description": "Отправлять новые и закрытые сигналы",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "notify.telegramToken",
+     "type": "password",
+     "label": "Telegram: токен бота",
+     "description": "От @BotFather, вида 123456:ABC…",
+     "sensitive": true,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "notify.telegramChatId",
+     "type": "string",
+     "label": "Telegram: chat id",
+     "description": "Id чата или канала, куда пишет бот (узнать: @userinfobot)",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "notify.webhookUrl",
+     "type": "password",
+     "label": "Вебхук (URL)",
+     "description": "POST JSON {host, at, new, resolved, active}",
+     "sensitive": true,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "notify.cooldownMinutes",
+     "type": "int",
+     "label": "Пауза повтора (мин)",
+     "description": "Один и тот же сигнал не повторяется чаще",
+     "sensitive": false,
+     "min": 0,
+     "max": null,
+     "enumValues": null
+    }
+   ]
+  },
+  {
    "id": "waf",
    "title": "WAF",
    "description": "Фильтрация запросов, лимиты и баны",
@@ -159,8 +260,8 @@
     {
      "key": "waf.enable",
      "type": "bool",
-     "label": "Включён",
-     "description": null,
+     "label": "Включить",
+     "description": "false - запросы не блокируются (статистика ведётся при logRequests)",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -170,7 +271,7 @@
      "key": "waf.logRequests",
      "type": "bool",
      "label": "Журнал запросов",
-     "description": "Хранить журнал и статистику в памяти",
+     "description": "Журнал и статистика в памяти, сбрасываются при перезапуске",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -179,17 +280,27 @@
     {
      "key": "waf.historySize",
      "type": "int",
-     "label": "Запросов в памяти",
-     "description": null,
+     "label": "Размер журнала",
+     "description": "Последних запросов в памяти",
      "sensitive": false,
-     "min": 100,
+     "min": 0,
      "max": 100000,
+     "enumValues": null
+    },
+    {
+     "key": "waf.whitelistLan",
+     "type": "bool",
+     "label": "LAN без ограничений",
+     "description": "LAN/loopback никогда не ограничиваются и не банятся (loopback - всегда)",
+     "sensitive": false,
+     "min": null,
+     "max": null,
      "enumValues": null
     },
     {
      "key": "waf.rateLimit.enable",
      "type": "bool",
-     "label": "Лимит запросов",
+     "label": "Rate limit",
      "description": null,
      "sensitive": false,
      "min": null,
@@ -199,28 +310,28 @@
     {
      "key": "waf.rateLimit.perMinute",
      "type": "int",
-     "label": "Запросов на IP в минуту",
-     "description": null,
+     "label": "Запросов в минуту",
+     "description": "За скользящую минуту с IPv4-адреса или подсети IPv6 /64. Превышение даёт 429 и бан.",
      "sensitive": false,
      "min": 1,
-     "max": 100000,
+     "max": null,
      "enumValues": null
     },
     {
      "key": "waf.rateLimit.banMinutes",
      "type": "int",
-     "label": "Бан за превышение, мин",
-     "description": null,
+     "label": "Бан за превышение (мин)",
+     "description": "Также бан за User-Agent",
      "sensitive": false,
      "min": 1,
-     "max": 525600,
+     "max": null,
      "enumValues": null
     },
     {
      "key": "waf.trapPaths",
      "type": "stringList",
-     "label": "Пути-ловушки",
-     "description": "Обращение банит IP на trapBanMinutes",
+     "label": "Ловушки",
+     "description": "Префиксы путей (без учёта регистра): 404 и бан, например /.env, /wp-admin",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -229,28 +340,18 @@
     {
      "key": "waf.trapBanMinutes",
      "type": "int",
-     "label": "Бан за ловушку, мин",
+     "label": "Бан за ловушку (мин)",
      "description": null,
      "sensitive": false,
      "min": 1,
-     "max": 525600,
+     "max": null,
      "enumValues": null
     },
     {
      "key": "waf.blockUserAgents",
      "type": "stringList",
-     "label": "Блокируемые User-Agent",
-     "description": "Регулярные выражения, без учёта регистра",
-     "sensitive": false,
-     "min": null,
-     "max": null,
-     "enumValues": null
-    },
-    {
-     "key": "waf.whitelistLan",
-     "type": "bool",
-     "label": "LAN без ограничений",
-     "description": "LAN и loopback не ограничиваются и не банятся",
+     "label": "Блок User-Agent",
+     "description": "Regex без учёта регистра, по одному на строку: sqlmap, nikto, masscan",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -260,7 +361,7 @@
      "key": "waf.domainAllowlistOnly",
      "type": "bool",
      "label": "Только разрешённые домены",
-     "description": "Запросы с Origin/Referer не из белого списка доменов и не с этого сервера → 403. Без Origin/Referer - пропускаются",
+     "description": "Пропускает свой домен, разрешённые домены и запросы без Origin/Referer. Запрет домена имеет приоритет. Остальные проверки WAF сохраняются.",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -356,6 +457,16 @@
      ]
     },
     {
+     "key": "syncKey",
+     "type": "password",
+     "label": "Ключ sync",
+     "description": "Ключ, выданный сервером синхронизации на его странице Клиенты; уходит заголовком X-CrabIndex-Key",
+     "sensitive": true,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
      "key": "syncsport",
      "type": "bool",
      "label": "Sync sport",
@@ -396,6 +507,16 @@
      "enumValues": null
     },
     {
+     "key": "timeSyncCheck",
+     "type": "int",
+     "label": "Сверка с syncapi (мин)",
+     "description": "Сравнение списка бакетов с сервером: недостающие докачиваются, лишние удаляются; 0 - выключить",
+     "sensitive": false,
+     "min": 0,
+     "max": null,
+     "enumValues": null
+    },
+    {
      "key": "saveCheckpointEveryNBatches",
      "type": "int",
      "label": "Sync checkpoint (батчей)",
@@ -406,12 +527,32 @@
      "enumValues": null
     },
     {
+     "key": "autoFixData",
+     "type": "bool",
+     "label": "Авточистка данных",
+     "description": "После проверки данных (cron раз в неделю или кнопка «Проверить сейчас») сразу запускать «Исправить всё», если отчёт не пустой. Шаги и результат видны в разделе Обслуживание",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
      "key": "maxreadfile",
      "type": "int",
      "label": "Max read file",
      "description": "Лимит чтения fdb",
      "sensitive": false,
      "min": 1,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "scanReadsPerSecond",
+     "type": "int",
+     "label": "Полные проходы: файлов/с",
+     "description": "Сколько шардов в секунду читают полные проходы по базе (индекс id, статистика, проверка данных, миграции). Бережёт диск с лимитом IOPS; 0 - без ограничения. Поиск не ограничивается",
+     "sensitive": false,
+     "min": 0,
      "max": null,
      "enumValues": null
     }
@@ -425,8 +566,8 @@
     {
      "key": "logFdb",
      "type": "bool",
-     "label": "Лог FileDB",
-     "description": "Data/log/fdb.*.log, default: true",
+     "label": "Журнал изменений базы",
+     "description": "Data/log/fdb.*.log: строка на каждое изменение раздачи. Много записи на диск, включайте для отладки. По умолчанию выключен",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -436,20 +577,20 @@
      "key": "logFdbRetentionDays",
      "type": "int",
      "label": "Хранение fdb логов (дней)",
-     "description": "0 - все",
+     "description": "0 — без ограничения по сроку",
      "sensitive": false,
      "min": 0,
-     "max": null,
+     "max": 1000000,
      "enumValues": null
     },
     {
      "key": "logFdbMaxSizeMb",
      "type": "int",
      "label": "Max размер fdb логов (MB)",
-     "description": "0 - без лимита",
+     "description": "Старые файлы удаляются при превышении; 0 - без лимита. По умолчанию 1024",
      "sensitive": false,
      "min": 0,
-     "max": null,
+     "max": 1000000,
      "enumValues": null
     },
     {
@@ -459,7 +600,7 @@
      "description": "0 - без лимита",
      "sensitive": false,
      "min": 0,
-     "max": null,
+     "max": 1000000,
      "enumValues": null
     },
     {
@@ -527,6 +668,36 @@
      "description": "JSON: tracks, sync, sync_spidr, cron, fdb, stats, parsers (None = выкл.)",
      "sensitive": false,
      "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "logging.files",
+     "type": "bool",
+     "label": "Лог в файлы",
+     "description": "Data/log/app.log и sync.log: те же строки, что в консоли, после фильтра уровней. Видны в разделе Логи",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "logging.fileMaxMb",
+     "type": "int",
+     "label": "Размер файла лога (MB)",
+     "description": "При превышении app.log переименовывается в app.1.log и начинается заново; 0 - без ротации",
+     "sensitive": false,
+     "min": 0,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "logging.syncFileMaxMb",
+     "type": "int",
+     "label": "Размер sync.log (MB)",
+     "description": "То же для sync.log, он подробнее (каждая страница и бакет), поэтому лимит больше; 0 - без ротации",
+     "sensitive": false,
+     "min": 0,
      "max": null,
      "enumValues": null
     }
@@ -721,7 +892,7 @@
      "key": "fdbPathLevels",
      "type": "int",
      "label": "Уровни fdb",
-     "description": "1–4",
+     "description": "1-4",
      "sensitive": false,
      "min": 1,
      "max": 4,
@@ -730,10 +901,10 @@
     {
      "key": "timeStatsUpdate",
      "type": "int",
-     "label": "Обновление stats (мин)",
-     "description": null,
+     "label": "Интервал между полными пересчётами статистики (мин)",
+     "description": "Укажите 1 минуту или больше. Значение -1 приостанавливает сбор статистики.",
      "sensitive": false,
-     "min": 1,
+     "min": -1,
      "max": null,
      "enumValues": null
     }
@@ -926,7 +1097,7 @@
      "key": "alloha.filterByYear",
      "type": "bool",
      "label": "Filter by year",
-     "description": "Если клиент не передал year - ±1 от Alloha",
+     "description": "Если клиент не передал year, ±1 от Alloha",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -1087,9 +1258,19 @@
      "key": "flaresolverr.sessionIdleMinutes",
      "type": "int",
      "label": "Idle сессии (мин)",
-     "description": "Закрыть Chromium после простоя (дефолт 120; keep-alive cron чаще)",
+     "description": "Закрыть Chromium после простоя (дефолт 30). При закрытии сессии Chrome завершается целиком и уносит процессы-сироты после упавших вкладок; keep-alive cron держит нужные сессии тёплыми",
      "sensitive": false,
      "min": 0,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "flaresolverr.maxSessions",
+     "type": "int",
+     "label": "Максимум браузеров",
+     "description": "На каждый URL FlareSolverr, по умолчанию 2. Перед созданием нового браузера закрывается самая давно использованная сессия. Браузерные запросы выполняются по одному на экземпляр",
+     "sensitive": false,
+     "min": 1,
      "max": null,
      "enumValues": null
     },
@@ -1132,6 +1313,36 @@
      "min": 1,
      "max": null,
      "enumValues": null
+    },
+    {
+     "key": "flaresolverr.backoff",
+     "type": "bool",
+     "label": "Пауза при отказах",
+     "description": "Если за полчаса успешных браузерных запросов к сайту меньше четверти (не меньше 8 запросов), браузер к нему не ходит backoffMinutes; каждая неудачная проба удваивает паузу до backoffMaxMinutes. Быстрый путь cffetch работает",
+     "sensitive": false,
+     "min": null,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "flaresolverr.backoffMinutes",
+     "type": "int",
+     "label": "Первая пауза (мин)",
+     "description": null,
+     "sensitive": false,
+     "min": 1,
+     "max": null,
+     "enumValues": null
+    },
+    {
+     "key": "flaresolverr.backoffMaxMinutes",
+     "type": "int",
+     "label": "Максимальная пауза (мин)",
+     "description": null,
+     "sensitive": false,
+     "min": 1,
+     "max": null,
+     "enumValues": null
     }
    ]
   },
@@ -1164,7 +1375,7 @@
      "key": "cffetch.impersonate",
      "type": "string",
      "label": "Impersonate",
-     "description": "chrome136 - не старше Chromium FlareSolverr",
+     "description": "chrome136, не старше Chromium FlareSolverr",
      "sensitive": false,
      "min": null,
      "max": null,
@@ -2883,6 +3094,16 @@
        "label": "Password",
        "description": null,
        "sensitive": true,
+       "min": null,
+       "max": null,
+       "enumValues": null
+      },
+      {
+       "key": "feedUrl",
+       "type": "string",
+       "label": "Адрес Atom-лент",
+       "description": "Каталог лент разделов. По умолчанию для rutracker.org используется https://feed.rutracker.cc/atom/f. Пустая строка включает HTML.",
+       "sensitive": false,
        "min": null,
        "max": null,
        "enumValues": null

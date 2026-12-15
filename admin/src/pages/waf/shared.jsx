@@ -81,7 +81,12 @@ export function useWafAction() {
         await after?.()
         return true
       } catch (e) {
-        if (e?.status !== 401) toast.error(t('waf_err_title'), e?.message || String(e))
+        if (e?.status === 503 && e.body?.pending) {
+          toast.error(t('waf_err_title'), t('waf_storage_error'))
+          await after?.()
+        } else if (e?.status !== 401) {
+          toast.error(t('waf_err_title'), e?.message || String(e))
+        }
         return false
       }
     },

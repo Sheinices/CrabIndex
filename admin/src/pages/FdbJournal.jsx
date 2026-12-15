@@ -1,43 +1,66 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { clearFdbLog, getFdbLog, setFdbLog } from "../lib/api.js";
 import { useConfirm } from "../components/Confirm.jsx";
 import { useToast } from "../components/Toast.jsx";
-import { Spinner, StatusDot, Toggle } from "../components/ui.jsx";
+import { ErrorBox, Spinner, StatusDot, Toggle } from "../components/ui.jsx";
 import { formatBytes } from "../lib/format.js";
 import { useT } from "../lang/index.jsx";
+
+const LIMITS = [
+  { key: "retentionDays", id: "fdb-days", label: "fdb_keep_days" },
+  { key: "maxSizeMb", id: "fdb-size", label: "fdb_max_mb" },
+  { key: "maxFiles", id: "fdb-files", label: "fdb_max_files" },
+];
+const MAX_LIMIT = 1_000_000;
 
 /** FileDB change journal (logFdb): on/off, limits and disk usage. */
 export function FdbJournalCard({ onChanged }) {
   const t = useT();
   const [st, setSt] = useState(null);
-  const [form, setForm] = useState({ retentionDays: "", maxSizeMb: "" });
+  const [loadError, setLoadError] = useState(null);
+  const [form, setForm] = useState({});
   const [busy, setBusy] = useState("");
   const confirm = useConfirm();
   const toast = useToast();
 
-  const apply = (v) => {
+  const loadLimits = useCallback((v) => {
     setSt(v);
-    setForm({
-      retentionDays: String(v.retentionDays ?? ""),
-      maxSizeMb: String(v.maxSizeMb ?? ""),
-    });
-  };
+    const entries = LIMITS.map(({ key }) => [key, String(v[key] ?? "")]);
+    setForm(Object.fromEntries(entries));
+  }, []);
+
+  const load = useCallback(
+    async ({ signal, keepDraft = false } = {}) => {
+      setLoadError(null);
+      try {
+        const state = await getFdbLog({ signal });
+        if (signal?.aborted) return;
+        if (keepDraft) setSt(state);
+        else loadLimits(state);
+      } catch (e) {
+        if (!signal?.aborted && e?.status !== 401) setLoadError(e);
+      }
+    },
+    [loadLimits],
+  );
 
   useEffect(() => {
-    getFdbLog()
-      .then(apply)
-      .catch(() => {});
-  }, []);
+    const request = new AbortController();
+    load({ signal: request.signal });
+    return () => request.abort();
+  }, [load]);
 
   const save = async (key, patch, done) => {
     setBusy(key);
     try {
       const r = await setFdbLog(patch);
-      apply(r.state);
+      setLoadError(null);
+      if (key === "limits") loadLimits(r.state);
+      else setSt(r.state);
       toast.success(done);
       onChanged?.();
     } catch (e) {
@@ -66,18 +89,21 @@ export function FdbJournalCard({ onChanged }) {
 
   const saveLimits = (e) => {
     e.preventDefault();
-    const retentionDays = Number(form.retentionDays);
-    const maxSizeMb = Number(form.maxSizeMb);
-    if (
-      !Number.isInteger(retentionDays) ||
-      retentionDays < 0 ||
-      !Number.isInteger(maxSizeMb) ||
-      maxSizeMb < 0
-    ) {
-      toast.error(t("fdb_check_values"), t("fdb_need_ints"));
-      return;
+    const patch = {};
+    for (const { key } of LIMITS) {
+      const value = Number(form[key]);
+      if (
+        !form[key].trim() ||
+        !Number.isInteger(value) ||
+        value < 0 ||
+        value > MAX_LIMIT
+      ) {
+        toast.error(t("fdb_check_values"), t("fdb_need_ints"));
+        return;
+      }
+      patch[key] = value;
     }
-    save("limits", { retentionDays, maxSizeMb }, t("fdb_limits_saved"));
+    save("limits", patch, t("fdb_limits_saved"));
   };
 
   const clear = async () => {
@@ -92,8 +118,8 @@ export function FdbJournalCard({ onChanged }) {
     try {
       const r = await clearFdbLog();
       toast.success(t("fdb_cleared", { files: r.files, bytes: formatBytes(r.bytes) }));
-      apply(await getFdbLog());
       onChanged?.();
+      await load({ keepDraft: true });
     } catch (e) {
       if (e?.status !== 401) toast.error(t("fdb_not_deleted"), e?.message || String(e));
     } finally {
@@ -101,8 +127,13 @@ export function FdbJournalCard({ onChanged }) {
     }
   };
 
-  if (!st) return null;
-  const over = st.maxSizeMb > 0 && st.totalBytes > st.maxSizeMb * 1024 * 1024;
+  if (loadError && !st) {
+    return <ErrorBox error={loadError} onRetry={() => load()} />;
+  }
+  if (!st) return <Spinner label={t("loading")} />;
+  const over =
+    (st.maxSizeMb > 0 && st.totalBytes > st.maxSizeMb * 1024 * 1024) ||
+    (st.maxFiles > 0 && st.files > st.maxFiles);
 
   return (
     <section className="card mb-6 p-5" aria-labelledby="fdb-journal">
@@ -121,6 +152,10 @@ export function FdbJournalCard({ onChanged }) {
           label={st.enabled ? t("fdb_enabled") : t("fdb_disabled")}
         />
       </div>
+      <ErrorBox
+        error={loadError}
+        onRetry={() => load({ keepDraft: true })}
+      />
       <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
         <StatusDot
           tone={over ? "warn" : st.totalBytes ? "brand" : "muted"}
@@ -151,39 +186,33 @@ export function FdbJournalCard({ onChanged }) {
         className="mt-4 flex flex-wrap items-end gap-3"
         onSubmit={saveLimits}
       >
-        <div>
-          <label className="label" htmlFor="fdb-days">
-            {t("fdb_keep_days")}
-          </label>
-          <input
-            id="fdb-days"
-            type="number"
-            min="0"
-            className="input w-40"
-            value={form.retentionDays}
-            onChange={(e) =>
-              setForm({ ...form, retentionDays: e.target.value })
-            }
-          />
-        </div>
-        <div>
-          <label className="label" htmlFor="fdb-size">
-            {t("fdb_max_mb")}
-          </label>
-          <input
-            id="fdb-size"
-            type="number"
-            min="0"
-            className="input w-40"
-            value={form.maxSizeMb}
-            onChange={(e) => setForm({ ...form, maxSizeMb: e.target.value })}
-          />
-        </div>
+        {LIMITS.map(({ key, id, label }) => (
+          <div key={key} className="min-w-0 flex-1 basis-40">
+            <label className="label" htmlFor={id}>
+              {t(label)}
+            </label>
+            <input
+              id={id}
+              type="number"
+              inputMode="numeric"
+              required
+              min="0"
+              max={MAX_LIMIT}
+              aria-describedby="fdb-limits-note"
+              disabled={busy === "limits"}
+              className="input tabular-nums"
+              value={form[key]}
+              onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+            />
+          </div>
+        ))}
         <button type="submit" className="btn btn-sm" disabled={!!busy}>
           {busy === "limits" ? <Spinner /> : null} {t("fdb_save_limits")}
         </button>
       </form>
-      <p className="mt-3 text-xs text-muted">{t("fdb_note")}</p>
+      <p id="fdb-limits-note" className="mt-3 text-xs leading-relaxed text-muted">
+        {t("fdb_note")}
+      </p>
     </section>
   );
 }

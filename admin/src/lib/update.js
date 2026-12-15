@@ -20,6 +20,8 @@ export const STAGE_KEYS = {
   verifying: 'stage_verifying',
   installing: 'stage_installing',
   restarting: 'stage_restarting',
+  connecting: 'stage_connecting',
+  complete: 'stage_complete',
   error: 'error',
 }
 
@@ -40,7 +42,7 @@ export function cleanVersion(v) {
 
 /** True once the server reports the target version (after the restart). */
 export function reachedTarget(sessionVersion, target) {
-  return Boolean(target) && cleanVersion(sessionVersion) === cleanVersion(target)
+  return Boolean(cleanVersion(target)) && cleanVersion(sessionVersion) === cleanVersion(target)
 }
 
 /** Release notes as plain lines: markdown headers / bullets kept readable, max `limit` lines. */

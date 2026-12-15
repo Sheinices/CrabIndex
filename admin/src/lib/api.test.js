@@ -2,7 +2,10 @@
 // Copyright (c) 2026 CrabIndex contributors
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, apiUrl, ApiError, getConfig, login, onUnauthorized, runCron, saveConfig } from './api.js'
+import {
+  api, apiUrl, ApiError, createSyncKey, deleteSyncKey, enableSyncKey, getConfig,
+  login, onUnauthorized, revokeSyncKey, runCron, saveConfig,
+} from './api.js'
 import { setBaseForTests } from './base.js'
 
 function mockFetch(status, body, contentType = 'application/json') {
@@ -40,6 +43,20 @@ describe('api client', () => {
     expect(init.headers['X-Crab-Admin']).toBe('1')
     expect(init.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(init.body)).toEqual({ data: { a: 1 }, format: 'yaml' })
+  })
+
+  it.each([
+    ['create', createSyncKey],
+    ['revoke', revokeSyncKey],
+    ['enable', enableSyncKey],
+    ['delete', deleteSyncKey],
+  ])('uses POST for sync key %s and rejects an unsuccessful response', async (action, change) => {
+    const fetch = mockFetch(200, { ok: false, error: 'key error' })
+    await expect(change('home box')).rejects.toMatchObject({ status: 200, message: 'key error' })
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`/secret-panel/api/cron/sync/keys/${action}?name=home+box`)
+    expect(init.method).toBe('POST')
+    expect(init.headers['X-Crab-Admin']).toBe('1')
   })
 
   it('notifies unauthorized listeners on 401 and throws ApiError', async () => {

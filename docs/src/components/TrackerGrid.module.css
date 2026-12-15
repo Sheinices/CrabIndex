@@ -2,29 +2,49 @@
   margin: 1rem 0 2rem;
 }
 
-.controls {
+.controls,
+.filters {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
+}
+
+.controls {
   margin-bottom: 1rem;
 }
 
 .search {
-  flex: 1;
-  min-width: 200px;
+  flex: 1 1 12rem;
+  min-width: 0;
   padding: 0.5rem 0.8rem;
   border-radius: 10px;
   border: 1px solid var(--ifm-color-emphasis-300);
   background: var(--ifm-background-surface-color);
   color: var(--ifm-font-color-base);
-  font-size: 0.95rem;
+  font-size: 1rem;
+}
+
+.search:focus-visible,
+.wrap button:focus-visible {
+  outline: 2px solid var(--ifm-color-primary);
+  outline-offset: 2px;
+}
+
+.reset {
+  color: var(--ifm-color-primary);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  font: inherit;
 }
 
 .chip,
 .chipActive {
   padding: 0.35rem 0.8rem;
-  border-radius: 999px;
+  border-radius: 0.5rem;
   border: 1px solid var(--ifm-color-emphasis-300);
   background: transparent;
   color: var(--ifm-font-color-base);
@@ -33,14 +53,18 @@
 }
 
 .chipActive {
-  background: var(--ifm-color-primary);
+  background: var(--ifm-hover-overlay);
   border-color: var(--ifm-color-primary);
-  color: #fff;
+  color: var(--ifm-color-primary);
+}
+
+.chip:hover {
+  border-color: var(--ifm-color-primary);
 }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
   gap: 0.75rem;
 }
 
@@ -52,14 +76,13 @@
   border-radius: 12px;
   border: 1px solid var(--ifm-color-emphasis-300);
   color: inherit;
-  transition: border-color 0.12s ease, transform 0.12s ease;
+  transition: border-color 0.12s ease;
 }
 
 .card:hover {
   text-decoration: none;
   color: inherit;
   border-color: var(--ifm-color-primary);
-  transform: translateY(-1px);
 }
 
 .icon {
@@ -91,7 +114,7 @@
 
 .badge[data-kind='trio'] {
   background: rgba(232, 93, 36, 0.15);
-  color: var(--ifm-color-primary-darker);
+  color: var(--ifm-color-primary);
 }
 
 .badge[data-kind='api'] {

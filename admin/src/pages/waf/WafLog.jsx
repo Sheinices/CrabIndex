@@ -44,16 +44,15 @@ export function WafLog() {
   const [draft, setDraft] = useState({ ip: filters.ip, path: filters.path, origin: filters.origin, host: filters.host })
   const [paused, setPaused] = useState(false)
   const query = useMemo(() => buildRequestsQuery(filters), [filters])
-  const { data, error, loading, reload } = usePolling(() => getWafRequests(query), paused ? 0 : 5000, { enabled: !paused })
+  const { data, error, loading, reload } = usePolling((opts) => getWafRequests(query, opts), 5000, {
+    enabled: !paused,
+    key: query,
+  })
 
   // Keep the text inputs in sync when filters change from outside (IP click, links).
   useEffect(() => {
     setDraft({ ip: filters.ip, path: filters.path, origin: filters.origin, host: filters.host })
   }, [filters.ip, filters.path, filters.origin, filters.host])
-
-  useEffect(() => {
-    reload()
-  }, [query, reload])
 
   const update = (patch) => {
     const next = { ...filters, ...patch }
@@ -69,7 +68,12 @@ export function WafLog() {
   }
 
   const rows = Array.isArray(data) ? data : Array.isArray(data?.requests) ? data.requests : []
-  const active = filters.ip || filters.path || filters.origin || filters.host || filters.status || filters.blocked
+  const active = [filters.ip, filters.path, filters.origin, filters.host, filters.status, filters.blocked].some(Boolean)
+  const canReset = active || filters.limit !== 200 || Object.values(draft).some(Boolean)
+  const reset = () => {
+    setDraft({ ip: '', path: '', origin: '', host: '' })
+    if (params.size) setParams(new URLSearchParams())
+  }
 
   return (
     <div className="space-y-4">
@@ -150,8 +154,8 @@ export function WafLog() {
           <button type="submit" className="btn btn-primary">
             <Filter className="size-4" aria-hidden="true" /> {t('apply')}
           </button>
-          {active ? (
-            <button type="button" className="btn" onClick={() => setParams(new URLSearchParams())}>
+          {canReset ? (
+            <button type="button" className="btn" onClick={reset}>
               <X className="size-4" aria-hidden="true" /> {t('reset')}
             </button>
           ) : null}

@@ -127,6 +127,16 @@ fn min(v: i32) -> F {
     }
 }
 
+pub const MAX_FDB_LOG_LIMIT: i32 = 1_000_000;
+
+fn fdb_log_limit() -> F {
+    F {
+        min: Some(0),
+        max: Some(MAX_FDB_LOG_LIMIT),
+        ..F::default()
+    }
+}
+
 fn secret() -> F {
     F {
         sensitive: true,
@@ -193,8 +203,23 @@ pub fn get() -> Value {
         group("server", "Сервер", Some("Прослушивание и ключи доступа"), vec![
             fd("listenip", "string", "IP прослушивания", Some("any или конкретный IP")),
             field("listenport", "int", "Порт", Some("1-65535"), F { min: Some(1), max: Some(65535), ..F::default() }),
-            fd("trustedProxies", "stringList", "Доверенные прокси (CIDR)", Some("Дополнительные IP/CIDR reverse proxy (например 172.16.0.0/12 в Docker); loopback доверяется всегда")),
-            field("clientIpHeader", "select", "Заголовок IP от прокси", Some("xff (X-Forwarded-For, по умолчанию), x-real-ip, cloudflare (CF-Connecting-IP)"), enums(&["xff", "x-real-ip", "cloudflare"])),
+            fd(
+                "trustedProxies",
+                "stringList",
+                "Доверенные прокси (CIDR)",
+                Some("Укажите IP или CIDR своих прокси, например 172.18.0.2. Loopback доверяется всегда."),
+            ),
+            field(
+                "clientIpHeader",
+                "select",
+                "Заголовок IP от прокси",
+                Some(concat!(
+                    "Новые установки используют xff (X-Forwarded-For). ",
+                    "Для X-Real-IP выберите x-real-ip, для CF-Connecting-IP выберите cloudflare. ",
+                    "В старых файлах без этого поля действует автоопределение только на loopback.",
+                )),
+                enums(&["xff", "x-real-ip", "cloudflare"]),
+            ),
             field("apikey", "password", "API ключ", Some("Пусто - без проверки"), secret()),
             field("devkey", "password", "Dev ключ", Some("Пароль входа в админ-панель; ключ для /dev/, /cron/, /jsondb из интернета и через туннель"), secret()),
             fd("web", "bool", "Веб-интерфейс", Some("Раздавать сайт и документацию из wwwroot/ (админ-панель включается отдельно: admin.enable)")),
@@ -224,9 +249,9 @@ pub fn get() -> Value {
         ]),
         group("logging", "Логирование", Some("Файлы в Data/log/ и уровни консоли (journalctl)"), vec![
             fd("logFdb", "bool", "Журнал изменений базы", Some("Data/log/fdb.*.log: строка на каждое изменение раздачи. Много записи на диск, включайте для отладки. По умолчанию выключен")),
-            field("logFdbRetentionDays", "int", "Хранение fdb логов (дней)", Some("0 - все"), min(0)),
-            field("logFdbMaxSizeMb", "int", "Max размер fdb логов (MB)", Some("Старые файлы удаляются при превышении; 0 - без лимита. По умолчанию 1024"), min(0)),
-            field("logFdbMaxFiles", "int", "Max файлов fdb логов", Some("0 - без лимита"), min(0)),
+            field("logFdbRetentionDays", "int", "Хранение fdb логов (дней)", Some("0 — без ограничения по сроку"), fdb_log_limit()),
+            field("logFdbMaxSizeMb", "int", "Max размер fdb логов (MB)", Some("Старые файлы удаляются при превышении; 0 - без лимита. По умолчанию 1024"), fdb_log_limit()),
+            field("logFdbMaxFiles", "int", "Max файлов fdb логов", Some("0 - без лимита"), fdb_log_limit()),
             fd("logParsers", "bool", "Лог парсеров", Some("Data/log/{tracker}.log, default: true")),
             field("logging.defaultLevel", "select", "Уровень консоли", Some("Минимальный уровень для journalctl"), enums(&["Trace", "Debug", "Information", "Warning", "Error", "Critical", "None"])),
             fd("logging.consoleTimestamp", "bool", "Время в консоли", Some("Дублировать timestamp в строке сообщения")),
@@ -262,8 +287,8 @@ pub fn get() -> Value {
                 "timeStatsUpdate",
                 "int",
                 "Интервал между полными пересчётами статистики (мин)",
-                Some("Между проходами изменения проверяются каждые 5 минут."),
-                min(1),
+                Some("Укажите 1 минуту или больше. Значение -1 приостанавливает сбор статистики."),
+                min(-1),
             ),
         ]),
         group("evercache", "Evercache", None, vec![
@@ -345,12 +370,26 @@ pub fn get() -> Value {
             field("waf.historySize", "int", "Размер журнала", Some("Последних запросов в памяти"), F { min: Some(0), max: Some(MAX_WAF_HISTORY), ..F::default() }),
             fd("waf.whitelistLan", "bool", "LAN без ограничений", Some("LAN/loopback никогда не ограничиваются и не банятся (loopback - всегда)")),
             fd("waf.rateLimit.enable", "bool", "Rate limit", None),
-            field("waf.rateLimit.perMinute", "int", "Запросов/мин с IP", Some("Скользящая минута; превышение → 429 и бан"), min(1)),
+            field(
+                "waf.rateLimit.perMinute",
+                "int",
+                "Запросов в минуту",
+                Some("За скользящую минуту с IPv4-адреса или подсети IPv6 /64. Превышение даёт 429 и бан."),
+                min(1),
+            ),
             field("waf.rateLimit.banMinutes", "int", "Бан за превышение (мин)", Some("Также бан за User-Agent"), min(1)),
             fd("waf.trapPaths", "stringList", "Ловушки", Some("Префиксы путей (без учёта регистра): 404 и бан, например /.env, /wp-admin")),
             field("waf.trapBanMinutes", "int", "Бан за ловушку (мин)", None, min(1)),
             fd("waf.blockUserAgents", "stringList", "Блок User-Agent", Some("Regex без учёта регистра, по одному на строку: sqlmap, nikto, masscan")),
-            fd("waf.domainAllowlistOnly", "bool", "Только разрешённые домены", Some("Запросы с Origin/Referer не из белого списка доменов и не с этого сервера → 403. Без Origin/Referer - пропускаются")),
+            fd(
+                "waf.domainAllowlistOnly",
+                "bool",
+                "Только разрешённые домены",
+                Some(concat!(
+                    "Пропускает свой домен, разрешённые домены и запросы без Origin/Referer. ",
+                    "Запрет домена имеет приоритет. Остальные проверки WAF сохраняются.",
+                )),
+            ),
         ]),
         tracker_groups(),
     ];
@@ -466,15 +505,24 @@ pub fn validate_against_schema(
         c.saveCheckpointEveryNBatches < 0,
         "saveCheckpointEveryNBatches: не может быть отрицательным",
     );
-    err(c.timeStatsUpdate < 1, "timeStatsUpdate: должно быть ≥ 1");
+    err(
+        c.timeStatsUpdate != -1 && c.timeStatsUpdate < 1,
+        "timeStatsUpdate: укажите -1 для паузы или интервал от 1 минуты",
+    );
     err(c.maxreadfile < 1, "maxreadfile: должно быть ≥ 1");
     if c.fdbPathLevels < 1 || c.fdbPathLevels > 4 {
         warnings.push("fdbPathLevels: рекомендуется 1-4".into());
     }
-    err(
-        c.logFdbRetentionDays < 0,
-        "logFdbRetentionDays: не может быть отрицательным",
-    );
+    for (field, value) in [
+        ("logFdbRetentionDays", c.logFdbRetentionDays),
+        ("logFdbMaxSizeMb", c.logFdbMaxSizeMb),
+        ("logFdbMaxFiles", c.logFdbMaxFiles),
+    ] {
+        err(
+            !(0..=MAX_FDB_LOG_LIMIT).contains(&value),
+            &format!("{field}: значение должно быть от 0 до {MAX_FDB_LOG_LIMIT}"),
+        );
+    }
     err(
         c.tracksdelay < 0,
         "tracksdelay: не может быть отрицательным",
@@ -565,7 +613,12 @@ pub fn validate_against_schema(
             errors.push(format!("trustedProxies: некорректный IP/CIDR «{t}»"));
         }
     }
-    let ip_hdr = c.clientIpHeader.trim().to_ascii_lowercase();
+    let ip_hdr = c
+        .clientIpHeader
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     if !ip_hdr.is_empty() && !matches!(ip_hdr.as_str(), "xff" | "x-real-ip" | "cloudflare") {
         errors.push("clientIpHeader: допустимы xff, x-real-ip или cloudflare".into());
     }
@@ -583,6 +636,33 @@ pub fn validate_against_schema(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statistics_pause_and_journal_limits_match_the_runtime() {
+        let mut c = AppOptions {
+            timeStatsUpdate: -1,
+            logFdbMaxSizeMb: MAX_FDB_LOG_LIMIT,
+            ..AppOptions::default()
+        };
+        let mut errors = Vec::new();
+        validate_against_schema(&c, &mut errors, &mut Vec::new());
+        assert!(errors.is_empty(), "{errors:?}");
+
+        c.timeStatsUpdate = 0;
+        c.logFdbRetentionDays = -1;
+        c.logFdbMaxSizeMb = MAX_FDB_LOG_LIMIT + 1;
+        c.logFdbMaxFiles = -1;
+        validate_against_schema(&c, &mut errors, &mut Vec::new());
+        assert_eq!(errors.len(), 4);
+        for field in [
+            "timeStatsUpdate",
+            "logFdbRetentionDays",
+            "logFdbMaxSizeMb",
+            "logFdbMaxFiles",
+        ] {
+            assert!(errors.iter().any(|e| e.starts_with(field)), "{errors:?}");
+        }
+    }
 
     #[test]
     fn admin_group_and_rules() {

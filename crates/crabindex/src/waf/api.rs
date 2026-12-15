@@ -16,7 +16,7 @@ use super::domains::{self, BUILTIN_BLOCKED_DOMAINS};
 use super::net::{loopback_nets, IpNet};
 use super::stats::{RequestFilter, MAX_IPS};
 use super::store::{iso, BotList, DomainKind, ListEntry, ListKind};
-use super::{client_ip, save_in_background, WAF};
+use super::{client_ip, flush_pending, WAF};
 use crate::admin::json_response;
 use crate::config_api::schema::MAX_WAF_HISTORY;
 
@@ -85,6 +85,20 @@ fn limit(q: &[(String, String)], max: usize) -> usize {
 
 fn ok() -> Response {
     json_response(StatusCode::OK, json!({ "ok": true }))
+}
+
+async fn persist() -> Response {
+    match flush_pending().await {
+        Ok(()) => ok(),
+        Err(_) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "ok": false,
+                "pending": true,
+                "error": "Правила WAF действуют в памяти. Запись Data/waf.json не удалась, сервер повторит её автоматически.",
+            }),
+        ),
+    }
 }
 
 fn bad(msg: impl Into<String>) -> Response {
@@ -216,10 +230,7 @@ pub async fn handle(req: Request, sub: &str) -> Response {
                 Err(r) => return r,
             };
             match add_rule(&v, you, now) {
-                Ok(()) => {
-                    save_in_background();
-                    ok()
-                }
+                Ok(()) => persist().await,
                 Err(e) => bad(e),
             }
         }
@@ -248,8 +259,7 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             if !removed {
                 return not_found();
             }
-            save_in_background();
-            ok()
+            persist().await
         }
         (Method::POST, "ban") => {
             let you = client_ip(&req);
@@ -258,10 +268,7 @@ pub async fn handle(req: Request, sub: &str) -> Response {
                 Err(r) => return r,
             };
             match add_ban(&v, you, now) {
-                Ok(()) => {
-                    save_in_background();
-                    ok()
-                }
+                Ok(()) => persist().await,
                 Err(e) => bad(e),
             }
         }
@@ -272,8 +279,7 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             if !WAF.unban(ip) {
                 return not_found();
             }
-            save_in_background();
-            ok()
+            persist().await
         }
         (Method::POST, "reset") => {
             WAF.stats.reset();
@@ -294,10 +300,8 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             let Some(block) = v["block"].as_bool() else {
                 return bad("block: true or false expected");
             };
-            if WAF.set_bot_category(c, block) {
-                save_in_background();
-            }
-            ok()
+            WAF.set_bot_category(c, block);
+            persist().await
         }
         (Method::POST, "bots/rules") => {
             let v = match body_json(req).await {
@@ -305,10 +309,7 @@ pub async fn handle(req: Request, sub: &str) -> Response {
                 Err(r) => return r,
             };
             match add_bot_rule(&v, now) {
-                Ok(()) => {
-                    save_in_background();
-                    ok()
-                }
+                Ok(()) => persist().await,
                 Err(e) => bad(e),
             }
         }
@@ -323,8 +324,7 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             if !WAF.remove_bot(kind, value) {
                 return not_found();
             }
-            save_in_background();
-            ok()
+            persist().await
         }
         (Method::POST, "bots/robots") => {
             let v = match body_json(req).await {
@@ -334,10 +334,8 @@ pub async fn handle(req: Request, sub: &str) -> Response {
             let Some(disallow) = v["disallow"].as_bool() else {
                 return bad("disallow: true or false expected");
             };
-            if WAF.set_robots_disallow(disallow) {
-                save_in_background();
-            }
-            ok()
+            WAF.set_robots_disallow(disallow);
+            persist().await
         }
         _ => json_response(StatusCode::NOT_FOUND, json!({ "error": "not found" })),
     }

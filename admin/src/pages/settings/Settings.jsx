@@ -1,9 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useBlocker, useSearchParams } from 'react-router'
-import { CheckCircle2, ChevronDown, Code2, Copy, ExternalLink, FileCheck2, KeyRound, ListTree, RefreshCw, Save, Search, Sparkles } from 'lucide-react'
+import {
+  CheckCircle2,
+  ChevronDown,
+  Code2,
+  Copy,
+  ExternalLink,
+  FileCheck2,
+  KeyRound,
+  ListTree,
+  RefreshCw,
+  Save,
+  Search,
+  Sparkles,
+} from 'lucide-react'
 import * as apiClient from '../../lib/api.js'
 import {
   adminAccessChanges,
@@ -17,27 +30,48 @@ import {
 import { useToast } from '../../components/Toast.jsx'
 import { useConfirm } from '../../components/Confirm.jsx'
 import { Modal } from '../../components/Modal.jsx'
-import { ErrorBox, PageHeader, Spinner } from '../../components/ui.jsx'
+import { DocsLink, ErrorBox, PageHeader, Spinner } from '../../components/ui.jsx'
 import { useTheme } from '../../hooks/useTheme.js'
 import { formatDate } from '../../lib/format.js'
 import { SettingsField } from './SettingsField.jsx'
 import { ACCESS_LABELS, DiffDialog } from './DiffDialog.jsx'
-import { useT } from '../../lang/index.jsx'
+import { tGlobal, useT } from '../../lang/index.jsx'
 
 const CodeEditor = lazy(() => import('./CodeEditor.jsx'))
 
-function FieldGrid({ fields, data, onChange, prefix }) {
+function focusInvalidField(path) {
+  const fields = document.querySelectorAll('[data-setting][aria-invalid="true"]')
+  const field = Array.from(fields).find((item) => item.dataset.setting === path)
+  if (!field) return false
+  const details = field.closest('details')
+  if (details) details.open = true
+  field.focus({ preventScroll: true })
+  field.scrollIntoView?.({ block: 'center' })
+  return true
+}
+
+function FieldGrid({ fields, data, onChange, prefix, problems, onInvalid }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      {(fields || []).map((f) => {
-        const path = prefix ? `${prefix}.${f.key}` : f.key
-        return <SettingsField key={path} field={f} path={path} value={getByPath(data, path)} onChange={(v) => onChange(path, v)} />
+    <div className="grid gap-x-5 gap-y-6 wrap-anywhere @xl:grid-cols-2">
+      {(fields || []).map((field) => {
+        const path = prefix ? `${prefix}.${field.key}` : field.key
+        return (
+          <SettingsField
+            key={path}
+            field={field}
+            path={path}
+            value={getByPath(data, path)}
+            onChange={(v) => onChange(path, v)}
+            problem={problems[path]}
+            onInvalid={(problem) => onInvalid(path, problem)}
+          />
+        )
       })}
     </div>
   )
 }
 
-function TrackersGroup({ group, data, onChange }) {
+function TrackersGroup({ group, data, ...editor }) {
   const t = useT()
   const [q, setQ] = useState('')
   const list = (group.trackers || []).filter((tr) => {
@@ -49,7 +83,14 @@ function TrackersGroup({ group, data, onChange }) {
     <div className="space-y-3">
       <div className="relative max-w-sm">
         <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden="true" />
-        <input type="search" className="input pl-9" placeholder={t('st_search_tracker_host')} aria-label={t('tr_search')} value={q} onChange={(e) => setQ(e.target.value)} />
+        <input
+          type="search"
+          className="input pl-9"
+          placeholder={t('st_search_tracker_host')}
+          aria-label={t('tr_search')}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
       </div>
       <p className="text-xs text-muted">{t('st_shown_of', { shown: list.length, total: (group.trackers || []).length })}</p>
       {list.map((tr) => (
@@ -59,13 +100,30 @@ function TrackersGroup({ group, data, onChange }) {
             <span className="truncate font-mono text-xs text-muted">{String(getByPath(data, `${tr.id}.host`) ?? '')}</span>
             <ChevronDown className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
           </summary>
-          <div className="border-t border-border p-4">
-            <FieldGrid fields={tr.fields} data={data} onChange={onChange} prefix={tr.id} />
+          <div className="@container border-t border-border p-4">
+            <FieldGrid fields={tr.fields} data={data} prefix={tr.id} {...editor} />
           </div>
         </details>
       ))}
     </div>
   )
+}
+
+function accessSummary(original, data) {
+  const changes = adminAccessChanges(original, data)
+  if (!changes.length) return null
+
+  let warning
+  if (data.admin?.enable === false) warning = 'st_admin_disabled_note'
+  else if (!data.admin?.token) warning = 'st_admin_token_missing'
+  else if (!data.devkey) warning = 'st_admin_key_missing'
+
+  const urlChanged = changes.includes('admin.path') || changes.includes('admin.token')
+  return {
+    changes,
+    warning,
+    url: urlChanged && !warning ? adminEntryUrl(data) : null,
+  }
 }
 
 function SavedAccessDialog({ info, onClose }) {
@@ -80,7 +138,6 @@ function SavedAccessDialog({ info, onClose }) {
       toast.error(t('copy_failed'))
     }
   }
-  const urlChanged = info.changes.some((k) => k === 'admin.path' || k === 'admin.token')
   return (
     <Modal
       open
@@ -92,7 +149,7 @@ function SavedAccessDialog({ info, onClose }) {
           <button type="button" className="btn" onClick={onClose}>
             {t('close')}
           </button>
-          {urlChanged && info.enabled ? (
+          {info.url ? (
             <a className="btn btn-primary" href={info.url}>
               <ExternalLink className="size-4" aria-hidden="true" /> {t('st_go_new_addr')}
             </a>
@@ -106,18 +163,20 @@ function SavedAccessDialog({ info, onClose }) {
             <li key={k}>{t(ACCESS_LABELS[k] || k)}</li>
           ))}
         </ul>
-        {!info.enabled ? <p className="text-danger">{t('st_admin_disabled_note')}</p> : null}
-        <div>
-          <p className="label">{t('st_entry_addr')}</p>
-          <div className="flex gap-2">
-            <code className="input overflow-x-auto font-mono text-xs whitespace-nowrap">{info.url}</code>
-            <button type="button" className="btn" onClick={copy} aria-label={t('st_copy_addr')}>
-              <Copy className="size-4" aria-hidden="true" />
-            </button>
+        {info.warning ? <p className="text-danger">{t(info.warning)}</p> : null}
+        {info.url ? (
+          <div>
+            <p className="label">{t('st_entry_addr')}</p>
+            <div className="flex gap-2">
+              <code className="input min-w-0 overflow-x-auto font-mono text-xs whitespace-nowrap">{info.url}</code>
+              <button type="button" className="btn" onClick={copy} aria-label={t('st_copy_addr')}>
+                <Copy className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+            <p className="mt-2">{t('st_session_old_addr')}</p>
           </div>
-        </div>
-        {urlChanged ? <p>{t('st_session_old_addr')}</p> : null}
-        {info.changes.includes('devkey') ? <p>{t('st_use_new_devkey')}</p> : null}
+        ) : null}
+        {!info.warning && info.changes.includes('devkey') ? <p>{t('st_use_new_devkey')}</p> : null}
         <p className="text-xs text-muted">
           {t('st_cmd_note_prefix')} <code className="font-mono">crabindex admin</code>.
         </p>
@@ -132,55 +191,99 @@ export default function SettingsPage() {
   const confirm = useConfirm()
   const { theme } = useTheme()
   // `?group=waf` deep-links to a settings group (e.g. from the WAF page).
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const requestedGroup = searchParams.get('group')
+  const loadRequest = useRef(null)
+  const pendingFocus = useRef(null)
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
-  const [busy, setBusy] = useState(false)
+  const [operation, setOperation] = useState(null)
+  const busy = loading || !!operation
   const [meta, setMeta] = useState({})
   const [schema, setSchema] = useState(null)
   const [original, setOriginal] = useState({})
   const [formData, setFormData] = useState({})
   const [raw, setRaw] = useState('')
+  const [rawBase, setRawBase] = useState('')
   const [format, setFormat] = useState('yaml')
   const [mode, setMode] = useState('form')
-  const [activeGroup, setActiveGroup] = useState(requestedGroup)
-  const [dirty, setDirty] = useState(false)
+  const [problems, setProblems] = useState({})
+  const hasProblems = Object.keys(problems).length > 0
+  const formChanged = useMemo(() => JSON.stringify(original) !== JSON.stringify(formData), [original, formData])
+  const dirty = hasProblems || formChanged || (mode === 'raw' && raw !== rawBase)
   const [rev, setRev] = useState(0)
   const [validation, setValidation] = useState(null)
   const [pending, setPending] = useState(null)
   const [accessInfo, setAccessInfo] = useState(null)
 
+  const groups = schema?.groups || []
+  const group = groups.find((g) => g.id === requestedGroup) || groups[0]
+  const selectGroup = (id) => {
+    const next = new URLSearchParams(searchParams)
+    next.set('group', id)
+    setSearchParams(next, { replace: true })
+  }
+
+  const showProblem = (path, groupId) => {
+    if (focusInvalidField(path)) return
+    pendingFocus.current = path
+    if (groupId !== group.id) {
+      selectGroup(groupId)
+    } else {
+      // Reset a search hiding the tracker. Invalid drafts stay in problems.
+      setRev((r) => r + 1)
+    }
+  }
+
+  useEffect(() => {
+    if (pendingFocus.current) {
+      focusInvalidField(pendingFocus.current)
+      pendingFocus.current = null
+    }
+  }, [group?.id, rev])
+
   const load = useCallback(async (fmt) => {
+    loadRequest.current?.abort()
+    const controller = new AbortController()
+    loadRequest.current = controller
+    const { signal } = controller
     setLoading(true)
     setLoadError(null)
     try {
-      const res = await apiClient.getConfig(fmt)
-      if (res?.ok === false) throw new Error(res.error || t('st_err_load'))
+      const res = await apiClient.getConfig(fmt, { signal })
+      if (signal.aborted) return
+      if (!res?.ok || !res.data) throw new Error(res?.error || tGlobal('st_err_load'))
       let sch = res.schema
-      if (!sch) sch = (await apiClient.getConfigSchema())?.schema
-      const s = withAdminGroup(sch || { groups: [] })
-      setSchema(s)
+      if (!sch) sch = (await apiClient.getConfigSchema({ signal }))?.schema
+      if (signal.aborted) return
+      if (!sch?.groups?.length) throw new Error(tGlobal('st_schema_empty'))
+      setSchema(withAdminGroup(sch))
       setOriginal(deepClone(res.data || {}))
       setFormData(deepClone(res.data || {}))
       setRaw(res.content || '')
-      const f = res.displayFormat === 'json' || res.displayFormat === 'yaml' ? res.displayFormat : res.format === 'json' ? 'json' : 'yaml'
-      setFormat(f)
-      setMeta({ path: res.path, format: res.format, lastModifiedUtc: res.lastModifiedUtc, sensitiveFields: res.sensitiveFields, examplePath: res.examplePath })
-      setActiveGroup((g) => (g && s.groups.some((x) => x.id === g) ? g : s.groups[0]?.id ?? null))
-      setDirty(false)
+      setRawBase(res.content || '')
+      setFormat((res.displayFormat || res.format) === 'json' ? 'json' : 'yaml')
+      setMeta({
+        path: res.path,
+        format: res.format,
+        lastModifiedUtc: res.lastModifiedUtc,
+        revision: res.revision,
+        sensitiveFields: res.sensitiveFields,
+      })
+      setProblems({})
       setValidation(null)
       setRev((r) => r + 1)
     } catch (e) {
-      if (e?.status !== 401) setLoadError(e)
+      if (!signal.aborted && e?.status !== 401) setLoadError(e)
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
-  }, [t])
+  }, [])
 
   useEffect(() => {
     load()
+    return () => loadRequest.current?.abort()
   }, [load])
 
   useEffect(() => {
@@ -205,9 +308,27 @@ export default function SettingsPage() {
   }, [blocker, confirm, t])
 
   const onFieldChange = useCallback((path, value) => {
-    setFormData((d) => setByPath(d, path, value))
-    setDirty(true)
-  }, [])
+    const before = getByPath(original, path)
+    const nextValue = value === null && (before === '' || before === undefined) ? before : value
+    setFormData((d) => setByPath(d, path, nextValue))
+    setValidation(null)
+    setProblems((prev) => {
+      if (!prev[path]) return prev
+      const next = { ...prev }
+      delete next[path]
+      return next
+    })
+  }, [original])
+
+  const editor = {
+    data: formData,
+    onChange: onFieldChange,
+    problems,
+    onInvalid: (path, problem) => {
+      setValidation(null)
+      setProblems((prev) => ({ ...prev, [path]: { ...problem, group: group.id } }))
+    },
+  }
 
   /** Current editor state as `{ data, format }` (raw mode is parsed server-side). */
   const payload = async () => {
@@ -217,24 +338,33 @@ export default function SettingsPage() {
     return { data: parsed.data, format }
   }
 
-  const guard = async (fn) => {
-    setBusy(true)
+  const guard = async (action, fn) => {
+    if (busy || hasProblems) return
+    setOperation(action)
+    setValidation(null)
     try {
       await fn()
     } catch (e) {
-      if (e?.status !== 401) toast.error(t('error'), e?.message || String(e))
+      if (e?.status === 401) return
+      // Keep errors next to the editor or the open confirmation until the next edit.
+      if (action === 'save') {
+        setPending((current) => ({ ...current, saveError: e }))
+      } else {
+        setValidation({ requestError: e })
+      }
     } finally {
-      setBusy(false)
+      setOperation(null)
     }
   }
 
   const switchMode = (next) =>
-    guard(async () => {
+    guard('mode', async () => {
       if (next === mode) return
       if (next === 'raw') {
         const r = await apiClient.renderConfig({ data: formData, format })
         if (!r?.ok) throw new Error(r?.error || t('st_err_render'))
         setRaw(r.content || '')
+        setRawBase(r.content || '')
       } else {
         const p = await apiClient.parseConfig({ content: raw, format })
         if (!p?.ok || !p.data) throw new Error(p?.error || t('st_err_parse'))
@@ -245,24 +375,26 @@ export default function SettingsPage() {
     })
 
   const changeFormat = (next) =>
-    guard(async () => {
+    guard('format', async () => {
       if (next === format) return
       if (mode === 'raw') {
         const { data } = await payload()
         const r = await apiClient.renderConfig({ data, format: next })
         if (!r?.ok) throw new Error(r?.error || t('st_err_render'))
+        setFormData(data)
         setRaw(r.content || '')
+        setRawBase(r.content || '')
       }
       setFormat(next)
-      setDirty(true)
     })
 
   const validate = () =>
-    guard(async () => {
+    guard('validate', async () => {
       const p = await payload()
       const res = await apiClient.validateConfig(p)
-      const adminErrors = validateAdminSection(p.data)
-      const merged = { ...res, errors: [...(res?.errors || []), ...adminErrors], ok: res?.ok !== false && adminErrors.length === 0 }
+      const errors = [...new Set([...(res?.errors || []), ...validateAdminSection(p.data)])]
+      if (res?.error && !errors.includes(res.error)) errors.unshift(res.error)
+      const merged = { ...res, errors, ok: res?.ok === true && errors.length === 0 }
       setValidation(merged)
       if (merged.ok && !merged.warnings?.length) toast.success(t('st_valid_ok'))
       else if (merged.ok) toast.info(t('st_valid_warn'))
@@ -270,52 +402,79 @@ export default function SettingsPage() {
     })
 
   const formatDoc = () =>
-    guard(async () => {
+    guard('formatDoc', async () => {
       const p = await payload()
       const res = await apiClient.formatConfig(p)
       if (!res?.ok) throw new Error(res?.error || t('st_err_format'))
-      if (res.data) setFormData(res.data)
+      setFormData(res.data || p.data)
       setRaw(res.content || '')
+      setRawBase(res.content || '')
       setMode('raw')
-      setDirty(true)
+      setValidation(null)
       setRev((x) => x + 1)
       toast.success(t('st_formatted'))
     })
 
   const prepareSave = () =>
-    guard(async () => {
-      const p = await payload()
-      const diff = await apiClient.diffConfig(p)
-      if (diff?.ok === false && diff.error) throw new Error(diff.error)
-      setPending({ payload: p, diff, adminErrors: validateAdminSection(p.data), access: adminAccessChanges(original, p.data) })
+    guard('preview', async () => {
+      const { data } = await payload()
+      const snapshot = {
+        data,
+        format: meta.format || format,
+        expectedRevision: meta.revision,
+      }
+      const diff = await apiClient.diffConfig(snapshot)
+      if (!diff?.ok || !diff.validation) throw new Error(diff?.error || t('st_err_save'))
+      setPending({
+        payload: snapshot,
+        diff,
+        adminErrors: validateAdminSection(data),
+        access: accessSummary(original, data),
+      })
     })
 
   const confirmSave = () =>
-    guard(async () => {
+    guard('save', async () => {
       const { payload: p, access } = pending
       const res = await apiClient.saveConfig(p)
       if (!res?.ok) throw new Error(res?.error || res?.message || t('st_err_save'))
       setPending(null)
       toast.success(t('st_saved'), res.message)
-      if (access.length) {
-        setAccessInfo({ changes: access, url: adminEntryUrl(p.data), enabled: getByPath(p.data, 'admin.enable') !== false })
-      }
-      setDirty(false)
-      if (!access.some((k) => k === 'admin.path' || k === 'admin.token')) await load(format)
+      setAccessInfo(access)
+      setOriginal(p.data)
+      setFormData(p.data)
+      setRawBase(raw)
+      setValidation(null)
+      setMeta((prev) => ({ ...prev, lastModifiedUtc: res.lastModifiedUtc }))
+      // Changing access can immediately invalidate the session or the entire old path.
+      if (!access) await load(format)
     })
 
   const reload = async () => {
     if (dirty) {
-      const ok = await confirm({ title: t('st_reload_title'), message: <p>{t('st_reload_msg')}</p>, danger: true, confirmLabel: t('st_reload') })
+      const ok = await confirm({
+        title: t('st_reload_title'),
+        message: <p>{t('st_reload_msg')}</p>,
+        danger: true,
+        confirmLabel: t('st_reload'),
+      })
       if (!ok) return
     }
     load(format)
   }
 
-  const groups = useMemo(() => schema?.groups || [], [schema])
-  const group = groups.find((g) => g.id === activeGroup) || groups[0]
-
-  if (loading && !schema) return <Spinner className="size-5" label={t('st_loading_config')} />
+  if (!schema) {
+    return (
+      <>
+        <PageHeader title={t('nav_settings')} />
+        {loading ? (
+          <Spinner className="size-5" label={t('st_loading_config')} />
+        ) : (
+          <ErrorBox error={loadError} onRetry={() => load()} />
+        )}
+      </>
+    )
+  }
 
   return (
     <>
@@ -330,22 +489,30 @@ export default function SettingsPage() {
         }
         actions={
           <>
+            {original.web !== false ? (
+              <DocsLink href="/docs/configuration/overview/#редактирование-в-админ-панели" />
+            ) : null}
             <button type="button" className="btn btn-sm" onClick={reload} disabled={busy}>
-              <RefreshCw className="size-4" aria-hidden="true" /> {t('st_reload')}
+              {loading ? <Spinner /> : <RefreshCw className="size-4" aria-hidden="true" />} {t('st_reload')}
             </button>
-            <button type="button" className="btn btn-sm" onClick={formatDoc} disabled={busy}>
-              <Sparkles className="size-4" aria-hidden="true" /> {t('st_format')}
+            <button type="button" className="btn btn-sm" onClick={formatDoc} disabled={busy || hasProblems}>
+              {operation === 'formatDoc' ? <Spinner /> : <Sparkles className="size-4" aria-hidden="true" />} {t('st_format')}
             </button>
-            <button type="button" className="btn btn-sm" onClick={validate} disabled={busy}>
-              <FileCheck2 className="size-4" aria-hidden="true" /> {t('st_validate')}
+            <button type="button" className="btn btn-sm" onClick={validate} disabled={busy || hasProblems}>
+              {operation === 'validate' ? <Spinner /> : <FileCheck2 className="size-4" aria-hidden="true" />} {t('st_validate')}
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={prepareSave} disabled={busy}>
-              {busy ? <Spinner /> : <Save className="size-4" aria-hidden="true" />} {t('st_save_ellipsis')}
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={prepareSave}
+              disabled={busy || hasProblems || !dirty}
+            >
+              {operation === 'preview' ? <Spinner /> : <Save className="size-4" aria-hidden="true" />} {t('st_save_ellipsis')}
             </button>
           </>
         }
       />
-      <ErrorBox error={loadError} onRetry={() => load(format)} />
+      <ErrorBox error={loadError} onRetry={reload} />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <div role="group" aria-label={t('st_editor_mode')} className="inline-flex rounded-lg border border-border p-0.5">
@@ -358,8 +525,10 @@ export default function SettingsPage() {
               type="button"
               aria-pressed={mode === id}
               onClick={() => switchMode(id)}
-              disabled={busy}
-              className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm ${mode === id ? 'bg-brand text-white' : 'text-muted hover:text-fg'}`}
+              disabled={busy || hasProblems}
+              className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm disabled:opacity-60 ${
+                mode === id ? 'bg-brand/15 font-medium text-accent' : 'text-muted hover:text-fg'
+              }`}
             >
               <Icon className="size-4" aria-hidden="true" /> {label}
             </button>
@@ -367,28 +536,59 @@ export default function SettingsPage() {
         </div>
         <label className="flex items-center gap-2 text-sm">
           <span className="text-muted">{t('st_format_label')}</span>
-          <select className="input w-auto py-1.5" value={format} onChange={(e) => changeFormat(e.target.value)} disabled={busy}>
+          <select
+            className="input w-auto py-1.5"
+            value={format}
+            onChange={(e) => changeFormat(e.target.value)}
+            disabled={busy || hasProblems}
+          >
             <option value="yaml">YAML</option>
             <option value="json">JSON</option>
           </select>
         </label>
-        <p className="flex items-center gap-1.5 text-xs text-muted">
-          <KeyRound className="size-3.5 text-accent" aria-hidden="true" />
-          {t('st_key_note_prefix')} <code className="font-mono">admin.path</code>, <code className="font-mono">admin.token</code> {t('or')}{' '}
-          <code className="font-mono">devkey</code> {t('st_key_note_suffix')}
-        </p>
+        {meta.format && meta.format !== format ? (
+          <p className="text-xs text-muted">{t('st_disk_format', { format: meta.format.toUpperCase() })}</p>
+        ) : null}
+        {mode === 'raw' || group?.id === 'admin' || group?.id === 'server' ? (
+          <p className="text-xs leading-relaxed text-muted">
+            <KeyRound className="mr-1 inline size-3.5 text-accent" aria-hidden="true" />
+            {t('st_key_note_prefix')} <code>admin.path</code>, <code>admin.token</code> {t('or')}{' '}
+            <code>devkey</code> {t('st_key_note_suffix')}
+          </p>
+        ) : null}
       </div>
 
-      {validation ? (
+      {hasProblems ? (
+        <div role="alert" className="mb-4 rounded-lg border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger">
+          <p className="font-medium">{t('st_fix_fields')}</p>
+          <ul className="mt-1 space-y-1">
+            {Object.entries(problems).map(([path, problem]) => (
+              <li key={path} className="wrap-anywhere">
+                <button
+                  type="button"
+                  className="font-mono text-xs underline"
+                  onClick={() => showProblem(path, problem.group)}
+                >
+                  {path}
+                </button>
+                {' — '}{t(problem.key, { limit: problem.limit })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <ErrorBox error={validation?.requestError} />
+      {validation && !validation.requestError ? (
         <div
           role="status"
           className={`mb-4 rounded-xl border px-4 py-3 text-sm ${validation.ok ? 'border-ok/40 bg-ok/10' : 'border-danger/40 bg-danger/10 text-danger'}`}
         >
           <p className="flex items-center gap-2 font-medium">
             {validation.ok ? <CheckCircle2 className="size-4 text-ok" aria-hidden="true" /> : null}
-            {validation.ok ? t('st_valid_ok') : t('st_valid_errors')}
+            {validation.ok ? t(validation.warnings?.length ? 'st_valid_warn' : 'st_valid_ok') : t('st_valid_errors')}
           </p>
-          {[...(validation.errors || []), ...(validation.warnings || []).map((w) => `⚠ ${w}`)].length ? (
+          {validation.errors?.length || validation.warnings?.length ? (
             <ul className="mt-1 list-disc pl-5">
               {(validation.errors || []).map((e) => (
                 <li key={e}>{e}</li>
@@ -409,19 +609,20 @@ export default function SettingsPage() {
             value={raw}
             format={format}
             theme={theme}
+            readOnly={busy}
             label={t('st_config_label')}
             onChange={(v) => {
               setRaw(v)
-              setDirty(true)
+              setValidation(null)
             }}
           />
         </Suspense>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[14rem_1fr]">
-          <nav aria-label={t('st_groups')}>
+        <div className="grid items-start gap-5 lg:grid-cols-[12rem_minmax(0,1fr)] xl:grid-cols-[14rem_minmax(0,1fr)]">
+          <nav aria-label={t('st_groups')} className="lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)] lg:overflow-y-auto">
             <label className="lg:hidden">
               <span className="sr-only">{t('st_group')}</span>
-              <select className="input" value={group?.id || ''} onChange={(e) => setActiveGroup(e.target.value)}>
+              <select className="input" value={group?.id || ''} onChange={(e) => selectGroup(e.target.value)}>
                 {groups.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.title}
@@ -434,7 +635,7 @@ export default function SettingsPage() {
                 <li key={g.id}>
                   <button
                     type="button"
-                    onClick={() => setActiveGroup(g.id)}
+                    onClick={() => selectGroup(g.id)}
                     aria-current={group?.id === g.id ? 'true' : undefined}
                     className={`w-full rounded-lg px-3 py-2 text-left text-sm ${group?.id === g.id ? 'bg-brand/15 font-medium text-accent' : 'text-muted hover:bg-surface-2 hover:text-fg'}`}
                   >
@@ -446,7 +647,11 @@ export default function SettingsPage() {
             </ul>
           </nav>
           {group ? (
-            <section className="card min-w-0 p-5" aria-labelledby="settings-group-title" key={`${group.id}-${rev}`}>
+            <section
+              className="card @container min-w-0 p-4 sm:p-5"
+              aria-labelledby="settings-group-title"
+              key={`${group.id}-${rev}`}
+            >
               <h2 id="settings-group-title" className="font-semibold">
                 {group.title}
               </h2>
@@ -458,11 +663,9 @@ export default function SettingsPage() {
                   <span className="text-muted">{t('st_after_change_note')}</span>
                 </div>
               ) : null}
-              {group.trackers ? (
-                <TrackersGroup group={group} data={formData} onChange={onFieldChange} />
-              ) : (
-                <FieldGrid fields={group.fields} data={formData} onChange={onFieldChange} />
-              )}
+              <fieldset disabled={busy} aria-busy={busy} className="min-w-0">
+                {group.trackers ? <TrackersGroup group={group} {...editor} /> : <FieldGrid fields={group.fields} {...editor} />}
+              </fieldset>
             </section>
           ) : (
             <p className="text-sm text-muted">{t('st_schema_empty')}</p>
@@ -474,10 +677,14 @@ export default function SettingsPage() {
         open={!!pending}
         diff={pending?.diff}
         extraErrors={pending?.adminErrors}
-        accessChanges={pending?.access}
+        accessChanges={pending?.access?.changes}
+        accessWarning={pending?.access?.warning}
+        saveError={pending?.saveError}
         sensitiveFields={meta.sensitiveFields}
         busy={busy}
-        onClose={() => setPending(null)}
+        onClose={() => {
+          if (!busy) setPending(null)
+        }}
         onConfirm={confirmSave}
       />
       <SavedAccessDialog info={accessInfo} onClose={() => setAccessInfo(null)} />

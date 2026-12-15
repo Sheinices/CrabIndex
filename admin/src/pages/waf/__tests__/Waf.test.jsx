@@ -173,6 +173,18 @@ describe('WAF rules tab', () => {
     expect(toast.closest('[role="alert"]')).toHaveTextContent('Ошибка WAF')
   })
 
+  it('refreshes active rules and warns when the disk write is pending', async () => {
+    const fetch = stubFetch({
+      'DELETE waf/ban': () => json({ ok: false, pending: true, error: 'disk error' }, 503),
+    })
+    renderAt('/waf/rules')
+    await userEvent.click(await screen.findByRole('button', { name: 'Снять бан' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Снять бан' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Data/waf.json')
+    await waitFor(() => expect(calls(fetch, 'GET', 'waf/rules')).toHaveLength(2))
+  })
+
   it('renders the builtin domain list read-only with the allowlist-only state', async () => {
     stubFetch()
     renderAt('/waf/rules')
@@ -263,6 +275,24 @@ describe('WAF log filters', () => {
     const list = calls(fetch, 'GET', 'waf/requests')
     return Object.fromEntries(new URL(String(list[list.length - 1][0]), 'http://x').searchParams)
   }
+
+  it('resets unsent text and the row limit even when no other filters are active', async () => {
+    const fetch = stubFetch()
+    renderAt('/waf/log')
+    const ip = await screen.findByLabelText('IP')
+    const limit = screen.getByLabelText('Строк')
+    await userEvent.type(ip, '192.0.2.1')
+    await userEvent.click(screen.getByRole('button', { name: 'Сбросить' }))
+    expect(ip).toHaveValue('')
+    expect(calls(fetch, 'GET', 'waf/requests')).toHaveLength(1)
+
+    await userEvent.selectOptions(limit, '500')
+    await waitFor(() => expect(lastQuery(fetch)).toEqual({ limit: '500' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сбросить' }))
+    await waitFor(() => expect(lastQuery(fetch)).toEqual({ limit: '200' }))
+    expect(limit).toHaveValue('200')
+    expect(screen.queryByRole('button', { name: 'Сбросить' })).toBeNull()
+  })
 
   it('builds the query from URL filters and controls', async () => {
     const fetch = stubFetch({

@@ -26,7 +26,16 @@ pub async fn capture_network(mut req: Request, next: Next) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    let net = RequestNetwork::capture(peer, req.headers());
+    let Some(net) = RequestNetwork::capture(peer, req.headers()) else {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            log::warn(
+                log::cat::CONFIG,
+                "Invalid or ambiguous proxy IP headers. Check clientIpHeader and the headers set by the reverse proxy.",
+            );
+        });
+        return (StatusCode::BAD_REQUEST, "Invalid proxy IP headers").into_response();
+    };
     req.extensions_mut()
         .insert(crab_core::net::ResolvedClientIp(net.remote_ip));
     req.extensions_mut().insert(net);

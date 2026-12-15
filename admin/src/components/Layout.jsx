@@ -107,14 +107,17 @@ export function Layout() {
   const [updateAvailable, setUpdateAvailable] = useState(false)
   const location = useLocation()
 
-  // Reflect the server's cached GitHub check: once on load, then every 30 minutes so a
-  // release that lands while the panel stays open lights up the indicator on its own. The
-  // server refreshes that cache in the background, so this never hits GitHub directly.
+  const onUpdatePage = location.pathname.replace(/\/$/, '') === '/update'
+
+  // The update page supplies its own result, including manual checks.
   useEffect(() => {
+    if (onUpdatePage) return undefined
     let alive = true
     const check = () =>
       getUpdate(false, { silent401: true })
-        .then((r) => alive && setUpdateAvailable(Boolean(r?.available)))
+        .then((r) => {
+          if (alive && !r?.error) setUpdateAvailable(Boolean(r?.available))
+        })
         .catch(() => {})
     check()
     const id = setInterval(check, 30 * 60 * 1000)
@@ -122,7 +125,7 @@ export function Layout() {
       alive = false
       clearInterval(id)
     }
-  }, [])
+  }, [onUpdatePage])
 
   useEffect(() => {
     const current = NAV.find((n) => (n.end ? location.pathname === n.to : location.pathname.startsWith(n.to)))
@@ -130,12 +133,12 @@ export function Layout() {
   }, [location.pathname, t])
 
   const sidebar = (onNavigate) => (
-    <nav aria-label={t('nav_sections')} className="flex h-full flex-col gap-6 p-4">
-      <div className="flex items-center gap-3 px-2">
+    <nav aria-label={t('nav_sections')} className="flex h-full flex-col gap-6 overflow-y-auto overscroll-contain p-4">
+      <div className="flex items-center gap-3 pr-9 pl-2 lg:pr-2">
         <Logo />
         <div className="min-w-0">
           <p className="font-semibold leading-tight">CrabIndex</p>
-          <p className="text-xs text-muted">{t('app_subtitle')}{session?.version ? ` · ${session.version}` : ''}</p>
+          <p className="text-xs text-muted wrap-anywhere">{t('app_subtitle')}{session?.version ? ` · ${session.version}` : ''}</p>
         </div>
       </div>
       <NavItems updateAvailable={updateAvailable} onNavigate={onNavigate} />
@@ -195,7 +198,7 @@ export function Layout() {
 
       <main id="main" className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
         <div className="mx-auto max-w-7xl">
-          <Outlet />
+          <Outlet context={{ setUpdateAvailable, docsAvailable: session?.docsAvailable }} />
         </div>
       </main>
     </div>

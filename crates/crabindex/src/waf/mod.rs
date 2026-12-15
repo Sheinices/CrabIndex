@@ -22,11 +22,11 @@
 //! 8. `trapPaths` prefix → `404` + ban for `trapBanMinutes` (reason `trap`);
 //! 9. rate limit exceeded → `429` + `Retry-After` + ban for `rateLimit.banMinutes` (reason `rate`).
 //!
-//! `domainWhitelist` only satisfies step 5; spoofable `Origin`/`Referer` headers never bypass
-//! bot, User-Agent, trap-path or rate-limit checks.
+//! The domain blacklist takes priority over the domain whitelist. The whitelist only
+//! satisfies `domainAllowlistOnly`. Bot, User-Agent, trap and rate checks still apply.
 //!
 //! With `robotsDisallow` in `Data/waf.json`, `GET /robots.txt` is answered here with
-//! `Disallow: /` (also for bots refused by step 7, so polite crawlers learn to stop).
+//! `Disallow: /` (also for bots refused by step 6, so polite crawlers learn to stop).
 //!
 //! Every request is recorded (when `waf.logRequests`) with its final status and duration.
 //! The query string is never stored. Lists and bans persist in `Data/waf.json`; statistics
@@ -114,79 +114,35 @@ pub fn init() {
     );
 }
 
-/// Drops expired entries / bans (persisting the change) and idle rate windows every minute.
+/// Batch automatic bans and retry failed saves on the next tick. Admin changes flush
+/// immediately, using the same lock as this worker and the final shutdown flush.
 pub fn spawn_maintenance(ct: CancellationToken) {
     tokio::spawn(async move {
+        let mut cleanup = tokio::time::interval(std::time::Duration::from_secs(60));
+        let mut flush = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             tokio::select! {
-                _ = ct.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                _ = ct.cancelled() => return,
+                _ = cleanup.tick() => {
+                    WAF.maintain(Utc::now());
+                }
+                _ = flush.tick() => {}
             }
-            if WAF.maintain(Utc::now()) {
-                save_in_background();
+            if WAF.dirty.load(Ordering::Acquire) {
+                let _ = flush_pending().await;
             }
         }
     });
 }
 
-static SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
-static SAVE_SCHEDULED: AtomicBool = AtomicBool::new(false);
-const AUTO_BAN_SAVE_DEBOUNCE_SECS: u64 = 5;
-
-/// Persist the global lists off the async runtime threads immediately (used by admin mutations).
-pub fn save_in_background() {
-    SAVE_DIRTY.store(false, Ordering::SeqCst);
-    let run = || {
-        if let Err(e) = WAF.save() {
-            crab_core::log::error(CAT, format!("{}: {e}", WAF.path.display()));
-        }
-    };
-    match tokio::runtime::Handle::try_current() {
-        Ok(h) => {
-            h.spawn_blocking(run);
-        }
-        Err(_) => run(),
+async fn flush_pending() -> std::io::Result<()> {
+    let result = tokio::task::spawn_blocking(|| WAF.flush_if_dirty())
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    if let Err(e) = &result {
+        crab_core::log::error(CAT, format!("{}: {e}", WAF.path.display()));
     }
-}
-
-/// Coalesced save for automatic bans: avoids disk amplification during distributed scans/floods.
-pub fn schedule_save() {
-    SAVE_DIRTY.store(true, Ordering::SeqCst);
-    if SAVE_SCHEDULED.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    match tokio::runtime::Handle::try_current() {
-        Ok(h) => {
-            h.spawn(async {
-                tokio::time::sleep(std::time::Duration::from_secs(AUTO_BAN_SAVE_DEBOUNCE_SECS))
-                    .await;
-                SAVE_SCHEDULED.store(false, Ordering::Release);
-                if SAVE_DIRTY.swap(false, Ordering::SeqCst) {
-                    let _ = tokio::task::spawn_blocking(|| {
-                        if let Err(e) = WAF.save() {
-                            crab_core::log::error(CAT, format!("{}: {e}", WAF.path.display()));
-                        }
-                    })
-                    .await;
-                }
-            });
-        }
-        Err(_) => {
-            SAVE_SCHEDULED.store(false, Ordering::Release);
-            if SAVE_DIRTY.swap(false, Ordering::SeqCst) {
-                let _ = WAF.save();
-            }
-        }
-    }
-}
-
-/// Flush pending debounced WAF changes (call on graceful shutdown).
-pub fn flush_if_dirty() {
-    if SAVE_DIRTY.swap(false, Ordering::SeqCst) {
-        if let Err(e) = WAF.save() {
-            crab_core::log::error(CAT, format!("{}: {e}", WAF.path.display()));
-        }
-    }
+    result
 }
 
 /// A blocked request.
@@ -209,6 +165,7 @@ pub struct Waf {
     path: PathBuf,
     lists: RwLock<Lists>,
     save_lock: Mutex<()>,
+    dirty: AtomicBool,
     limiter: RateLimiter,
     pub stats: Stats,
     ua: RwLock<UaCache>,
@@ -270,8 +227,12 @@ impl Waf {
     /// Instance backed by `path` (missing file = empty lists; a broken file is logged and ignored).
     pub fn open(path: PathBuf) -> Waf {
         let now = Utc::now();
+        let mut oversized = false;
         let lists = match store::load(&path) {
-            Ok(f) => Lists::from_file(f, now),
+            Ok(f) => {
+                oversized = f.bans.len() > store::MAX_BANS;
+                Lists::from_file(f, now)
+            }
             Err(e) => {
                 crab_core::log::error(CAT, format!("{e}; starting with empty lists"));
                 Lists::default()
@@ -281,25 +242,44 @@ impl Waf {
             path,
             lists: RwLock::new(lists),
             save_lock: Mutex::new(()),
+            dirty: AtomicBool::new(oversized),
             limiter: RateLimiter::default(),
             stats: Stats::default(),
             ua: RwLock::new(UaCache::default()),
         }
     }
 
-    /// Write the current lists (atomically). Concurrent calls are serialised and the last
-    /// one writes the latest state.
-    pub fn save(&self) -> std::io::Result<()> {
-        let _g = self.save_lock.lock();
+    /// Record the change while holding the same lock as the mutation, regardless
+    /// of whether it came from HTTP, expiry cleanup or an automatic ban.
+    fn update_lists(&self, update: impl FnOnce(&mut Lists) -> bool) -> bool {
+        let mut lists = self.lists.write();
+        let changed = update(&mut lists);
+        if changed {
+            self.dirty.store(true, Ordering::Release);
+        }
+        changed
+    }
+
+    /// Take the pending flag under the save lock. A concurrent change during the write
+    /// leaves it set for the next snapshot, and a failed write restores it for retry.
+    pub fn flush_if_dirty(&self) -> std::io::Result<()> {
+        let _guard = self.save_lock.lock();
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
         let doc = self.lists.read().to_file();
-        store::save(&self.path, &doc)
+        if let Err(e) = store::save(&self.path, &doc) {
+            self.dirty.store(true, Ordering::Release);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Periodic cleanup; true when the lists changed.
     pub fn maintain(&self, now: DateTime<Utc>) -> bool {
         self.limiter.prune(now.timestamp());
         let expired = self.lists.read().has_expired(now);
-        expired && self.lists.write().prune(now)
+        expired && self.update_lists(|lists| lists.prune(now))
     }
 
     fn ua_blocked(&self, patterns: &[String], ua: &str) -> bool {
@@ -348,9 +328,7 @@ impl Waf {
     }
 
     fn auto_ban(&self, ip: IpAddr, reason: Reason, m: i32, now: DateTime<Utc>) -> bool {
-        self.lists
-            .write()
-            .ban(ip, reason.as_str(), now + minutes(m), now)
+        self.update_lists(|lists| lists.ban(ip, reason.as_str(), now + minutes(m), now))
     }
 
     /// Run the filter chain for a request without a domain; `None` = allowed.
@@ -428,12 +406,14 @@ impl Waf {
             if l.ban_of(ip, now).is_some() {
                 return Some(forbidden(Reason::Ban));
             }
-            let domain_allowed = domain.is_some_and(|d| l.domain_in(DomainKind::Whitelist, d, now));
             if let Some(d) = domain {
-                if !domain_allowed && l.domain_in(DomainKind::Blacklist, d, now) {
+                if l.domain_in(DomainKind::Blacklist, d, now) {
                     return Some(forbidden(Reason::Domain));
                 }
-                if cfg.domainAllowlistOnly && !domain_allowed && own_host != Some(d) {
+                if cfg.domainAllowlistOnly
+                    && own_host != Some(d)
+                    && !l.domain_in(DomainKind::Whitelist, d, now)
+                {
                     return Some(forbidden(Reason::Domain));
                 }
             }
@@ -485,11 +465,14 @@ impl Waf {
         expires: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) {
-        self.lists.write().upsert(kind, net, comment, expires, now);
+        self.update_lists(|lists| {
+            lists.upsert(kind, net, comment, expires, now);
+            true
+        });
     }
 
     pub fn remove_rule(&self, kind: ListKind, net: IpNet) -> bool {
-        self.lists.write().remove(kind, net)
+        self.update_lists(|lists| lists.remove(kind, net))
     }
 
     pub fn upsert_domain(
@@ -500,13 +483,14 @@ impl Waf {
         expires: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) {
-        self.lists
-            .write()
-            .upsert_domain(kind, domain, comment, expires, now);
+        self.update_lists(|lists| {
+            lists.upsert_domain(kind, domain, comment, expires, now);
+            true
+        });
     }
 
     pub fn remove_domain(&self, kind: DomainKind, domain: &str) -> bool {
-        self.lists.write().remove_domain(kind, domain)
+        self.update_lists(|lists| lists.remove_domain(kind, domain))
     }
 
     pub fn upsert_bot(
@@ -517,26 +501,28 @@ impl Waf {
         expires: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) {
-        self.lists
-            .write()
-            .upsert_bot(kind, value, comment, expires, now);
+        self.update_lists(|lists| {
+            lists.upsert_bot(kind, value, comment, expires, now);
+            true
+        });
     }
 
     pub fn remove_bot(&self, kind: BotList, value: &str) -> bool {
-        self.lists.write().remove_bot(kind, value)
+        self.update_lists(|lists| lists.remove_bot(kind, value))
     }
 
     /// Block or unblock a bot category; true when changed.
     pub fn set_bot_category(&self, c: bots::Category, block: bool) -> bool {
-        self.lists.write().set_bot_category(c, block)
+        self.update_lists(|lists| lists.set_bot_category(c, block))
     }
 
     /// Set `robotsDisallow`; true when changed.
     pub fn set_robots_disallow(&self, v: bool) -> bool {
-        let mut l = self.lists.write();
-        let changed = l.robots_disallow != v;
-        l.robots_disallow = v;
-        changed
+        self.update_lists(|lists| {
+            let changed = lists.robots_disallow != v;
+            lists.robots_disallow = v;
+            changed
+        })
     }
 
     pub fn robots_disallow(&self) -> bool {
@@ -582,12 +568,15 @@ impl Waf {
     }
 
     pub fn ban(&self, ip: IpAddr, reason: &str, expires: DateTime<Utc>, now: DateTime<Utc>) {
-        self.lists.write().set_ban(ip, reason, expires, now);
+        self.update_lists(|lists| {
+            lists.set_ban(ip, reason, expires, now);
+            true
+        });
     }
 
     pub fn unban(&self, ip: IpAddr) -> bool {
         self.limiter.clear(unmap(ip));
-        self.lists.write().unban(ip)
+        self.update_lists(|lists| lists.unban(ip))
     }
 
     /// All lists and bans without expired entries.
@@ -632,7 +621,7 @@ impl Waf {
 // Middleware
 // ---------------------------------------------------------------------------
 
-/// Real client IP (trusted proxy headers only from a loopback peer).
+/// Real client IP after the configured proxy policy has been applied.
 pub fn client_ip(req: &Request) -> Option<IpAddr> {
     let net = request_network(req);
     ClientNetworkContext::from_request(&net, req.headers())
@@ -815,7 +804,6 @@ pub async fn waf_mw(req: Request, next: Next) -> Response {
         );
         if b.banned {
             crab_core::log::debug(CAT, format!("{} banned ({})", entry.ip, b.reason.as_str()));
-            schedule_save();
         }
         let resp = blocked_response(&b);
         if cfg.logRequests {

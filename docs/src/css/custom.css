@@ -1,12 +1,13 @@
 /* CrabIndex docs theme - crab orange on neutral greys. */
 :root {
-  --ifm-color-primary: #e85d24;
-  --ifm-color-primary-dark: #d9511a;
-  --ifm-color-primary-darker: #cd4c19;
-  --ifm-color-primary-darkest: #a93f14;
-  --ifm-color-primary-light: #eb703e;
-  --ifm-color-primary-lighter: #ec7a4a;
-  --ifm-color-primary-lightest: #f09870;
+  --ifm-color-primary: #ad390b;
+  --ifm-color-primary-dark: #9c330a;
+  --ifm-color-primary-darker: #933009;
+  --ifm-color-primary-darkest: #792808;
+  --ifm-color-primary-light: #be3f0c;
+  --ifm-color-primary-lighter: #c7410d;
+  --ifm-color-primary-lightest: #e14a0e;
+  --ifm-code-border-radius: 0.3rem;
   --ifm-code-font-size: 92%;
   --ifm-navbar-shadow: 0 1px 0 var(--ifm-color-emphasis-200);
   --ifm-global-radius: 10px;
@@ -26,14 +27,120 @@
   --docusaurus-highlighted-code-line-bg: rgba(242, 123, 69, 0.18);
 }
 
-.markdown table {
+.markdown,
+.table-of-contents,
+.breadcrumbs__link,
+.pagination-nav__label {
+  overflow-wrap: anywhere;
+}
+
+.markdown :not(pre) > code {
+  white-space: normal;
+  border-radius: 0.3rem;
+  padding: 0.06rem 0.25rem;
+}
+
+.markdown pre {
+  overflow-wrap: normal;
+}
+
+.doc-table {
+  max-width: 100%;
+  margin-bottom: var(--ifm-leading);
+  overflow-x: auto;
+  border: 1px solid var(--ifm-table-border-color);
+  border-radius: var(--ifm-global-radius);
+}
+
+.doc-table:focus-visible {
+  outline: 2px solid var(--ifm-color-primary);
+  outline-offset: 2px;
+}
+
+.markdown .doc-table table {
   display: table;
   width: 100%;
+  margin: 0;
   font-size: 0.93rem;
+  line-height: 1.55;
+}
+
+.doc-table :is(td, th) {
+  padding: 0.65rem 0.85rem;
+  text-align: left;
+  vertical-align: top;
+  border: 0;
+  border-right: 1px solid var(--ifm-table-border-color);
+}
+
+.doc-table :is(td, th):last-child {
+  border-right: 0;
+}
+
+.doc-table th {
+  background: var(--ifm-color-emphasis-100);
+  font-weight: 600;
+}
+
+.doc-table thead tr:first-child {
+  border-top: 0;
+}
+
+.doc-table tr:nth-child(even) {
+  background: transparent;
+}
+
+.doc-table td:first-child {
+  min-width: 7rem;
+}
+
+.doc-table table:has(th:nth-child(3)) :is(th, td) {
+  min-width: 8rem;
+}
+
+.doc-table td:first-child:has(code) {
+  min-width: 10.5rem;
+}
+
+.doc-table table:has(th:nth-child(3)) td:last-child {
+  min-width: 12rem;
+}
+
+.doc-table tr:hover td {
+  background: var(--ifm-hover-overlay);
+}
+
+@media (max-width: 576px) {
+  .doc-table :is(td, th) {
+    padding: 0.5rem 0.6rem;
+  }
+  .markdown .doc-table table {
+    font-size: 0.875rem;
+  }
+  .markdown h2 {
+    font-size: 1.45rem;
+  }
+  .markdown h3 {
+    font-size: 1.2rem;
+  }
 }
 
 .markdown h1:first-child {
   margin-bottom: 1rem;
+}
+
+.markdown h1 {
+  font-size: clamp(2rem, 3.25vw, 2.6rem);
+  line-height: 1.18;
+}
+
+.markdown h2,
+.markdown h3 {
+  line-height: 1.3;
+}
+
+.navbar__search-input::placeholder {
+  color: var(--ifm-color-emphasis-700);
 }
 
 .header-github-link::before {
@@ -65,12 +172,12 @@
 }
 
 .http-method--post {
-  background: #1f6feb;
+  background: #185fcf;
 }
 
 .http-method--put,
 .http-method--patch {
-  background: #b58105;
+  background: #885b04;
 }
 
 .http-method--delete {

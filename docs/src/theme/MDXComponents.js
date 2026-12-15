@@ -5,9 +5,11 @@ import TabItem from '@theme/TabItem'
 import Cards from '@site/src/components/Cards'
 import Endpoint from '@site/src/components/Endpoint'
 import TrackerGrid from '@site/src/components/TrackerGrid'
+import DocTable from '@site/src/components/DocTable'
 
 export default {
   ...MDXComponents,
+  table: DocTable,
   Tabs,
   TabItem,
   Cards,

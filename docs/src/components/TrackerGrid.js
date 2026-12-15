@@ -13,8 +13,8 @@ function TrackerCard({ t, linkPrefix }) {
         <strong>{t.name}</strong>
         <span className={styles.meta}>
           <span className={styles.badge} data-kind={t.kind}>{kindLabels[t.kind]}</span>
-          {t.auth && <span className={styles.auth}>🔑 {t.auth}</span>}
-          {t.size && <span className={styles.size}>{t.size}</span>}
+          {t.auth && <span>🔑 {t.auth}</span>}
+          {t.size && <span>{t.size}</span>}
         </span>
       </span>
     </Link>
@@ -35,27 +35,45 @@ export default function TrackerGrid({ linkPrefix = '/trackers/' }) {
         <input
           className={styles.search}
           type="search"
+          aria-label="Найти трекер по названию"
           placeholder="Найти трекер…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        {['all', ...Object.keys(kindLabels)].map((k) => (
-          <button
-            key={k}
-            type="button"
-            className={k === kind ? styles.chipActive : styles.chip}
-            onClick={() => setKind(k)}
-          >
-            {k === 'all' ? 'все' : kindLabels[k]}
-          </button>
-        ))}
+        <div className={styles.filters} role="group" aria-label="Способ сбора раздач">
+          {['all', ...Object.keys(kindLabels)].map((k) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={k === kind}
+              className={k === kind ? styles.chipActive : styles.chip}
+              onClick={() => setKind(k)}
+            >
+              {k === 'all' ? 'Все' : kindLabels[k]}
+            </button>
+          ))}
+        </div>
       </div>
       <div className={styles.grid}>
         {list.map((t) => (
           <TrackerCard key={t.slug} t={t} linkPrefix={linkPrefix} />
         ))}
-        {list.length === 0 && <p>Ничего не найдено.</p>}
       </div>
+      {list.length === 0 ? (
+        <p role="status">
+          Трекеры не найдены.{' '}
+          <button
+            type="button"
+            className={styles.reset}
+            onClick={() => {
+              setQuery('')
+              setKind('all')
+            }}
+          >
+            Сбросить фильтры
+          </button>
+        </p>
+      ) : null}
     </div>
   )
 }

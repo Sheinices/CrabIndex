@@ -12,7 +12,7 @@ import { formatBytes, formatDate } from '../lib/format.js'
 import { highlight, levelClass } from '../lib/highlight.jsx'
 import { useT } from '../lang/index.jsx'
 
-const LINE_OPTIONS = [100, 300, 1000, 3000]
+const LINE_OPTIONS = [100, 300, 1000, 3000, 5000]
 const LEVELS = ['all', 'warn', 'error']
 
 /** `warn` keeps warnings and errors, `error` only errors; other lines are hidden. */
@@ -32,11 +32,10 @@ function LogViewer({ name }) {
   const [level, setLevel] = useState('all')
   const [follow, setFollow] = useState(true)
   const boxRef = useRef(null)
-  const { data, error, loading, reload } = usePolling(() => getLog(name, lines), live ? 5000 : 0, { enabled: live })
-
-  useEffect(() => {
-    reload()
-  }, [name, lines, reload])
+  const { data, error, loading, reload } = usePolling((opts) => getLog(name, lines, opts), 5000, {
+    enabled: live,
+    key: `${name}:${lines}`,
+  })
 
   const all = useMemo(() => (Array.isArray(data?.lines) ? data.lines : []), [data])
   const needle = query.trim().toLowerCase()
@@ -120,7 +119,7 @@ export function LogsPage() {
   const t = useT()
   const [params, setParams] = useSearchParams()
   const selected = params.get('name')
-  const logs = usePolling(() => getLogs(), 30_000)
+  const logs = usePolling(getLogs, 30_000)
   const [filter, setFilter] = useState('')
   const list = useMemo(() => {
     const arr = Array.isArray(logs.data) ? logs.data : Array.isArray(logs.data?.logs) ? logs.data.logs : []

@@ -156,20 +156,28 @@ curl "http://127.0.0.1:9117/sync/fdb?key=matrix"
 
 Клиент сравнивает список со своим `masterDb`: бакеты, которых у него нет или у которых отличается `fileTime`, забирает целиком через `GET /sync/fdb?key=` и удаляет из них записи обслуживаемых трекеров, которых в пришедшем бакете нет; бакеты, которых нет на сервере, удаляет, если все их записи принадлежат трекерам из `trackers` в `/sync/conf` и разрешены у клиента. За один запуск не больше 20 000 бакетов на докачку и 20 000 на удаление, остальное - в следующий раз. Отчёт - `Data/temp/sync_check.json` и раздел **Обзор** админ-панели.
 
-## Клиенты и сверка (только для админ-панели)
+## Клиенты и сверка
 
-Маршруты под `/cron/`, политика DevAdmin (LAN, localhost или `devkey`):
+Для прямых вызовов `/cron/` действует политика DevAdmin. При запросах через `{admin.path}/api/cron/` нужны cookie входа, сессия панели и `X-Crab-Admin: 1`.
 
 | Маршрут | Что делает |
 | --- | --- |
-| `GET /cron/sync/peers` | `{ ok, opensync, peers: [{ ip, version, firstSeen, lastSeen, requests, lastCursor, lastSpidr, lastCheck, lastRefetch, status, statusAt }] }` - кто забирал базу с этого сервера. Адрес берётся из `CF-Connecting-IP`, `X-Real-IP`, первого `X-Forwarded-For` или сокета; `version` - заголовок `X-CrabIndex-Version`, который шлёт клиент CrabIndex, пусто для других клиентов. `status` - самоотчёт клиента из заголовка `X-CrabIndex-Status` на `/sync/conf` в начале каждого цикла: `{ buckets, issues, errors, idIndex, check: { at, ok, remaining, missing, mismatched, extra } }`; сервер оставляет только эти поля и не больше 2 КБ. Хранится в `Data/temp/sync_peers.json`, клиенты без запросов 30 дней удаляются |
+| `GET /cron/sync/peers` | `{ ok, opensync, requireKey, staleHours, peers: [{ ip, name, version, firstSeen, lastSeen, requests, lastCursor, lastSpidr, lastCheck, lastRefetch, status, statusAt }] }` - кто забирал базу с этого сервера. Адрес определяется по [правилам доверенных прокси](../deployment/reverse-proxy.md). `version` - заголовок `X-CrabIndex-Version`, который шлёт клиент CrabIndex, пусто для других клиентов. `status` - самоотчёт клиента из заголовка `X-CrabIndex-Status` на `/sync/conf` в начале каждого цикла: `{ buckets, issues, errors, idIndex, check: { at, ok, remaining, missing, mismatched, extra } }`; сервер оставляет только эти поля и не больше 2 КБ |
 | `GET /cron/sync/keys` | `{ ok, requireKey, keys: [{ name, key (маска), createdAt, lastUsedAt, lastIp, disabled }] }` - ключи клиентов sync |
-| `GET /cron/sync/keys/create?name=` | Новый ключ: `{ ok, name, key }`, секрет только в этом ответе. Имя уникально, 1-40 символов: буквы, цифры, `- _ .` и пробел |
-| `GET /cron/sync/keys/revoke?name=`, `.../enable?name=`, `.../delete?name=` | Отозвать (клиент получает 401), вернуть, удалить: `{ ok }` |
+| `POST /cron/sync/keys/create?name=` | Выдать ключ. Секрет приходит один раз в `{ ok, name, key }`. Уникальное имя длиной 1–40 байт может содержать буквы, цифры, `- _ .` и пробел |
+| `POST /cron/sync/keys/revoke?name=` | Отозвать ключ. Следующий запрос с ним получит `401` |
+| `POST /cron/sync/keys/enable?name=` | Снова включить отозванный ключ |
+| `POST /cron/sync/keys/delete?name=` | Удалить ключ |
 | `GET /cron/sync/check` | Запустить сверку с `syncapi` сейчас: `ok`, `work` (уже идёт) или `disabled` (`syncapi` не задан) |
 | `GET /cron/sync/checkstatus` | `{ ok, running, progress, last }` - идёт ли сверка, её ход и последний отчёт. `progress` (только во время сверки): `{ startedAt, phase: conf | digest | compare | fetch | delete | save, done, total, missing, mismatched, extra }`, где `done` / `total` заполнены на фазах `fetch` и `delete`, а числа расхождений появляются после `compare` |
 
+При чтении и сохранении `Data/temp/sync_peers.json` сервер оставляет до 2 000 клиентов за последние 30 дней. При превышении лимита сначала удаляются самые старые записи без имени. Между очистками в памяти может быть до 100 дополнительных клиентов.
+
 ## Ключи клиентов
+
+Изменения ключей принимаются только через `POST`. При вызове этих четырёх маршрутов через `GET` сервер отвечает `405`. Проверяйте и HTTP-статус, и поле `ok`. Например, повторное имя даёт `200` с `ok: false`.
+
+Если сервер не может прочитать или записать `Data/temp/sync_keys.json`, он возвращает `503` с `ok: false`. Новый или повторно включённый ключ начинает работать после успешной записи. При сбое записи отзыва или удаления ключ сразу перестаёт работать в памяти. Сервер повторяет запись через 30 секунд и при штатной остановке. До перезапуска восстановите доступ к каталогу и убедитесь, что изменение попало на диск. Иначе после перезапуска прежний ключ может снова работать.
 
 Запрос к любому `/sync/*` может нести ключ: заголовок `X-CrabIndex-Key` или параметр `?synckey=`. Клиент CrabIndex берёт его из `syncKey` в конфиге. Действующий ключ подписывает клиента именем в списке **Клиенты**, неизвестный или отозванный даёт `401 {"error":"sync key rejected"}`. Без ключа запросы обслуживаются, пока на сервере не включён `syncRequireKey`: тогда ответ `401 {"error":"sync key required (X-CrabIndex-Key)"}`. Ключи выдаются и отзываются на странице **Клиенты** и хранятся в `Data/temp/sync_keys.json`.
 

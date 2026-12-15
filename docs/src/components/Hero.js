@@ -3,28 +3,28 @@ import useBaseUrl from '@docusaurus/useBaseUrl'
 import styles from './Hero.module.css'
 
 export default function Hero() {
-  const logo = useBaseUrl('/img/card.png')
+  const logo = useBaseUrl('/img/icon.png')
   return (
     <header className={styles.hero}>
-      <img className={styles.logo} src={logo} alt="CrabIndex" />
-      <div className={styles.text}>
-        <p className={styles.tagline}>
-          Агрегатор торрент-трекеров для{' '}
-          <a href="https://t.me/prisma_party">Prisma</a>, Lampa, Sonarr и Prowlarr. Собственная база FileDB и API,
-          совместимый с Jackett, Torznab и Prowlarr. Один бинарник на Rust.
-        </p>
-        <div className={styles.buttons}>
-          <Link className="button button--primary button--lg" to="/quickstart/">
-            Быстрый старт
-          </Link>
-          <Link className="button button--secondary button--lg" to="/api-reference/overview/">
-            Справочник API
-          </Link>
-          <a className="button button--outline button--secondary button--lg" href="/" target="_self">
-            Открыть веб-интерфейс
-          </a>
-        </div>
-      </div>
+      <h1 className={styles.title}>
+        <img src={logo} alt="" width="52" height="52" />
+        CrabIndex
+      </h1>
+      <p className={styles.tagline}>
+        Агрегатор торрент-трекеров для <a href="https://t.me/prisma_party">Prisma</a>, Lampa, Sonarr и Prowlarr.
+        Сервер на Rust хранит раздачи в FileDB и поддерживает API Jackett, Torznab и Prowlarr.
+      </p>
+      <nav className={styles.buttons} aria-label="Начало работы">
+        <Link className="button button--primary" to="/quickstart/">Быстрый старт</Link>
+        <Link className="button button--secondary" to="/api-reference/overview/">Справочник API</Link>
+        <a href="/" target="_self">Открыть веб-интерфейс</a>
+      </nav>
+      <nav className={styles.guides} aria-label="Управление сервером">
+        <Link to="/admin/">Админ-панель</Link>
+        <Link to="/configuration/overview/">Настройки</Link>
+        <Link to="/admin/#обновление-из-панели">Обновление</Link>
+        <Link to="/operations/troubleshooting/">Решение проблем</Link>
+      </nav>
     </header>
   )
 }

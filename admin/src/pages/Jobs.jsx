@@ -33,8 +33,8 @@ function cycleStatus(job) {
 export function JobsPage() {
   const t = useT();
   const [live, setLive] = useState(true);
-  const jobs = usePolling(() => getBackgroundJobs(), 5000, { enabled: live });
-  const pa = usePolling(() => getParseAllStatus(), 5000, { enabled: live });
+  const jobs = usePolling(getBackgroundJobs, 5000, { enabled: live });
+  const pa = usePolling(getParseAllStatus, 5000, { enabled: live });
   const { run } = useResult();
   const [busy, setBusy] = useState(false);
 

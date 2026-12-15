@@ -111,7 +111,7 @@ export const get = (path, opts) => api(path, { ...opts, method: 'GET' })
 export const post = (path, body, opts) => api(path, { ...opts, method: 'POST', body })
 
 // --- Session ---------------------------------------------------------------
-export const getSession = () => get('session', { silent401: true })
+export const getSession = (opts) => get('session', { ...opts, silent401: true })
 export const login = (devkey) => post('login', { devkey }, { silent401: true })
 export const logout = () => post('logout', undefined, { silent401: true })
 export const logoutAll = () => post('logout-all', undefined, { silent401: true })
@@ -130,16 +130,21 @@ export const resumeParseAll = () => post('cron/maintenance/resumeparseall', unde
 // --- Sync ----------------------------------------------------------------------
 export const getSyncPeers = (opts) => get('cron/sync/peers', opts)
 export const getSyncKeys = (opts) => get('cron/sync/keys', opts)
-export const createSyncKey = (name) => post('cron/sync/keys/create', undefined, { query: { name } })
-export const revokeSyncKey = (name) => post('cron/sync/keys/revoke', undefined, { query: { name } })
-export const enableSyncKey = (name) => post('cron/sync/keys/enable', undefined, { query: { name } })
-export const deleteSyncKey = (name) => post('cron/sync/keys/delete', undefined, { query: { name } })
+
+function changeSyncKey(action, name) {
+  return post(`cron/sync/keys/${action}`, undefined, { query: { name } }).then(ensureOk)
+}
+
+export const createSyncKey = (name) => changeSyncKey('create', name)
+export const revokeSyncKey = (name) => changeSyncKey('revoke', name)
+export const enableSyncKey = (name) => changeSyncKey('enable', name)
+export const deleteSyncKey = (name) => changeSyncKey('delete', name)
 export const startSyncCheck = () => post('cron/sync/check', undefined, { raw: true })
 export const getSyncCheckStatus = (opts) => get('cron/sync/checkstatus', opts)
 
 // --- Health / notifications ------------------------------------------------------
 export const checkTrackerLogin = (slug) => post('trackers/checklogin', undefined, { query: { tracker: slug } })
-export const getStatsHistory = (days = 30) => get('stats/history', { query: { days } })
+export const getStatsHistory = (days = 30, opts) => get('stats/history', { ...opts, query: { days } })
 export const sendTestNotification = () => post('notify/test')
 export const muteIssue = (uid) => post('health/mute', undefined, { query: { uid } })
 export const unmuteIssue = (uid) => post('health/unmute', undefined, { query: { uid } })
@@ -163,8 +168,8 @@ export const setFdbLog = (patch) => post('logs/fdb', patch).then(ensureOk)
 export const clearFdbLog = () => post('logs/fdb/clear').then(ensureOk)
 
 // --- Config ------------------------------------------------------------------
-export const getConfig = (format) => get('config', { query: { format } })
-export const getConfigSchema = () => get('config/schema')
+export const getConfig = (format, opts) => get('config', { ...opts, query: { format } })
+export const getConfigSchema = (opts) => get('config/schema', opts)
 export const validateConfig = (payload) => post('config/validate', payload)
 export const diffConfig = (payload) => post('config/diff', payload)
 export const renderConfig = (payload) => post('config/render', payload)
@@ -174,7 +179,8 @@ export const saveConfig = (payload) => post('config', payload)
 
 // --- Self-update ---------------------------------------------------------------
 export const getUpdate = (force, opts) => get('update', { ...opts, query: force ? { force: 1 } : undefined })
-export const applyUpdate = () => post('update/apply').then(ensureOk)
+export const getUpdateStatus = (opts) => get('update', { ...opts, query: { status: 1 }, silent401: true })
+export const applyUpdate = (target, opts) => post('update/apply', undefined, { ...opts, query: { target } }).then(ensureOk)
 
 // --- Cloudflare bypass (FlareSolverr / cffetch) --------------------------------
 export const getCloudflareStatus = (opts) => get('cron/cloudflare/status', opts)
@@ -184,7 +190,7 @@ export const resetCloudflareStats = () => post('cron/cloudflare/stats/reset').th
 export const clearCloudflareBackoff = (host) => post('cron/cloudflare/backoff/clear', undefined, { query: { host } }).then(ensureOk)
 
 // --- Maintenance / dev ---------------------------------------------------------
-export const runPath = (path, query) => get(path, { query, raw: true })
+export const runPath = (path, query, opts) => get(path, { ...opts, query, raw: true })
 
 // --- WAF ---------------------------------------------------------------------
 export const del = (path, opts) => api(path, { ...opts, method: 'DELETE' })

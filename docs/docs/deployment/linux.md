@@ -41,11 +41,16 @@ LimitNOFILE=65536
 UMask=0027
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=full
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 ReadWritePaths=/opt/crabindex
-# Только если на сервере есть Docker: чтение /var/run/docker.sock для карточки «Ресурсы»
-SupplementaryGroups=docker
+InaccessiblePaths=-/var/run/docker.sock
 
 [Install]
 WantedBy=multi-user.target
@@ -56,11 +61,17 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now crabindex
 ```
 
-Строка `SupplementaryGroups=docker` и членство пользователя `crabindex` в группе сокета (`usermod -aG docker crabindex`) дают панели доступ к Docker API только на чтение: карточка **Ресурсы** на обзоре показывает память и CPU контейнеров FlareSolverr и остальных, а карточка **Здоровье** предупреждает, когда контейнер подходит к лимиту памяти. Установщик делает это сам, когда сокет есть, в том числе при `--update`; без Docker строка не нужна. Доступ к сокету равносилен root на хосте, поэтому панель должна быть закрыта (`admin.path`, devkey, WAF).
+Процессу нужна возможность записи во весь рабочий каталог. Сервер сохраняет туда `init.yaml` (из админ-панели и при генерации токена) и данные в `Data/`.
 
-Процессу нужна запись в весь рабочий каталог: сервер сохраняет туда `init.yaml` (из админ-панели и при генерации токена) и данные в `Data/`.
+При `systemctl stop` процесс получает SIGTERM, до 30 секунд ждёт завершения текущих запросов и затем сохраняет правила WAF, ключи и клиентов sync, изменённые шарды и `masterDb`. `TimeoutStopSec` оставляет на это запас.
 
-При `systemctl stop` процесс получает SIGTERM, до 30 секунд ждёт завершения текущих запросов и затем сохраняет изменённые шарды и `masterDb`. `TimeoutStopSec` оставляет на это запас.
+## Статистика контейнеров {#docker-stats}
+
+По умолчанию установщик скрывает `/var/run/docker.sock` от службы. Если панели нужна статистика CPU и памяти контейнеров, добавьте `--docker-stats` при установке и при каждом обновлении. Например, для скачанного комплекта выполните `sudo dist/install.sh --update --docker-stats`. Доступ к сокету даёт [права уровня root на хосте](https://docs.docker.com/engine/install/linux-postinstall/), даже если приложение только читает статистику.
+
+С флагом установщик указывает группу сокета в `SupplementaryGroups` для службы. Задания cron эти права не получают. Для ручной установки с группой сокета `docker` замените строку `InaccessiblePaths=-/var/run/docker.sock` на `SupplementaryGroups=docker` и перезапустите службу после `systemctl daemon-reload`.
+
+При обновлении со старой версии установщик проверяет прежний unit и снимает постоянное членство штатного пользователя `crabindex` в указанной там группе Docker. Если вы меняли пользователя, unit или группы вручную, проверьте `id -nG ИМЯ_ПОЛЬЗОВАТЕЛЯ`. Установщик сохраняет группы нестандартной учётной записи. Чтобы выключить статистику, запустите обновление без флага.
 
 ## Управление
 
@@ -103,6 +114,8 @@ make dist
 Если на сервере мало памяти, соберите на другой машине той же архитектуры (или с `make release TARGET=…`) и скопируйте каталог `dist/` или его архив. Установщик принимает и архив: `sudo ./install.sh --bundle crabindex.tar.gz`.
 
 ## Обновление
+
+Для штатной службы systemd можно использовать [Обновление из панели](../admin.md#обновление-из-панели). Если нужно обновить unit-файл или переустановить задания, запустите установщик из актуального комплекта. При сборке из исходников выполните следующие команды.
 
 ```bash
 cd ~/crabindex && git pull && make dist

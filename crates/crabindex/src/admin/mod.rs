@@ -12,8 +12,8 @@
 //!    regular pipeline and gets exactly the response of an unknown route.
 //! 3. With the gate: `{path}/` serves `wwwroot/admin/index.html` (with the
 //!    `crab-admin-base` meta tag), `{path}/*` serves the admin build, `{path}/api/*` is the
-//!    admin API (`session`, `login`, `logout` without a session; everything else requires the
-//!    `crab_session` cookie and, for mutating methods, `X-Crab-Admin: 1`).
+//!    admin API. Every API call requires `X-Crab-Admin: 1`. All endpoints except `session`,
+//!    `lang`, `login`, and `logout` also require a valid `crab_session` cookie.
 //!
 //! Existing handlers (config, cron, dev, jsondb, stats, background jobs) are reused by
 //! rewriting the request path and tagging it with [`AdminAuthorized`].
@@ -390,9 +390,20 @@ async fn api_request(
     let devkey = c.devkey.as_deref().unwrap_or("");
     match (method.as_str(), sub) {
         ("GET", "session") => {
+            let authenticated = has_session(req.headers(), c);
+            let docs = Path::new(WWWROOT).join("docs");
+            let docs_available = authenticated
+                && c.web
+                && docs.join("admin/index.html").is_file()
+                && docs.join("configuration/overview/index.html").is_file();
             return json_response(
                 StatusCode::OK,
-                json!({ "authenticated": has_session(req.headers(), c), "version": version::VERSION, "loginEnabled": !devkey.is_empty() }),
+                json!({
+                    "authenticated": authenticated,
+                    "version": version::VERSION,
+                    "loginEnabled": !devkey.is_empty(),
+                    "docsAvailable": docs_available,
+                }),
             );
         }
         ("GET", "lang") => {
@@ -446,15 +457,21 @@ async fn api_request(
             };
         }
         ("GET", "update") => {
-            let force = req
-                .uri()
-                .query()
-                .map(|q| q.split('&').any(|kv| kv == "force=1" || kv == "force=true"))
-                .unwrap_or(false);
+            let query = req.uri().query().unwrap_or_default();
+            if query.split('&').any(|kv| kv == "status=1") {
+                return json_response(StatusCode::OK, crate::update::status());
+            }
+            let force = query
+                .split('&')
+                .any(|kv| kv == "force=1" || kv == "force=true");
             return json_response(StatusCode::OK, crate::update::check(force).await);
         }
         ("POST", "update/apply") => {
-            return match crate::update::apply().await {
+            let query = req.uri().query().unwrap_or_default();
+            let target = url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == "target")
+                .map(|(_, value)| value.into_owned());
+            return match crate::update::apply(target.as_deref()).await {
                 Ok(v) => json_response(StatusCode::OK, v),
                 Err(e) => json_response(StatusCode::OK, json!({ "ok": false, "error": e })),
             };

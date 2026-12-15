@@ -32,6 +32,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::query::Params;
@@ -99,8 +100,9 @@ async fn sync_gate(req: axum::extract::Request, next: axum::middleware::Next) ->
         req.extensions().get::<ResolvedClientIp>(),
         req.extensions().get::<ConnectInfo<SocketAddr>>(),
     );
-    match keys::check(req.headers(), req.uri().query(), &ip) {
+    match keys::check(req.headers(), req.uri().query(), &ip).await {
         keys::Access::Named(name) => peers::note_name(&ip, &name),
+        keys::Access::Unavailable => return key_error("Sync key storage unavailable"),
         keys::Access::Rejected => {
             log::warn(cat::SYNC, format!("{ip}: sync key rejected"));
             return (
@@ -122,61 +124,99 @@ async fn sync_gate(req: axum::extract::Request, next: axum::middleware::Next) ->
     next.run(req).await
 }
 
-fn key_name(q: &Query<HashMap<String, String>>) -> String {
-    q.get("name").cloned().unwrap_or_default()
+fn key_error(message: &str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(json!({ "ok": false, "error": message })),
+    )
+        .into_response()
 }
 
 /// Sync keys, secrets masked (admin panel, Clients → Keys).
-async fn cron_keys() -> axum::Json<serde_json::Value> {
-    axum::Json(json!({ "ok": true, "requireKey": conf().syncRequireKey, "keys": keys::list() }))
-}
-
-/// New key for `?name=`; the secret is in this answer only.
-async fn cron_keys_create(q: Query<HashMap<String, String>>) -> axum::Json<serde_json::Value> {
-    match keys::create(&key_name(&q)) {
-        Ok(v) => {
-            keys::save_if_dirty();
-            axum::Json(v)
-        }
-        Err(e) => axum::Json(json!({ "ok": false, "error": e })),
+async fn cron_keys() -> Response {
+    match keys::list().await {
+        Ok(list) => axum::Json(json!({
+            "ok": true,
+            "requireKey": conf().syncRequireKey,
+            "keys": list,
+        }))
+        .into_response(),
+        Err(_) => key_error("Sync key storage unavailable"),
     }
 }
 
-async fn cron_keys_revoke(q: Query<HashMap<String, String>>) -> axum::Json<serde_json::Value> {
-    let ok = keys::revoke(&key_name(&q));
-    keys::save_if_dirty();
-    axum::Json(json!({ "ok": ok }))
+static KEY_RETRY: Notify = Notify::const_new();
+
+fn log_key_error(error: impl std::fmt::Display) {
+    log::error(cat::SYNC, format!("{}: {error}", keys::KEYS_PATH));
 }
 
-async fn cron_keys_enable(q: Query<HashMap<String, String>>) -> axum::Json<serde_json::Value> {
-    let ok = keys::enable(&key_name(&q));
-    keys::save_if_dirty();
-    axum::Json(json!({ "ok": ok }))
+async fn change_key(action: keys::Change, q: Query<HashMap<String, String>>) -> Response {
+    let name = q.get("name").map(String::as_str).unwrap_or_default();
+    match keys::change(action, name).await {
+        Ok(response) => axum::Json(response).into_response(),
+        Err(e) => {
+            log_key_error(e);
+            key_error("Не удалось сохранить ключи синхронизации. Проверьте доступ к Data/temp и журнал sync.")
+        }
+    }
 }
 
-async fn cron_keys_delete(q: Query<HashMap<String, String>>) -> axum::Json<serde_json::Value> {
-    let ok = keys::delete(&key_name(&q));
-    keys::save_if_dirty();
-    axum::Json(json!({ "ok": ok }))
+async fn cron_keys_create(q: Query<HashMap<String, String>>) -> Response {
+    change_key(keys::Change::Create, q).await
+}
+
+async fn cron_keys_revoke(q: Query<HashMap<String, String>>) -> Response {
+    change_key(keys::Change::Revoke, q).await
+}
+
+async fn cron_keys_enable(q: Query<HashMap<String, String>>) -> Response {
+    change_key(keys::Change::Enable, q).await
+}
+
+async fn cron_keys_delete(q: Query<HashMap<String, String>>) -> Response {
+    change_key(keys::Change::Delete, q).await
+}
+
+async fn flush_keys() {
+    if let Err(e) = keys::save_if_dirty().await {
+        log_key_error(e);
+        KEY_RETRY.notify_one();
+    }
+}
+
+/// Coalesce retries without increasing the normal write frequency for usage timestamps.
+async fn retry_key_writes(shutdown: CancellationToken) {
+    if let Err(e) = keys::load().await {
+        log_key_error(e);
+    }
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = KEY_RETRY.notified() => {}
+        }
+        if !crate::sleep_ct(std::time::Duration::from_secs(30), &shutdown).await {
+            return;
+        }
+        flush_keys().await;
+    }
 }
 
 pub fn spawn_workers(shutdown: CancellationToken) {
     peers::load();
-    keys::load();
+    tokio::spawn(retry_key_writes(shutdown.clone()));
     let s = shutdown.clone();
     tokio::spawn(async move {
         loop {
             if !crate::sleep_ct(std::time::Duration::from_secs(600), &s).await {
-                peers::save_if_dirty();
-                keys::save_if_dirty();
                 return;
             }
             let _ = tokio::task::spawn_blocking(|| {
                 refresh_sorted_master();
                 peers::save_if_dirty();
-                keys::save_if_dirty();
             })
             .await;
+            flush_keys().await;
         }
     });
     tokio::spawn(cron::run_worker(shutdown.clone()));

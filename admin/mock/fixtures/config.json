@@ -1,6 +1,8 @@
 {
  "listenip": "any",
  "listenport": 9117,
+ "trustedProxies": [],
+ "clientIpHeader": "xff",
  "apikey": null,
  "devkey": "devkey",
  "mergeduplicates": true,
@@ -35,11 +37,15 @@
  "logFdbMaxFiles": 0,
  "logParsers": true,
  "syncapi": null,
+ "syncKey": null,
+ "syncRequireKey": false,
+ "syncClientStaleHours": 6,
  "synctrackers": null,
  "disable_trackers": [],
  "syncsport": true,
  "syncspidr": true,
  "maxreadfile": 200,
+ "scanReadsPerSecond": 600,
  "evercache": {
   "enable": true,
   "validHour": 1,
@@ -50,6 +56,8 @@
  "timeStatsUpdate": 90,
  "timeSync": 60,
  "timeSyncSpidr": 60,
+ "timeSyncCheck": 1440,
+ "autoFixData": false,
  "saveCheckpointEveryNBatches": 5,
  "Rutor": {
   "host": "http://rutor.info",
@@ -410,7 +418,11 @@
   "browserTimeoutRetries": 1,
   "recycleAfterTimeouts": 3,
   "guardedHours": 6,
-  "recheckMinutes": 30
+  "recheckMinutes": 30,
+  "maxSessions": 2,
+  "backoff": true,
+  "backoffMinutes": 15,
+  "backoffMaxMinutes": 120
  },
  "cffetch": {
   "enable": false,
@@ -451,6 +463,9 @@
   "enrichTitles": true
  },
  "logging": {
+  "files": true,
+  "fileMaxMb": 20,
+  "syncFileMaxMb": 50,
   "defaultLevel": "Information",
   "consoleTimestamp": false,
   "categories": {
@@ -465,6 +480,13 @@
   "path": "/admin",
   "token": "Z0mt0N7r2hoUM2TuOk",
   "sessionHours": 12
+ },
+ "notify": {
+  "enable": true,
+  "telegramToken": "",
+  "telegramChatId": "",
+  "webhookUrl": "",
+  "cooldownMinutes": 360
  },
  "waf": {
   "enable": true,

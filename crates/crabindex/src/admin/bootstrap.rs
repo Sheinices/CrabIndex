@@ -90,7 +90,9 @@ pub fn bootstrap_file(path: &str, env_path: Option<&str>) -> Result<Option<Gener
     let format = config::format_for_path(path);
     let mut doc = match std::fs::read_to_string(path) {
         Ok(text) => config::parse_to_value(text.trim_start_matches('\u{feff}'), format)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::json!({ "clientIpHeader": "xff" })
+        }
         Err(e) => return Err(e.to_string()),
     };
     let Some(generated) = apply_to_document(&mut doc, env_path) else {
@@ -262,6 +264,7 @@ mod tests {
         assert!(text.starts_with("---\n"), "{text}");
         let c = config::load_from_file(p).unwrap();
         assert_eq!(c.listenport, 9200);
+        assert_eq!(c.clientIpHeader, None);
         assert_eq!(c.apikey.as_deref(), Some("abc"));
         assert!(!c.Rutor.log);
         assert_eq!(c.admin.token, g.token.unwrap());
@@ -302,6 +305,7 @@ mod tests {
         assert_eq!(g.path, "/my-door");
         let c = config::load_from_file(p).unwrap();
         assert_eq!(c.admin_path(), "/my-door");
+        assert_eq!(c.clientIpHeader.as_deref(), Some("xff"));
         assert!(config::is_valid_admin_token(&c.admin.token));
         assert_eq!(c.listenport, 9117);
         let _ = std::fs::remove_dir_all(d);

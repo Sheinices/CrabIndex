@@ -3,9 +3,9 @@
 
 //! Client network context: who is the TCP peer, who is the (possibly proxied) client.
 //!
-//! Proxy headers (`X-Forwarded-For`, `X-Forwarded-Proto`, and — only when explicitly configured
-//! via `clientIpHeader` — `X-Real-IP` or `CF-Connecting-IP`) are trusted only when the TCP peer
-//! is loopback or matches `trustedProxies`. Untrusted peers cannot rewrite the client IP.
+//! Only loopback and `trustedProxies` may forward a client IP or protocol.
+//! Old configs without `clientIpHeader` can use a single alternative address header
+//! on loopback when `X-Forwarded-For` is absent.
 
 use axum::http::{header, HeaderMap};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -19,6 +19,8 @@ pub enum ClientIpHeader {
     /// Right-most untrusted entry in `X-Forwarded-For` (default; safe behind nginx/Caddy/Traefik).
     #[default]
     Xff,
+    /// Old configs without an explicit setting. Off loopback this behaves like Xff.
+    LegacyLoopback,
     /// `X-Real-IP` (falls back to `X-Forwarded-For`).
     XRealIp,
     /// `CF-Connecting-IP` (Cloudflare / `cloudflared`; falls back to `X-Forwarded-For`).
@@ -51,7 +53,11 @@ impl ProxyTrust {
             .collect();
         ProxyTrust {
             trusted_proxies,
-            client_ip_header: ClientIpHeader::parse(&conf.clientIpHeader),
+            client_ip_header: conf
+                .clientIpHeader
+                .as_deref()
+                .map(ClientIpHeader::parse)
+                .unwrap_or(ClientIpHeader::LegacyLoopback),
         }
     }
 
@@ -78,38 +84,45 @@ pub struct RequestNetwork {
 
 impl RequestNetwork {
     /// Build from the TCP peer, request headers and active application configuration.
-    pub fn capture(peer: Option<IpAddr>, headers: &HeaderMap) -> Self {
+    pub fn capture(peer: Option<IpAddr>, headers: &HeaderMap) -> Option<Self> {
         let conf = crate::conf();
         let trust = ProxyTrust::from_config(&conf);
         Self::capture_with(peer, headers, &trust)
     }
 
     /// Build from the TCP peer, request headers and explicit proxy trust settings.
-    pub fn capture_with(peer: Option<IpAddr>, headers: &HeaderMap, trust: &ProxyTrust) -> Self {
+    /// Reject unusable or ambiguous forwarded addresses instead of treating the proxy as local.
+    pub fn capture_with(
+        peer: Option<IpAddr>,
+        headers: &HeaderMap,
+        trust: &ProxyTrust,
+    ) -> Option<Self> {
         let mut remote_ip = peer.map(unmap);
         let mut scheme = "http".to_string();
         let trusted = trust.is_trusted_proxy(peer);
         if trusted {
-            let xff_ip = header_values(headers, "x-forwarded-for")
-                .into_iter()
-                .rev()
-                .filter_map(|v| parse_ip_lenient(&v).map(unmap))
-                .find(|ip| !trust.is_trusted_proxy(Some(*ip)))
-                .or_else(|| {
-                    header_values(headers, "x-forwarded-for")
-                        .into_iter()
-                        .rev()
-                        .find_map(|v| parse_ip_lenient(&v).map(unmap))
-                });
+            let xff_ip = || forwarded_for(headers, trust);
             let resolved = match trust.client_ip_header {
                 ClientIpHeader::Cloudflare => {
-                    try_parse_header_ip(headers, "cf-connecting-ip").or(xff_ip)
+                    try_parse_header_ip(headers, "cf-connecting-ip").or_else(xff_ip)
                 }
-                ClientIpHeader::XRealIp => try_parse_header_ip(headers, "x-real-ip").or(xff_ip),
-                ClientIpHeader::Xff => xff_ip,
+                ClientIpHeader::XRealIp => {
+                    try_parse_header_ip(headers, "x-real-ip").or_else(xff_ip)
+                }
+                ClientIpHeader::LegacyLoopback
+                    if is_loopback(peer) && !headers.contains_key("x-forwarded-for") =>
+                {
+                    single_legacy_ip(headers)
+                }
+                ClientIpHeader::LegacyLoopback | ClientIpHeader::Xff => xff_ip(),
             };
             if let Some(ip) = resolved {
                 remote_ip = Some(ip);
+            } else if ["x-forwarded-for", "x-real-ip", "cf-connecting-ip"]
+                .iter()
+                .any(|name| headers.contains_key(*name))
+            {
+                return None;
             }
             if let Some(p) = header_values(headers, "x-forwarded-proto").last() {
                 if !p.is_empty() {
@@ -117,12 +130,12 @@ impl RequestNetwork {
                 }
             }
         }
-        RequestNetwork {
+        Some(RequestNetwork {
             peer_ip: peer.map(unmap),
             remote_ip,
             scheme,
             is_trusted_proxy: trusted,
-        }
+        })
     }
 
     /// Context without any proxy processing (peer = remote).
@@ -138,18 +151,39 @@ impl RequestNetwork {
 }
 
 /// Every comma separated value of a (possibly repeated) header, trimmed.
-fn header_values(headers: &HeaderMap, name: &str) -> Vec<String> {
+fn header_values<'a>(headers: &'a HeaderMap, name: &str) -> Vec<&'a str> {
     headers
         .get_all(name)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| {
-            v.split(',')
-                .map(|s| s.trim().to_string())
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|v| v.split(',').map(str::trim))
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+fn forwarded_for(headers: &HeaderMap, trust: &ProxyTrust) -> Option<IpAddr> {
+    let mut last = None;
+    for raw in header_values(headers, "x-forwarded-for").into_iter().rev() {
+        let ip = unmap(parse_ip_lenient(raw)?);
+        if !trust.is_trusted_proxy(Some(ip)) {
+            return Some(ip);
+        }
+        last.get_or_insert(ip);
+    }
+    last
+}
+
+/// Never guess between competing headers, repeated fields or comma-separated values.
+fn single_legacy_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    let mut values = headers
+        .get_all("x-real-ip")
+        .iter()
+        .chain(headers.get_all("cf-connecting-ip").iter());
+    let raw = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    parse_ip_lenient(raw).map(unmap)
 }
 
 /// Accepts `1.2.3.4`, `1.2.3.4:5678`, `::1`, `[::1]:80`.
@@ -361,10 +395,87 @@ pub(crate) mod tests {
             ("X-Forwarded-For", "203.0.113.55"),
             ("CF-Connecting-IP", "127.0.0.1"),
         ]);
-        let n = RequestNetwork::capture_with(ip("127.0.0.1"), &h, &ProxyTrust::default());
+        let n = RequestNetwork::capture_with(ip("127.0.0.1"), &h, &ProxyTrust::default()).unwrap();
         let c = ClientNetworkContext::from_request(&n, &h);
         assert_eq!(c.client_ip, ip("203.0.113.55"));
         assert!(!c.is_direct_local_client);
+    }
+
+    #[test]
+    fn legacy_loopback_uses_exactly_one_alternative_header_and_preserves_xff_priority() {
+        let legacy = crab_core::config::parse_config_content("listenport: 9117", "yaml").unwrap();
+        let saved = serde_json::to_value(&legacy).unwrap();
+        assert!(saved.get("clientIpHeader").is_none());
+        let reloaded = crab_core::config::options_from_value(saved).unwrap();
+        let trust = ProxyTrust::from_config(&reloaded);
+        for peer in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            for name in ["X-Real-IP", "CF-Connecting-IP"] {
+                let mut h = headers(&[(name, "203.0.113.8")]);
+                let n = RequestNetwork::capture_with(ip(peer), &h, &trust).unwrap();
+                assert_eq!(n.remote_ip, ip("203.0.113.8"));
+
+                h.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.4"));
+                let n = RequestNetwork::capture_with(ip(peer), &h, &trust).unwrap();
+                assert_eq!(n.remote_ip, ip("198.51.100.4"));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_loopback_rejects_ambiguous_or_malformed_addresses() {
+        let config = crab_core::config::parse_config_content("{}", "json").unwrap();
+        let trust = ProxyTrust::from_config(&config);
+        for h in [
+            headers(&[
+                ("X-Real-IP", "203.0.113.8"),
+                ("CF-Connecting-IP", "127.0.0.1"),
+            ]),
+            headers(&[("X-Real-IP", "203.0.113.8"), ("X-Real-IP", "127.0.0.1")]),
+            headers(&[("CF-Connecting-IP", "203.0.113.8, 127.0.0.1")]),
+            headers(&[("X-Real-IP", "invalid")]),
+            headers(&[("X-Forwarded-For", "invalid"), ("X-Real-IP", "203.0.113.8")]),
+        ] {
+            assert!(RequestNetwork::capture_with(ip("127.0.0.1"), &h, &trust).is_none());
+        }
+        let direct =
+            RequestNetwork::capture_with(ip("127.0.0.1"), &HeaderMap::new(), &trust).unwrap();
+        assert_eq!(direct.remote_ip, ip("127.0.0.1"));
+    }
+
+    #[test]
+    fn legacy_fallback_excludes_explicit_modes_and_non_loopback_peers() {
+        let h = headers(&[("X-Real-IP", "203.0.113.8")]);
+        let explicit =
+            crab_core::config::parse_config_content(r#"{"ClientIPHeader":"xff"}"#, "json").unwrap();
+        for config in [crab_core::config::AppOptions::default(), explicit] {
+            let trust = ProxyTrust::from_config(&config);
+            assert!(RequestNetwork::capture_with(ip("127.0.0.1"), &h, &trust).is_none());
+        }
+        let legacy =
+            crab_core::config::parse_config_content("trustedProxies: [172.18.0.2]", "yaml")
+                .unwrap();
+        let trust = ProxyTrust::from_config(&legacy);
+        assert!(RequestNetwork::capture_with(ip("172.18.0.2"), &h, &trust).is_none());
+        let public = RequestNetwork::capture_with(ip("198.51.100.9"), &h, &trust).unwrap();
+        assert_eq!(public.remote_ip, public.peer_ip);
+    }
+
+    #[test]
+    fn explicit_real_ip_works_for_a_trusted_proxy_with_xff_fallback() {
+        let trust = ProxyTrust {
+            trusted_proxies: vec![IpNet::parse("172.18.0.2").unwrap()],
+            client_ip_header: ClientIpHeader::XRealIp,
+        };
+        let mut h = headers(&[
+            ("X-Real-IP", "203.0.113.8"),
+            ("X-Forwarded-For", "198.51.100.4"),
+        ]);
+        let peer = ip("172.18.0.2");
+        let n = RequestNetwork::capture_with(peer, &h, &trust).unwrap();
+        assert_eq!(n.remote_ip, ip("203.0.113.8"));
+        h.remove("x-real-ip");
+        let n = RequestNetwork::capture_with(peer, &h, &trust).unwrap();
+        assert_eq!(n.remote_ip, ip("198.51.100.4"));
     }
 
     #[test]
@@ -374,7 +485,7 @@ pub(crate) mod tests {
             trusted_proxies: vec![],
             client_ip_header: ClientIpHeader::Cloudflare,
         };
-        let n = RequestNetwork::capture_with(ip("127.0.0.1"), &h, &trust);
+        let n = RequestNetwork::capture_with(ip("127.0.0.1"), &h, &trust).unwrap();
         let c = ClientNetworkContext::from_request(&n, &h);
         assert_eq!(c.client_ip, ip("8.8.8.8"));
         assert_eq!(c.peer_ip, ip("127.0.0.1"));
@@ -392,7 +503,7 @@ pub(crate) mod tests {
             trusted_proxies: vec![IpNet::parse("172.16.0.0/12").unwrap()],
             client_ip_header: ClientIpHeader::Xff,
         };
-        let n = RequestNetwork::capture_with(ip("172.18.0.2"), &h, &trust);
+        let n = RequestNetwork::capture_with(ip("172.18.0.2"), &h, &trust).unwrap();
         assert_eq!(n.remote_ip, ip("198.51.100.42"));
         assert_eq!(n.scheme, "https");
         assert!(n.is_trusted_proxy);
@@ -452,14 +563,14 @@ pub(crate) mod tests {
             ("X-Forwarded-For", "10.0.0.1, 8.8.4.4"),
             ("X-Forwarded-Proto", "https"),
         ]);
-        let n = RequestNetwork::capture(ip("127.0.0.1"), &h);
+        let n = RequestNetwork::capture(ip("127.0.0.1"), &h).unwrap();
         assert_eq!(n.remote_ip, ip("8.8.4.4"));
         assert_eq!(n.scheme, "https");
         let ctx = ClientNetworkContext::from_request(&n, &h);
         assert_eq!(ctx.client_ip, ip("8.8.4.4"));
         assert!(!ctx.is_direct_local_client);
 
-        let n = RequestNetwork::capture(ip("192.168.1.2"), &h);
+        let n = RequestNetwork::capture(ip("192.168.1.2"), &h).unwrap();
         assert_eq!(n.remote_ip, ip("192.168.1.2"));
         assert_eq!(n.scheme, "http");
     }

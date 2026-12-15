@@ -15,11 +15,21 @@ import { handleWaf } from './wafMock.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const BASE = '/admin'
-const SENSITIVE = ['apikey', 'devkey', 'cookie', 'u', 'p', 'username', 'password', 'token']
+const SENSITIVE = [
+  'apikey', 'devkey', 'cookie', 'u', 'p', 'username', 'password', 'token',
+  'telegramtoken', 'webhookurl', 'synckey',
+]
 
 const schema = JSON.parse(readFileSync(join(here, 'fixtures/schema.json'), 'utf8'))
 let config = JSON.parse(readFileSync(join(here, 'fixtures/config.json'), 'utf8'))
 let configMtime = new Date().toISOString()
+let revision = 1
+
+function updateConfig(next) {
+  config = next
+  configMtime = new Date().toISOString()
+  revision += 1
+}
 
 const startedAt = Date.now()
 const state = {
@@ -29,6 +39,7 @@ const state = {
   syncCheckRunning: false,
   mutedIssues: new Set(),
   fixAll: null,
+  fdb: { files: 2, totalBytes: 48_234_112, oldest: '2026-09-25', newest: '2026-09-26' },
   syncKeys: [
     { name: 'home-box', key: 'q7Fz…9kLm', createdAt: new Date(Date.now() - 20 * 86_400_000).toISOString(), lastUsedAt: new Date(Date.now() - 6 * 60_000).toISOString(), lastIp: '94.156.102.20', disabled: false },
     { name: 'old-vps', key: 'Ab12…Zz09', createdAt: new Date(Date.now() - 90 * 86_400_000).toISOString(), lastUsedAt: new Date(Date.now() - 40 * 86_400_000).toISOString(), lastIp: '203.0.113.5', disabled: true },
@@ -270,10 +281,26 @@ function validate(data) {
   if (!data || typeof data !== 'object') errors.push('Корень конфига должен быть объектом')
   else {
     const port = Number(data.listenport)
-    if (data.listenport != null && !(port >= 1 && port <= 65535)) errors.push('listenport: 1-65535')
+    if (data.listenport != null && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+      errors.push('listenport: ожидается целое число от 1 до 65535')
+    }
+    const minutes = Number(data.timeStatsUpdate)
+    if (data.timeStatsUpdate != null && (!Number.isInteger(minutes) || (minutes !== -1 && minutes < 1))) {
+      errors.push('timeStatsUpdate: укажите -1 для паузы или интервал от 1 минуты')
+    }
+    for (const key of ['logFdbRetentionDays', 'logFdbMaxSizeMb', 'logFdbMaxFiles']) {
+      const n = Number(data[key])
+      if (data[key] != null && (!Number.isInteger(n) || n < 0 || n > 1_000_000)) {
+        errors.push(`${key}: значение должно быть от 0 до 1000000`)
+      }
+    }
     if (data.tracksmod != null && ![0, 1].includes(Number(data.tracksmod))) errors.push('tracksmod: допустимы только 0 или 1')
-    if (data.admin?.token && !/^[A-Za-z0-9]{18}$/.test(data.admin.token)) errors.push('admin.token: ровно 18 символов [A-Za-z0-9]')
-    if (data.admin?.path && !/^\/?[a-z0-9_-]{2,32}$/.test(data.admin.path)) errors.push('admin.path: некорректный путь')
+    if (data.admin?.token && !/^[A-Za-z0-9]{12,64}$/.test(data.admin.token)) {
+      errors.push('admin.token должен содержать от 12 до 64 латинских букв и цифр')
+    }
+    if (data.admin?.path && !/^\/?[a-z0-9_-]{2,32}\/?$/.test(String(data.admin.path).trim())) {
+      errors.push('admin.path: некорректный путь')
+    }
     if (!data.apikey) warnings.push('apikey пуст - поиск доступен без ключа')
   }
   return { ok: errors.length === 0, error: errors[0] ?? null, errors, warnings }
@@ -320,8 +347,11 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function handle(req, res, path, query) {
   const method = req.method || 'GET'
-  if (method !== 'GET' && req.headers['x-crab-admin'] !== '1') return send(res, 403, { error: 'missing X-Crab-Admin header' })
+  if (req.headers['x-crab-admin'] !== '1') {
+    return send(res, 403, { error: 'missing X-Crab-Admin header' })
+  }
 
+  if (path === 'lang' && method === 'GET') return send(res, 200, { languages: [] })
   if (path === 'session') return send(res, 200, { authenticated: state.session, version: '1.4.0-dev', loginEnabled: true })
   if (path === 'login' && method === 'POST') {
     const now = Date.now()
@@ -343,6 +373,10 @@ async function handle(req, res, path, query) {
   }
 
   if (!state.session) return send(res, 401, { error: 'unauthorized' })
+  if (path === 'logout-all' && method === 'POST') {
+    state.session = false
+    return send(res, 200, { ok: true })
+  }
 
   const waf = await handleWaf({ method, path, query, config, readBody: () => readJson(req) })
   if (waf) return send(res, waf[0], waf[1])
@@ -417,7 +451,13 @@ async function handle(req, res, path, query) {
   }
   if (path === 'notify/test' && method === 'POST') return send(res, 200, { ok: false, errors: ['no channel configured (notify.telegramToken + telegramChatId or notify.webhookUrl)'] })
   if (path === 'cron/sync/peers') return send(res, 200, { ok: true, opensync: true, requireKey: false, staleHours: 6, peers: syncPeers() })
-  if (path === 'cron/sync/keys') return send(res, 200, { ok: true, requireKey: false, keys: state.syncKeys })
+  if (path === 'cron/sync/keys') {
+    if (method !== 'GET') return send(res, 405, { ok: false })
+    return send(res, 200, { ok: true, requireKey: !!config.syncRequireKey, keys: state.syncKeys })
+  }
+  if (path.startsWith('cron/sync/keys/') && method !== 'POST') {
+    return send(res, 405, { ok: false })
+  }
   if (path === 'cron/sync/keys/create') {
     const name = (query.get('name') || '').trim()
     if (!name) return send(res, 200, { ok: false, error: 'name: 1-40 letters, digits, - _ . or space' })
@@ -427,9 +467,9 @@ async function handle(req, res, path, query) {
     return send(res, 200, { ok: true, name, key })
   }
   if (path === 'cron/sync/keys/revoke' || path === 'cron/sync/keys/enable' || path === 'cron/sync/keys/delete') {
-    const name = query.get('name') || ''
-    const k = state.syncKeys.find((x) => x.name === name)
-    if (!k) return send(res, 200, { ok: false })
+    const name = (query.get('name') || '').trim().toLowerCase()
+    const k = state.syncKeys.find((x) => x.name.toLowerCase() === name)
+    if (!k) return send(res, 200, { ok: false, error: 'key not found' })
     if (path.endsWith('delete')) state.syncKeys = state.syncKeys.filter((x) => x !== k)
     else k.disabled = path.endsWith('revoke')
     return send(res, 200, { ok: true })
@@ -495,18 +535,33 @@ async function handle(req, res, path, query) {
   }
 
   if (path === 'logs/fdb') {
-    state.fdb = state.fdb || { enabled: false, retentionDays: 7, maxSizeMb: 1024, maxFiles: 0, files: 2, totalBytes: 48_234_112, oldest: '2026-09-25', newest: '2026-09-26' }
-    if (req.method === 'POST') {
+    const journal = () => ({
+      ...state.fdb,
+      enabled: config.logFdb,
+      retentionDays: config.logFdbRetentionDays,
+      maxSizeMb: config.logFdbMaxSizeMb,
+      maxFiles: config.logFdbMaxFiles,
+    })
+    if (method === 'POST') {
       const patch = await readJson(req)
-      state.fdb = { ...state.fdb, ...patch }
-      return send(res, 200, { ok: true, state: state.fdb })
+      const next = {
+        ...config,
+        logFdb: patch.enabled ?? config.logFdb,
+        logFdbRetentionDays: patch.retentionDays ?? config.logFdbRetentionDays,
+        logFdbMaxSizeMb: patch.maxSizeMb ?? config.logFdbMaxSizeMb,
+        logFdbMaxFiles: patch.maxFiles ?? config.logFdbMaxFiles,
+      }
+      const result = validate(next)
+      if (!result.ok) return send(res, 200, result)
+      updateConfig(next)
+      return send(res, 200, { ok: true, state: journal() })
     }
-    return send(res, 200, state.fdb)
+    return send(res, 200, journal())
   }
   if (path === 'logs/fdb/clear') {
-    const freed = state.fdb?.totalBytes || 0
-    state.fdb = { ...(state.fdb || {}), files: 0, totalBytes: 0, oldest: null, newest: null }
-    return send(res, 200, { ok: true, files: 2, bytes: freed })
+    const { files, totalBytes } = state.fdb
+    state.fdb = { files: 0, totalBytes: 0, oldest: null, newest: null }
+    return send(res, 200, { ok: true, files, bytes: totalBytes })
   }
   if (path === 'logs') {
     return send(res, 200, LOGS.map((name, i) => ({ name, size: 1024 * (50 + i * 731), modified: new Date(Date.now() - i * 3_600_000).toISOString() })))
@@ -524,6 +579,7 @@ async function handle(req, res, path, query) {
     return send(res, 200, {
       ok: true, path: 'init.yaml', format: 'yaml', displayFormat: fmt, exists: true, lastModifiedUtc: configMtime,
       data: config, content: render(config, fmt), schema, examplePath: 'Data/example.yaml', sensitiveFields: SENSITIVE,
+      revision: String(revision),
     })
   }
   if (path.startsWith('config') && method === 'POST') {
@@ -531,6 +587,12 @@ async function handle(req, res, path, query) {
     try {
       if (path === 'config/parse') return send(res, 200, { ok: true, data: parseContent(body?.content, body?.format) })
       if (path === 'config/render') return send(res, 200, { ok: true, content: render(body?.data || {}, body?.format || 'yaml'), format: body?.format || 'yaml' })
+      if (body?.expectedRevision != null && body.expectedRevision !== String(revision)) {
+        return send(res, 200, {
+          ok: false,
+          error: 'Конфигурация изменилась на сервере. Скопируйте нужные правки из редактора и нажмите «Перезагрузить».',
+        })
+      }
       const data = resolvePayload(body)
       const v = validate(data)
       if (path === 'config/validate') return send(res, 200, v)
@@ -544,8 +606,7 @@ async function handle(req, res, path, query) {
       }
       if (path === 'config') {
         if (!v.ok) return send(res, 200, { ok: false, error: v.error })
-        config = data
-        configMtime = new Date().toISOString()
+        updateConfig(data)
         return send(res, 200, { ok: true, path: 'init.yaml', format: 'yaml', lastModifiedUtc: configMtime, message: 'Конфигурация сохранена. Изменения применятся автоматически.' })
       }
     } catch (e) {

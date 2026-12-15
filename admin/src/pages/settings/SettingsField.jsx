@@ -1,69 +1,181 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Eye, EyeOff, Wand2 } from 'lucide-react'
 import { generateToken, stringListToText, textToStringList } from '../../lib/config.js'
 import { Toggle } from '../../components/ui.jsx'
 import { useT } from '../../lang/index.jsx'
 
-function JsonField({ id, value, onChange, describedBy }) {
+function StringListField({ value, onChange, ...props }) {
   const t = useT()
-  const [text, setText] = useState(() => (value == null ? '' : JSON.stringify(value, null, 2)))
-  const [error, setError] = useState('')
+  // Keep the trailing newline while editing, even though the document omits blank entries.
+  const [draft, setDraft] = useState(null)
   return (
-    <>
-      <textarea
-        id={id}
-        className="input min-h-28 font-mono text-xs"
-        value={text}
-        spellCheck={false}
-        aria-invalid={!!error}
-        aria-describedby={describedBy}
-        onChange={(e) => {
-          const next = e.target.value
-          setText(next)
-          if (!next.trim()) {
-            setError('')
-            onChange(null)
-            return
-          }
-          try {
-            onChange(JSON.parse(next))
-            setError('')
-          } catch {
-            setError(t('sf_bad_json'))
-          }
-        }}
-      />
-      {error ? <p className="mt-1 text-xs text-danger">{error}</p> : null}
-    </>
+    <textarea
+      {...props}
+      className="input min-h-20 font-mono text-xs"
+      value={draft ?? stringListToText(value)}
+      spellCheck={false}
+      placeholder={t('sf_one_per_line')}
+      onChange={(e) => {
+        const text = e.target.value
+        setDraft(text)
+        onChange(textToStringList(text))
+      }}
+      onBlur={() => setDraft(null)}
+    />
   )
 }
 
-/** One schema-driven config field. `path` is the dotted key in the config document. */
-export function SettingsField({ field, path, value, onChange }) {
+function DefaultChoice({ value, onChange, autoValue, emptyValue, children }) {
+  // A temporary switch to automatic mode should not erase a custom list or URL.
+  const manualValue = useRef(emptyValue)
+  const toggle = (e) => {
+    if (e.target.checked) {
+      manualValue.current = value
+      onChange(autoValue)
+    } else {
+      onChange(manualValue.current)
+    }
+  }
+
+  return (
+    <label className="mt-2 flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={value == null} onChange={toggle} />
+      {children}
+    </label>
+  )
+}
+
+function JsonField({ value, onChange, problem, onInvalid, ...props }) {
+  const [text, setText] = useState(() => problem?.text ?? (value == null ? '' : JSON.stringify(value, null, 2)))
+
+  return (
+    <textarea
+      {...props}
+      className="input min-h-32 font-mono text-xs"
+      value={text}
+      spellCheck={false}
+      onChange={(e) => {
+        const next = e.target.value
+        setText(next)
+        let parsed
+        try {
+          parsed = next.trim() ? JSON.parse(next) : null
+        } catch {
+          onInvalid({ text: next, key: 'sf_bad_json' })
+          return
+        }
+        onChange(parsed)
+      }}
+    />
+  )
+}
+
+function IntegerField({ field, value, onChange, problem, onInvalid, ...props }) {
+  return (
+    <input
+      {...props}
+      type="number"
+      inputMode={field.min >= 0 ? 'numeric' : undefined}
+      className="input tabular-nums"
+      min={field.min ?? undefined}
+      max={field.max ?? undefined}
+      step="1"
+      value={problem?.text ?? value ?? ''}
+      onChange={(e) => {
+        const text = e.target.value
+        const n = e.target.valueAsNumber
+        if (!Number.isSafeInteger(n)) {
+          onInvalid({ text, key: 'sf_integer' })
+        } else if (field.key === 'timeStatsUpdate' && n === 0) {
+          onInvalid({ text, key: 'sf_stats_interval' })
+        } else if (field.min != null && n < field.min) {
+          onInvalid({ text, key: 'sf_min', limit: field.min })
+        } else if (field.max != null && n > field.max) {
+          onInvalid({ text, key: 'sf_max', limit: field.max })
+        } else {
+          onChange(n)
+        }
+      }}
+    />
+  )
+}
+
+function PasswordField({ token, value, onChange, ...props }) {
+  const t = useT()
+  const [reveal, setReveal] = useState(false)
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        {...props}
+        type={reveal ? 'text' : 'password'}
+        className="input min-w-0 flex-1 font-mono"
+        autoComplete="off"
+        spellCheck={false}
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value || null)}
+      />
+      <button
+        type="button"
+        className="btn shrink-0 px-2.5"
+        onClick={() => setReveal((r) => !r)}
+        aria-label={reveal ? t('sf_hide') : t('sf_show')}
+        aria-pressed={reveal}
+        aria-controls={props.id}
+      >
+        {reveal ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+      </button>
+      {token ? (
+        <button
+          type="button"
+          className="btn shrink-0 px-2.5"
+          onClick={() => {
+            onChange(generateToken())
+            setReveal(true)
+          }}
+          title={t('sf_gen_token')}
+          aria-label={t('sf_gen_token')}
+        >
+          <Wand2 className="size-4" aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+/** One schema-driven config field. Keep invalid drafts separate from the typed document. */
+export function SettingsField({ field, path, value, onChange, problem, onInvalid }) {
   const t = useT()
   const id = useId()
   const descId = `${id}-desc`
-  const [reveal, setReveal] = useState(false)
+  const errorId = `${id}-error`
   const description = field.description ? (
-    <p id={descId} className="mt-1 text-xs text-muted">
+    <p id={descId} className="mt-1.5 text-xs leading-relaxed text-muted">
       {field.description}
     </p>
   ) : null
-  const label = (
-    <label htmlFor={id} className="label">
-      {field.label || field.key} <span className="font-mono font-normal opacity-70">{path}</span>
-    </label>
-  )
-  const describedBy = field.description ? descId : undefined
+  const label = field.label || field.key
+  const fieldKey = <span className="block font-mono text-xs font-normal text-muted">{path}</span>
+  const props = {
+    id,
+    'data-setting': path,
+    'aria-invalid': !!problem,
+    'aria-describedby': [problem && errorId, field.description && descId].filter(Boolean).join(' ') || undefined,
+  }
 
   if (field.type === 'bool') {
     return (
-      <div className="rounded-lg border border-border p-3">
-        <Toggle id={id} checked={!!value} onChange={onChange} label={<span className="font-medium">{field.label || field.key}</span>} />
-        <p className="mt-1 font-mono text-[11px] text-muted">{path}</p>
+      <div className="space-y-1">
+        <Toggle
+          id={id}
+          checked={!!value}
+          onChange={onChange}
+          label={<span className="font-medium">{label}</span>}
+          describedBy={props['aria-describedby']}
+        />
+        {fieldKey}
         {description}
       </div>
     )
@@ -72,102 +184,91 @@ export function SettingsField({ field, path, value, onChange }) {
   let control
   switch (field.type) {
     case 'int':
-      control = (
-        <input
-          id={id}
-          type="number"
-          inputMode="numeric"
-          className="input"
-          min={field.min ?? undefined}
-          max={field.max ?? undefined}
-          value={value ?? ''}
-          aria-describedby={describedBy}
-          onChange={(e) => {
-            const v = e.target.value
-            onChange(v === '' ? null : Number.isNaN(Number(v)) ? v : Math.trunc(Number(v)))
-          }}
-        />
-      )
+      control = <IntegerField {...props} field={field} value={value} onChange={onChange} problem={problem} onInvalid={onInvalid} />
       break
-    case 'select':
+    case 'select': {
+      const proxyHeader = path === 'clientIpHeader'
+      const choices = field.enumValues || []
+      const current = String(value ?? '')
+      const known = choices.some((v) => String(v) === current)
       control = (
-        <select id={id} className="input" value={value ?? ''} aria-describedby={describedBy} onChange={(e) => onChange(e.target.value || null)}>
-          <option value="">{t('sf_default_opt')}</option>
-          {(field.enumValues || []).map((v) => (
-            <option key={v} value={v}>
-              {v}
+        <select
+          {...props}
+          className="input"
+          value={current}
+          onChange={(e) => {
+            const next = e.target.value
+            if (next === '') onChange(null)
+            else onChange(path === 'tracksmod' ? Number(next) : next)
+          }}
+        >
+          {(!proxyHeader || !current) && (
+            <option value="" disabled={proxyHeader}>
+              {t(proxyHeader ? 'sf_proxy_legacy_opt' : 'sf_default_opt')}
             </option>
+          )}
+          {current && !known ? <option value={current}>{current}</option> : null}
+          {choices.map((v) => (
+            <option key={v} value={v}>{v}</option>
           ))}
         </select>
       )
       break
-    case 'stringList':
+    }
+    case 'stringList': {
+      const trackers = path === 'synctrackers'
       control = (
-        <textarea
-          id={id}
-          className="input min-h-20 font-mono text-xs"
-          value={stringListToText(value)}
-          placeholder={t('sf_one_per_line')}
-          aria-describedby={describedBy}
-          onChange={(e) => onChange(textToStringList(e.target.value))}
-        />
-      )
-      break
-    case 'json':
-      control = <JsonField id={id} value={value} onChange={onChange} describedBy={describedBy} />
-      break
-    case 'password': {
-      const isToken = path === 'admin.token'
-      control = (
-        <div className="flex gap-2">
-          <input
-            id={id}
-            type={reveal ? 'text' : 'password'}
-            className="input font-mono"
-            autoComplete="off"
-            spellCheck={false}
-            value={value ?? ''}
-            aria-describedby={describedBy}
-            onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)}
-          />
-          <button type="button" className="btn" onClick={() => setReveal((r) => !r)} aria-label={reveal ? t('sf_hide') : t('sf_show')} aria-pressed={reveal}>
-            {reveal ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
-          </button>
-          {isToken ? (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                onChange(generateToken())
-                setReveal(true)
-              }}
-              title={t('sf_gen_token')}
-              aria-label={t('sf_gen_token')}
-            >
-              <Wand2 className="size-4" aria-hidden="true" />
-            </button>
+        <>
+          <StringListField {...props} value={value} onChange={onChange} disabled={trackers && value == null} />
+          {trackers ? (
+            <DefaultChoice value={value} onChange={onChange} autoValue={null} emptyValue={[]}>
+              {t('sf_all_trackers')}
+            </DefaultChoice>
           ) : null}
-        </div>
+          {trackers && value?.length === 0 ? <p className="mt-1 text-xs text-warn">{t('sf_no_trackers')}</p> : null}
+        </>
       )
       break
     }
-    default:
+    case 'json':
+      control = <JsonField {...props} value={value} onChange={onChange} problem={problem} onInvalid={onInvalid} />
+      break
+    case 'password':
+      control = <PasswordField {...props} token={path === 'admin.token'} value={value} onChange={onChange} />
+      break
+    default: {
+      // RuTracker distinguishes a missing feed URL (automatic) from an empty one (HTML).
+      const feed = path === 'Rutracker.feedUrl'
       control = (
-        <input
-          id={id}
-          type="text"
-          className="input"
-          value={value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : value}
-          aria-describedby={describedBy}
-          onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)}
-        />
+        <>
+          <input
+            {...props}
+            type="text"
+            className="input"
+            disabled={feed && value == null}
+            placeholder={feed ? t(value == null ? 'sf_feed_auto' : 'sf_feed_html') : undefined}
+            value={value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : value}
+            onChange={(e) => onChange(feed ? e.target.value : e.target.value || null)}
+          />
+          {feed ? (
+            <DefaultChoice value={value} onChange={onChange} autoValue={undefined} emptyValue="">
+              {t('sf_feed_default')}
+            </DefaultChoice>
+          ) : null}
+        </>
       )
+    }
   }
 
+  const fullWidth = ['json', 'stringList', 'password'].includes(field.type) || path === 'Rutracker.feedUrl'
   return (
-    <div className={field.type === 'json' || field.type === 'stringList' ? 'sm:col-span-2' : ''}>
-      {label}
+    <div className={fullWidth ? 'col-span-full' : ''}>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
+        {label}{' '}
+        {fieldKey}
+      </label>
       {control}
+      {problem ? <p id={errorId} className="mt-1 text-xs text-danger">{t(problem.key, { limit: problem.limit })}</p> : null}
       {description}
     </div>
   )

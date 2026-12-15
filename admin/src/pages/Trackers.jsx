@@ -155,8 +155,8 @@ function LoginCell({ tracker, busy, onCheck }) {
 
 export function TrackersPage() {
   const t = useT()
-  const { data, error, loading, reload } = usePolling(() => getOverview(), 15_000)
-  const history = usePolling(() => getStatsHistory(30), 5 * 60_000)
+  const { data, error, loading, reload } = usePolling(getOverview, 15_000)
+  const history = usePolling((opts) => getStatsHistory(30, opts), 5 * 60_000)
   const hist = history.data && typeof history.data === 'object' ? history.data : null
   const { run } = useResult()
   const confirm = useConfirm()

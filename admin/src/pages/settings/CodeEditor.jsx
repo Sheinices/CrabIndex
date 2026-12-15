@@ -6,12 +6,13 @@ import CodeMirror from '@uiw/react-codemirror'
 import { yaml } from '@codemirror/lang-yaml'
 import { json } from '@codemirror/lang-json'
 
-export default function CodeEditor({ value, onChange, format, theme, label }) {
+export default function CodeEditor({ value, onChange, format, theme, label, readOnly }) {
   const extensions = useMemo(() => [format === 'json' ? json() : yaml()], [format])
   return (
     <div className="overflow-hidden rounded-xl border border-border text-[13px]">
       <CodeMirror
         value={value}
+        readOnly={readOnly}
         onChange={onChange}
         extensions={extensions}
         theme={theme === 'light' ? 'light' : 'dark'}

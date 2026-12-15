@@ -5,7 +5,10 @@ import { tGlobal as tg } from '../lang/index.jsx'
 
 /** Config editor helpers: path access, sensitive masking, diffs, admin-access changes. */
 
-export const SENSITIVE_FIELD_NAMES = ['apikey', 'devkey', 'cookie', 'u', 'p', 'username', 'password', 'token']
+export const SENSITIVE_FIELD_NAMES = [
+  'apikey', 'devkey', 'cookie', 'u', 'p', 'username', 'password', 'token',
+  'telegramtoken', 'webhookurl', 'synckey',
+]
 export const MASK = '••••••'
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -45,8 +48,11 @@ export function setByPath(obj, path, value) {
 }
 
 export function isSensitiveKey(path, extra = []) {
-  const last = String(path || '').split('.').pop().toLowerCase()
-  return SENSITIVE_FIELD_NAMES.includes(last) || extra.map((s) => String(s).toLowerCase()).includes(last)
+  const key = String(path || '').toLowerCase()
+  const last = key.split('.').pop()
+  // These entries can contain credentials inside a URI or a nested object.
+  if (['globalproxy', 'proxy.list', 'cffetch.proxy'].includes(key)) return true
+  return SENSITIVE_FIELD_NAMES.includes(last) || extra.some((s) => String(s).toLowerCase() === last)
 }
 
 function isEmpty(v) {
@@ -66,13 +72,26 @@ export function formatValue(value, sensitive = false) {
   }
 }
 
+function containsSensitiveField(value, path, extra) {
+  if (value == null || typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.some((item) => containsSensitiveField(item, path, extra))
+  return Object.entries(value).some(([key, child]) => {
+    const childPath = path ? `${path}.${key}` : key
+    return isSensitiveKey(childPath, extra) || containsSensitiveField(child, childPath, extra)
+  })
+}
+
 /** Normalise a server diff entry for display, masking secrets. */
 export function maskDiffEntry(entry, sensitiveFields = SENSITIVE_FIELD_NAMES) {
   const path = entry?.path ?? ''
-  const sensitive = !!entry?.sensitive || isSensitiveKey(path, sensitiveFields)
+  const sensitive = !!entry?.sensitive
+    || isSensitiveKey(path, sensitiveFields)
+    || containsSensitiveField(entry?.oldValue, path, sensitiveFields)
+    || containsSensitiveField(entry?.newValue, path, sensitiveFields)
+  const change = entry?.change || classifyChange(entry?.oldValue, entry?.newValue)
   return {
     path,
-    change: entry?.change || classifyChange(entry?.oldValue, entry?.newValue),
+    change: change === 'changed' ? 'modified' : change,
     sensitive,
     oldText: formatValue(entry?.oldValue, sensitive),
     newText: formatValue(entry?.newValue, sensitive),
@@ -141,7 +160,7 @@ export function adminEntryUrl(data, origin = globalThis.location?.origin || '') 
 }
 
 export const ADMIN_PATH_RE = /^\/?[a-z0-9_-]{2,32}\/?$/
-export const ADMIN_TOKEN_RE = /^[A-Za-z0-9]{18}$/
+export const ADMIN_TOKEN_RE = /^[A-Za-z0-9]{12,64}$/
 export const RESERVED_ADMIN_PATHS = [
   '/', '/api', '/cron', '/dev', '/docs', '/swagger', '/sync', '/stats', '/torznab', '/health', '/version',
   '/lastupdatedb', '/jsondb', '/img', '/assets', '/openapi.yaml', '/opensearch.xml', '/sw.js',
@@ -154,7 +173,7 @@ export function validateAdminSection(data) {
   const admin = getByPath(data, 'admin')
   if (!admin || typeof admin !== 'object') return errors
   if (admin.path != null && admin.path !== '') {
-    const p = String(admin.path)
+    const p = String(admin.path).trim()
     if (!ADMIN_PATH_RE.test(p)) errors.push(tg('cfg_admin_path_format'))
     else if (RESERVED_ADMIN_PATHS.includes(normalizeAdminPath(p))) errors.push(tg('cfg_admin_path_reserved', { path: normalizeAdminPath(p) }))
   }
@@ -178,7 +197,7 @@ export const ADMIN_GROUP = {
       { key: 'admin.enable', type: 'bool', label: tg('cfg_admin_enable'), sensitive: false },
       { key: 'admin.path', type: 'string', label: tg('cfg_admin_path'), description: tg('cfg_admin_path_desc'), sensitive: false },
       { key: 'admin.token', type: 'password', label: tg('cfg_admin_token'), description: tg('cfg_admin_token_desc'), sensitive: true },
-      { key: 'admin.sessionHours', type: 'int', label: tg('cfg_admin_session'), min: 1, sensitive: false },
+      { key: 'admin.sessionHours', type: 'int', label: tg('cfg_admin_session'), min: 1, max: 8760, sensitive: false },
     ]
   },
 }

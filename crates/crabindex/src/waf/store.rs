@@ -260,6 +260,20 @@ impl Lists {
                 bans.insert(ip, b);
             }
         }
+        // Older files had no size limit. Trim in one pass after deduplication,
+        // using the same expiry order as live insertions.
+        if bans.len() > MAX_BANS {
+            let excess = bans.len() - MAX_BANS;
+            let mut order: Vec<_> = bans
+                .iter()
+                .map(|(&ip, b)| (b.expires, b.created, ip))
+                .collect();
+            let (earliest, _, _) = order.select_nth_unstable(excess);
+            for &(_, _, ip) in earliest.iter() {
+                bans.remove(&ip);
+            }
+            bans.shrink_to_fit();
+        }
         Lists {
             blacklist: rules_from(f.blacklist, now),
             whitelist: rules_from(f.whitelist, now),
@@ -497,7 +511,7 @@ impl Lists {
             if let Some(earliest) = self
                 .bans
                 .iter()
-                .min_by_key(|(_, b)| b.expires)
+                .min_by_key(|(ip, b)| (b.expires, b.created, **ip))
                 .map(|(k, _)| *k)
             {
                 self.bans.remove(&earliest);

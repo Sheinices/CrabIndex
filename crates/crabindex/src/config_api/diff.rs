@@ -93,11 +93,11 @@ pub fn compute_diff(
     let (cur, prop) = match (current, proposed) {
         (None, None) => return diffs,
         (None, Some(p)) => {
-            diffs.push(entry(trim_dot(prefix), None, Some(p), false, "added"));
+            diffs.push(entry(trim_dot(prefix), None, Some(p), "added"));
             return diffs;
         }
         (Some(c), None) => {
-            diffs.push(entry(trim_dot(prefix), Some(c), None, false, "removed"));
+            diffs.push(entry(trim_dot(prefix), Some(c), None, "removed"));
             return diffs;
         }
         (Some(c), Some(p)) => (c, p),
@@ -132,8 +132,7 @@ pub fn compute_diff(
                         } else {
                             "changed"
                         };
-                        let sensitive = is_sensitive_path(&child);
-                        diffs.push(entry(child, cv, pv, sensitive, change));
+                        diffs.push(entry(child, cv, pv, change));
                     }
                 }
             }
@@ -144,42 +143,38 @@ pub fn compute_diff(
     if let (Value::Array(ca), Value::Array(pa)) = (cur, prop) {
         let path = trim_dot(prefix);
         if !array_value_equals(&path, ca, pa) {
-            diffs.push(entry(
-                path,
-                Some(cur),
-                Some(prop),
-                is_sensitive_path(prefix),
-                "changed",
-            ));
+            diffs.push(entry(path, Some(cur), Some(prop), "changed"));
         }
         return diffs;
     }
 
     if !token_value_equals(Some(cur), Some(prop)) {
-        diffs.push(entry(
-            trim_dot(prefix),
-            Some(cur),
-            Some(prop),
-            is_sensitive_path(prefix),
-            "changed",
-        ));
+        diffs.push(entry(trim_dot(prefix), Some(cur), Some(prop), "changed"));
     }
     diffs
 }
 
-fn entry(
-    path: String,
-    old: Option<&Value>,
-    new: Option<&Value>,
-    sensitive: bool,
-    change: &str,
-) -> ConfigDiffEntry {
+fn entry(path: String, old: Option<&Value>, new: Option<&Value>, change: &str) -> ConfigDiffEntry {
+    let sensitive = is_sensitive_path(&path)
+        || old.is_some_and(contains_sensitive_field)
+        || new.is_some_and(contains_sensitive_field);
     ConfigDiffEntry {
         path,
         old_value: Some(format_token(old)),
         new_value: Some(format_token(new)),
         sensitive,
         change: change.into(),
+    }
+}
+
+// Arrays (notably globalproxy) appear as one cell in the preview.
+fn contains_sensitive_field(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(contains_sensitive_field),
+        Value::Object(entries) => entries
+            .iter()
+            .any(|(key, item)| is_sensitive_field(key) || contains_sensitive_field(item)),
+        _ => false,
     }
 }
 
@@ -204,21 +199,11 @@ fn deep_equals(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn is_empty_scalar(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => s.is_empty(),
-        Some(Value::Array(a)) => a.is_empty(),
-        _ => false,
-    }
-}
-
 fn token_value_equals(a: Option<&Value>, b: Option<&Value>) -> bool {
+    // Missing and null both select the default. Explicit "" (feedUrl) and []
+    // (synctrackers) select distinct behaviour and must survive the preview.
     let null = Value::Null;
     if deep_equals(a.unwrap_or(&null), b.unwrap_or(&null)) {
-        return true;
-    }
-    if is_empty_scalar(a) && is_empty_scalar(b) {
         return true;
     }
     match (a, b) {
@@ -322,11 +307,35 @@ mod tests {
         );
         assert_eq!(d[1].change, "removed");
         assert_eq!(d[1].new_value.as_deref(), Some("-"));
-        // "new": null vs missing → both empty scalars → no diff
+        // "new": null vs missing → no diff
         assert_eq!(d.len(), 3);
         assert_eq!(d[2].path, "x");
         assert_eq!(d[2].change, "added");
         assert_eq!(d[2].new_value.as_deref(), Some("[1]"));
+    }
+
+    #[test]
+    fn preview_distinguishes_explicit_empty_values_from_defaults() {
+        let current = serde_json::to_value(crab_core::config::AppOptions::default()).unwrap();
+        let mut proposed = current.clone();
+        proposed["Rutracker"]["feedUrl"] = json!("");
+        proposed["synctrackers"] = json!([]);
+
+        for (old, new) in [(&current, &proposed), (&proposed, &current)] {
+            let diff = compute_config_diff(old, new, false);
+            assert_eq!(diff.len(), 2);
+            assert!(diff.iter().any(|d| d.path == "Rutracker.feedUrl"));
+            assert!(diff.iter().any(|d| d.path == "synctrackers"));
+        }
+    }
+
+    #[test]
+    fn preview_marks_nested_credentials_in_arrays_as_sensitive() {
+        let old = json!({"globalproxy": [{"username": "demo", "password": "old"}]});
+        let new = json!({"globalproxy": []});
+        let diff = compute_diff(Some(&old), Some(&new), "");
+        assert_eq!(diff.len(), 1);
+        assert!(diff[0].sensitive);
     }
 
     #[test]
@@ -351,8 +360,10 @@ mod tests {
         let current = serde_json::to_value(crab_core::config::AppOptions::default()).unwrap();
         let d = compute_config_diff(&current, &json!({"listenport": 9200, "apikey": "k"}), true);
         let paths: Vec<&str> = d.iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(paths, vec!["listenport", "apikey"]);
-        assert_eq!(d[1].new_value.as_deref(), Some("***"));
-        assert!(d[1].sensitive);
+        assert_eq!(paths, vec!["listenport", "clientIpHeader", "apikey"]);
+        // Removing the explicit header enables the legacy loopback rule.
+        assert_eq!(d[1].change, "removed");
+        assert_eq!(d[2].new_value.as_deref(), Some("***"));
+        assert!(d[2].sensitive);
     }
 }

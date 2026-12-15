@@ -67,7 +67,7 @@ CrabIndex назначает каждому запросу политику до
 | ConfigApi: любой прямой запрос | `404` |
 | Админ-панель: нет действующей cookie входа | как у несуществующего маршрута (`404` или `401`) |
 | API админ-панели: нет сессии | `401` |
-| API админ-панели: изменяющий запрос без `X-Crab-Admin: 1` или запрос с чужого сайта | `403` |
+| Любой запрос к API панели без `X-Crab-Admin: 1` после входа по токену или запрос с чужого сайта | `403` |
 | Админ-панель: 5 неудачных входов с одного IP за 10 минут | `429` |
 
 ```bash
@@ -76,7 +76,7 @@ curl -H "X-Dev-Key: DEVKEY" "https://crabindex.example.com/cron/maintenance/Stat
 
 ## Прочие заголовки ответа
 
-- **CORS**: разрешён любой origin с credentials (origin, методы и заголовки отражаются из запроса). Для локальных клиентов и публичных путей добавляется `Access-Control-Allow-Private-Network: true`.
+- **CORS** разрешён для публичного API. Ответы зависят от `Origin` и содержат `Vary: Origin`. Для панели с cookie входа, `/dev/*`, `/cron/*`, `/jsondb*` и `/api/v1.0/config*` разрешения CORS и Private Network Access не выдаются.
 - **Безопасность**: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`, `Permissions-Policy`, `Content-Security-Policy` (для `/swagger` и `/openapi.yaml` CSP не выставляется, для `/docs/` - ослабленная).
 - **Админ-панель** дополнительно отвечает с `Cache-Control: no-store`, `Referrer-Policy: no-referrer` и `X-Robots-Tag: noindex, nofollow`.
 

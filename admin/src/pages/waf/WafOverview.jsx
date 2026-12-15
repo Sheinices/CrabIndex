@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { Activity, Gauge, RefreshCw, ShieldBan, Users } from 'lucide-react'
 import { getWafOverview } from '../../lib/api.js'
@@ -78,11 +78,10 @@ export function WafOverview() {
   const { enabled } = useWaf()
   const [win, setWin] = useState('60m')
   const [auto, setAuto] = useState(true)
-  const { data, error, loading, reload } = usePolling(() => getWafOverview(win), auto ? 10_000 : 0, { enabled: auto })
-
-  useEffect(() => {
-    reload()
-  }, [win, reload])
+  const { data, error, loading, reload } = usePolling((opts) => getWafOverview(win, opts), 10_000, {
+    enabled: auto,
+    key: win,
+  })
 
   const o = data || {}
   const totals = o.totals || {}

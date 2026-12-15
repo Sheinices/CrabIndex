@@ -177,16 +177,25 @@ crontab /opt/crabindex/Data/crontab
 
 ## Обновление
 
+Панель показывает доступную версию. Сам контейнер обновите из каталога с файлом Compose. Перед началом сделайте резервную копию томов с конфигурацией и данными.
+
+**Готовый образ.** В `docker-compose.example.yml` используется `ghcr.io/sheinices/crabindex:latest`. Если вы закрепили конкретную версию в `image`, сначала укажите нужный тег.
+
+```bash
+docker compose pull crabindex
+docker compose up -d crabindex
+```
+
+**Сборка из исходников.** Если вы включили секцию `build` и используете свой образ, обновите исходники и пересоберите сервис.
+
 ```bash
 git pull
-docker compose up -d --build
+docker compose up -d --build crabindex
 ```
 
 Данные в томах `/app/Data` и `/app/config` сохраняются. Перед остановкой контейнер получает SIGTERM (через `dumb-init`), и сервер сбрасывает FileDB на диск.
 
-:::warning[Внимание]
-Перед обновлением сделайте резервную копию тома `/app/Data`.
-:::
+Проверьте запущенную версию командой `curl -fsS http://localhost:9117/version`. После перезапуска войдите в панель заново с `devkey`.
 
 ## Проверка
 

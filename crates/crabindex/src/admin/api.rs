@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::config_api::schema::TRACKER_BLOCK_NAMES;
+use crate::config_api::schema::{MAX_FDB_LOG_LIMIT, TRACKER_BLOCK_NAMES};
 use crate::controllers::health::job_json;
 use crate::version;
 
@@ -234,8 +234,7 @@ pub fn fdb_log_info(c: &AppOptions) -> Value {
 /// `POST {admin}/api/logs/fdb` - change only the journal keys and save the config the same
 /// way the settings editor does (validation, atomic write, hot reload).
 pub fn fdb_log_update(body: &Value) -> Result<Value, String> {
-    let mut v = crate::config_api::validator::options_to_value(&crate::conf());
-    let obj = v.as_object_mut().ok_or("конфиг не является объектом")?;
+    let mut obj = serde_json::Map::new();
     if let Some(b) = body.get("enabled") {
         obj.insert(
             "logFdb".into(),
@@ -250,12 +249,18 @@ pub fn fdb_log_update(body: &Value) -> Result<Value, String> {
         if let Some(x) = body.get(key) {
             let n = x
                 .as_i64()
-                .filter(|n| (0..=1_000_000).contains(n))
-                .ok_or_else(|| format!("{key}: ожидается целое число от 0"))?;
+                .filter(|n| (0..=i64::from(MAX_FDB_LOG_LIMIT)).contains(n))
+                .ok_or_else(|| {
+                    format!("{key}: ожидается целое число от 0 до {MAX_FDB_LOG_LIMIT}")
+                })?;
             obj.insert(field.into(), json!(n));
         }
     }
-    crate::config_api::save_config_object(&v, None)?;
+    crate::config_api::save_config_request(crate::config_api::ConfigSaveRequest {
+        data: Some(Value::Object(obj)),
+        merge: true,
+        ..Default::default()
+    })?;
     let c = crate::conf();
     // apply new limits right away instead of waiting for the next journal line
     crab_core::fdb::cleanup_fdb_logs(c.logFdbRetentionDays, c.logFdbMaxSizeMb, c.logFdbMaxFiles);

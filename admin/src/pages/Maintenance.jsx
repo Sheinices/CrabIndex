@@ -170,11 +170,16 @@ function DataCheckSection({ busy, onRun, onFix }) {
   const t = useT()
   const [fast, setFast] = useState(false)
   const { data, reload } = usePolling(
-    () =>
-      getDataCheck().then((r) => {
-        setFast(!!r.fixAll?.running)
-        return { last: r.last || null, running: !!r.running, fixAll: r.fixAll || null, autoFix: !!r.autoFix }
-      }),
+    async ({ signal }) => {
+      const result = await getDataCheck({ signal })
+      if (!signal.aborted) setFast(!!result.fixAll?.running)
+      return {
+        last: result.last || null,
+        running: !!result.running,
+        fixAll: result.fixAll || null,
+        autoFix: !!result.autoFix,
+      }
+    },
     fast ? 3_000 : 15_000,
   )
   const last = data?.last && typeof data.last === 'object' ? data.last : null
@@ -278,7 +283,10 @@ export function MaintenancePage() {
   const [busy, setBusy] = useState(null)
   const [mode, setMode] = useState('report')
   const [paramsFor, setParamsFor] = useState(null)
-  const status = usePolling(() => runPath('cron/maintenance/status').then((r) => r.data), 5000)
+  const status = usePolling(async (opts) => {
+    const response = await runPath('cron/maintenance/status', undefined, opts)
+    return response.data
+  }, 5000)
   const checkRunning = !!(status.data && typeof status.data === 'object' && status.data.running)
 
   const exec = async (key, title, path, query) => {

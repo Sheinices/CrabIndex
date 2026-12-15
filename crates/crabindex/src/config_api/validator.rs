@@ -4,6 +4,7 @@
 //! Configuration validation and normalisation of user supplied config documents.
 
 use crab_core::config::{self, AppOptions};
+use once_cell::sync::Lazy;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -40,8 +41,52 @@ fn clamp_listenport(v: &mut Value) {
     }
 }
 
+/// The file loader accepts legacy values and may silently fall back to a default
+/// or truncate a fraction. The editor must report such mistakes before normalisation.
+fn validate_input_types(input: &Value, defaults: &Value, path: &str) -> Result<(), String> {
+    match (input, defaults) {
+        (Value::Object(fields), Value::Object(model)) => {
+            for (key, value) in fields {
+                let Some((name, default)) = model
+                    .get_key_value(key)
+                    .or_else(|| model.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)))
+                else {
+                    continue;
+                };
+                let field = if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path}.{name}")
+                };
+                validate_input_types(value, default, &field)?;
+            }
+        }
+        (Value::Null, _) => {}
+        (_, Value::Number(default)) if !default.is_f64() => {
+            let number = match input {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            };
+            if !number.is_some_and(|n| n.fract() == 0.0) {
+                return Err(format!("{path}: ожидается целое число"));
+            }
+        }
+        (Value::String(s), Value::Bool(_)) if config::parse_bool_str(s).is_none() => {
+            return Err(format!("{path}: ожидается true или false"));
+        }
+        (Value::Number(n), Value::Bool(_)) if n.as_i64().is_none() => {
+            return Err(format!("{path}: ожидается true или false"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Deserialize a config document over the defaults.
 pub fn parse_options(data: &Value) -> Result<AppOptions, String> {
+    static DEFAULTS: Lazy<Value> = Lazy::new(|| options_to_value(&AppOptions::default()));
+    validate_input_types(data, &DEFAULTS, "")?;
     let mut v = data.clone();
     clamp_listenport(&mut v);
     config::options_from_value(v)
@@ -125,6 +170,34 @@ mod tests {
             r.errors,
             vec!["listenport: значение должно быть от 1 до 65535"]
         );
+    }
+
+    #[test]
+    fn editor_rejects_lossy_number_and_boolean_conversions() {
+        for (input, path) in [
+            (json!({ "listenport": 9117.8 }), "listenport"),
+            (
+                json!({ "admin": { "SessionHours": "oops" } }),
+                "admin.sessionHours",
+            ),
+            (
+                json!({ "rutor": { "reqMinute": "-1.5" } }),
+                "Rutor.reqMinute",
+            ),
+            (json!({ "timeSync": "" }), "timeSync"),
+            (json!({ "web": "fals" }), "web"),
+            (json!({ "admin": { "enable": 0.5 } }), "admin.enable"),
+        ] {
+            let error = validate_config_object(&input).error.unwrap();
+            assert!(error.starts_with(path), "{error}");
+        }
+
+        assert!(parse_content_to_value("listenport: 9117.8", Some("yaml")).is_err());
+        let valid = json!({ "listenport": "9117", "timeSync": 7.0, "web": "YES", "admin": { "sessionHours": null } });
+        let parsed = parse_options(&valid).unwrap();
+        assert_eq!(parsed.listenport, 9117);
+        assert!(parsed.web);
+        assert_eq!(parsed.timeSync, 7);
     }
 
     #[test]

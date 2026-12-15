@@ -327,7 +327,7 @@ function UsageBar({ used, limit, label }) {
 /// when the Docker socket is mounted into the CrabIndex container.
 export function ResourcesCard() {
   const t = useT();
-  const { data, error, loading } = usePolling(() => getResources(), 10_000);
+  const { data, error, loading } = usePolling(getResources, 10_000);
   const p = data?.process || {};
   const h = data?.host || {};
   const d = data?.docker || {};
@@ -405,7 +405,7 @@ export function ResourcesCard() {
 export function WafCard() {
   const t = useT();
   const { data, error, loading } = usePolling(
-    () => getWafOverview("60m"),
+    (opts) => getWafOverview("60m", opts),
     10_000,
   );
   const totals = data?.totals || {};
@@ -464,10 +464,7 @@ export function WafCard() {
 
 export function OverviewPage() {
   const t = useT();
-  const { data, error, loading, reload } = usePolling(
-    () => getOverview(),
-    10_000,
-  );
+  const { data, error, loading, reload } = usePolling(getOverview, 10_000);
   const o = data || {};
   const enabled = (o.trackers || []).filter((t) => t.enabled !== false).length;
   const sync = o.sync || {};

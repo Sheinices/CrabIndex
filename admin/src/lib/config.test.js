@@ -41,6 +41,9 @@ describe('masking', () => {
     expect(isSensitiveKey('devkey')).toBe(true)
     expect(isSensitiveKey('Kinozal.login.p')).toBe(true)
     expect(isSensitiveKey('admin.token')).toBe(true)
+    expect(isSensitiveKey('notify.telegramToken')).toBe(true)
+    expect(isSensitiveKey('notify.webhookUrl')).toBe(true)
+    expect(isSensitiveKey('syncKey')).toBe(true)
     expect(isSensitiveKey('Kinozal.host')).toBe(false)
     expect(isSensitiveKey('x.custom', ['custom'])).toBe(true)
   })
@@ -50,6 +53,20 @@ describe('masking', () => {
     expect(formatValue(null, true)).toBe('null')
     expect(formatValue('', true)).toBe('(пусто)')
     expect(formatValue({ a: 1 })).toBe('{"a":1}')
+  })
+
+  it('masks a whole diff cell when it contains nested credentials', () => {
+    const oldValue = [{ login: { p: 'old' } }]
+    const newValue = [{ login: { p: 'new' } }]
+    const entries = [
+      { path: 'accounts', oldValue, newValue },
+      { path: 'globalproxy', oldValue: 'a', newValue: 'b' },
+      { path: 'proxy.list', oldValue: 'a', newValue: 'b' },
+      { path: 'cffetch.proxy', oldValue: 'a', newValue: 'b' },
+    ]
+    for (const entry of entries) {
+      expect(maskDiffEntry(entry)).toMatchObject({ sensitive: true, oldText: MASK, newText: MASK })
+    }
   })
 
   it('masks diff entries flagged by the server or by key name', () => {
@@ -95,9 +112,19 @@ describe('admin access', () => {
 
   it('validates admin.path and admin.token', () => {
     expect(validateAdminSection(cur)).toEqual([])
+    expect(validateAdminSection({ admin: { path: ' /my-panel/ ' } })).toEqual([])
     expect(validateAdminSection({ admin: { path: '/api' } })[0]).toMatch(/зарезервирован/)
     expect(validateAdminSection({ admin: { path: '/a/b' } })[0]).toMatch(/admin.path/)
     expect(validateAdminSection({ admin: { token: 'short' } })[0]).toMatch(/admin.token/)
+  })
+
+  it('accepts the same token lengths as the server, including existing non-generated tokens', () => {
+    for (const length of [12, 18, 32, 64]) {
+      expect(validateAdminSection({ admin: { token: 'A'.repeat(length) } })).toEqual([])
+    }
+    for (const length of [11, 65]) {
+      expect(validateAdminSection({ admin: { token: 'B'.repeat(length) } })[0]).toMatch(/admin.token/)
+    }
   })
 
   it('generates valid tokens', () => {

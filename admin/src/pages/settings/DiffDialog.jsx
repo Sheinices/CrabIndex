@@ -3,7 +3,7 @@
 
 import { AlertTriangle, KeyRound, Save } from 'lucide-react'
 import { Modal } from '../../components/Modal.jsx'
-import { Spinner } from '../../components/ui.jsx'
+import { ErrorBox, Spinner } from '../../components/ui.jsx'
 import { maskDiffEntry } from '../../lib/config.js'
 import { useT } from '../../lang/index.jsx'
 
@@ -18,13 +18,24 @@ export const ACCESS_LABELS = {
   devkey: 'access_devkey',
 }
 
-export function DiffDialog({ open, diff, extraErrors = [], accessChanges = [], sensitiveFields, busy, onClose, onConfirm }) {
+export function DiffDialog({
+  open,
+  diff,
+  extraErrors = [],
+  accessChanges = [],
+  accessWarning,
+  saveError,
+  sensitiveFields,
+  busy,
+  onClose,
+  onConfirm,
+}) {
   const t = useT()
   const entries = (diff?.diffs || []).map((d) => maskDiffEntry(d, sensitiveFields))
   const validation = diff?.validation
-  const errors = [...(validation?.errors || []), ...extraErrors]
+  const errors = [...new Set([...(validation?.errors || []), ...extraErrors])]
   if (validation?.error && !errors.includes(validation.error)) errors.unshift(validation.error)
-  const canSave = validation?.ok !== false && extraErrors.length === 0 && entries.length > 0
+  const canSave = validation?.ok === true && !errors.length && entries.length > 0
   const count = diff?.changeCount ?? entries.length
 
   return (
@@ -36,7 +47,7 @@ export function DiffDialog({ open, diff, extraErrors = [], accessChanges = [], s
       description={count ? t('dd_desc_count', { n: count }) : t('dd_no_changes')}
       footer={
         <>
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>
             {t('cancel')}
           </button>
           <button type="button" className="btn btn-primary" onClick={onConfirm} disabled={!canSave || busy}>
@@ -46,7 +57,8 @@ export function DiffDialog({ open, diff, extraErrors = [], accessChanges = [], s
         </>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-4 wrap-anywhere">
+        <ErrorBox error={busy ? null : saveError} />
         {errors.length ? (
           <div role="alert" className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
             <p className="font-medium">{t('dd_errors')}</p>
@@ -77,7 +89,11 @@ export function DiffDialog({ open, diff, extraErrors = [], accessChanges = [], s
                   <li key={k}>{t(ACCESS_LABELS[k] || k)}</li>
                 ))}
               </ul>
-              <p className="mt-1 text-muted">{t('dd_access_note')}</p>
+              {accessWarning ? (
+                <p className="mt-1 text-danger">{t(accessWarning)}</p>
+              ) : (
+                <p className="mt-1 text-muted">{t('dd_access_note')}</p>
+              )}
             </div>
           </div>
         ) : null}
@@ -106,9 +122,9 @@ export function DiffDialog({ open, diff, extraErrors = [], accessChanges = [], s
               </tbody>
             </table>
           </div>
-        ) : (
+        ) : !errors.length ? (
           <p className="text-sm text-muted">{t('dd_same')}</p>
-        )}
+        ) : null}
       </div>
     </Modal>
   )

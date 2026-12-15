@@ -25,7 +25,7 @@ export function useWaf() {
 export function WafPage() {
   const t = useT()
   // Rules carry the config (enable flag) and the requester IP for self-protection.
-  const rules = usePolling(() => getWafRules(), 30_000)
+  const rules = usePolling(getWafRules, 30_000)
   const enabled = rules.data?.config ? rules.data.config.enable !== false : true
 
   return (

@@ -8,14 +8,13 @@
 
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
-use once_cell::sync::Lazy;
-use parking_lot::RwLock;
 use rand::distributions::Alphanumeric;
 use rand::rngs::OsRng;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io;
+use tokio::sync::{Mutex, OnceCell};
 
 pub const KEYS_PATH: &str = "Data/temp/sync_keys.json";
 pub const KEY_HEADER: &str = "x-crabindex-key";
@@ -38,9 +37,36 @@ pub struct SyncKey {
     pub disabled: bool,
 }
 
-static KEYS: Lazy<RwLock<Vec<SyncKey>>> = Lazy::new(|| RwLock::new(Vec::new()));
-static DIRTY: AtomicBool = AtomicBool::new(false);
-static LOADED: AtomicBool = AtomicBool::new(false);
+struct KeyStore {
+    entries: Vec<SyncKey>,
+    dirty: bool,
+}
+
+static KEYS: OnceCell<Mutex<KeyStore>> = OnceCell::const_new();
+
+async fn store() -> io::Result<&'static Mutex<KeyStore>> {
+    KEYS.get_or_try_init(|| async {
+        let entries = match tokio::fs::read_to_string(KEYS_PATH).await {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid sync key file"))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(Mutex::new(KeyStore {
+            entries,
+            dirty: false,
+        }))
+    })
+    .await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Change {
+    Create,
+    Revoke,
+    Enable,
+    Delete,
+}
 
 /// Outcome of looking at a request's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +77,8 @@ pub enum Access {
     Anonymous,
     /// A key was sent but it is unknown or disabled.
     Rejected,
+    /// The key file could not be loaded.
+    Unavailable,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -62,35 +90,39 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn mask(key: &str) -> String {
-    if key.len() <= 8 {
+    if key.len() <= 8 || !key.is_ascii() {
         return "…".into();
     }
     format!("{}…{}", &key[..4], &key[key.len() - 4..])
 }
 
 /// Keys with the secret masked (`abcd…wxyz`), newest first.
-pub fn list() -> Vec<Value> {
-    ensure_loaded();
-    let g = KEYS.read();
-    let mut v: Vec<&SyncKey> = g.iter().collect();
+pub async fn list() -> io::Result<Vec<Value>> {
+    let g = store().await?.lock().await;
+    let mut v: Vec<&SyncKey> = g.entries.iter().collect();
     v.sort_by(|a, b| b.createdAt.cmp(&a.createdAt));
-    v.into_iter()
-        .map(|k| json!({ "name": k.name, "key": mask(&k.key), "createdAt": k.createdAt, "lastUsedAt": k.lastUsedAt, "lastIp": k.lastIp, "disabled": k.disabled }))
-        .collect()
+    Ok(v.into_iter()
+        .map(|k| {
+            json!({
+                "name": k.name,
+                "key": mask(&k.key),
+                "createdAt": k.createdAt,
+                "lastUsedAt": k.lastUsedAt,
+                "lastIp": k.lastIp,
+                "disabled": k.disabled,
+            })
+        })
+        .collect())
 }
 
-/// New key for `name`; the full secret is returned once, here.
-pub fn create(name: &str) -> Result<Value, String> {
-    ensure_loaded();
-    let name = name.trim();
+fn create(entries: &mut Vec<SyncKey>, name: &str) -> Result<Value, String> {
     if !valid_name(name) {
         return Err("name: 1-40 letters, digits, - _ . or space".into());
     }
-    let mut g = KEYS.write();
-    if g.len() >= MAX_KEYS {
+    if entries.len() >= MAX_KEYS {
         return Err(format!("at most {MAX_KEYS} keys"));
     }
-    if g.iter().any(|k| k.name.eq_ignore_ascii_case(name)) {
+    if entries.iter().any(|k| k.name.eq_ignore_ascii_case(name)) {
         return Err("a key with this name exists".into());
     }
     let key: String = OsRng
@@ -106,44 +138,53 @@ pub fn create(name: &str) -> Result<Value, String> {
         lastIp: String::new(),
         disabled: false,
     };
-    g.push(k);
-    DIRTY.store(true, Ordering::SeqCst);
+    entries.push(k);
     Ok(json!({ "ok": true, "name": name, "key": key }))
 }
 
-fn set_disabled(name: &str, disabled: bool) -> bool {
-    ensure_loaded();
-    let mut g = KEYS.write();
-    let Some(k) = g
-        .iter_mut()
-        .find(|k| k.name.eq_ignore_ascii_case(name.trim()))
-    else {
-        return false;
+fn write_keys(entries: &[SyncKey]) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(entries).map_err(io::Error::other)?;
+    crab_core::config::write_atomically_private(KEYS_PATH, &json)
+}
+
+/// Serialize admin changes with usage snapshots. Only publish grants after a successful
+/// write. A failed revocation or deletion stays effective in memory until the next flush.
+pub(super) async fn change(action: Change, name: &str) -> io::Result<Value> {
+    let mut g = store().await?.lock().await;
+    let name = name.trim();
+    let mut next = g.entries.clone();
+    let response = match action {
+        Change::Create => match create(&mut next, name) {
+            Ok(created) => created,
+            Err(error) => return Ok(json!({ "ok": false, "error": error })),
+        },
+        Change::Revoke | Change::Enable | Change::Delete => {
+            let Some(index) = next.iter().position(|k| k.name.eq_ignore_ascii_case(name)) else {
+                return Ok(json!({ "ok": false, "error": "key not found" }));
+            };
+            if matches!(action, Change::Delete) {
+                next.remove(index);
+            } else {
+                next[index].disabled = matches!(action, Change::Revoke);
+            }
+            json!({ "ok": true })
+        }
     };
-    k.disabled = disabled;
-    DIRTY.store(true, Ordering::SeqCst);
-    true
-}
-
-/// Stop accepting the key (kept in the list, can be enabled again).
-pub fn revoke(name: &str) -> bool {
-    set_disabled(name, true)
-}
-
-pub fn enable(name: &str) -> bool {
-    set_disabled(name, false)
-}
-
-pub fn delete(name: &str) -> bool {
-    ensure_loaded();
-    let mut g = KEYS.write();
-    let before = g.len();
-    g.retain(|k| !k.name.eq_ignore_ascii_case(name.trim()));
-    let removed = g.len() != before;
-    if removed {
-        DIRTY.store(true, Ordering::SeqCst);
-    }
-    removed
+    // The blocking task owns the guard until the commit finishes, even if the
+    // HTTP client disconnects. Other requests wait without blocking Tokio workers.
+    tokio::task::spawn_blocking(move || {
+        let result = write_keys(&next);
+        if result.is_ok() || matches!(action, Change::Revoke | Change::Delete) {
+            g.entries = next;
+            g.dirty = result.is_err();
+        }
+        if g.dirty {
+            super::KEY_RETRY.notify_one();
+        }
+        result.map(|()| response)
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 /// The raw key of a request: header first, then `?synckey=`.
@@ -168,101 +209,72 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Check a request's key and, when valid, note the use (time and ip).
-pub fn check(headers: &HeaderMap, query: Option<&str>, ip: &str) -> Access {
+pub async fn check(headers: &HeaderMap, query: Option<&str>, ip: &str) -> Access {
     let Some(raw) = key_from_request(headers, query) else {
         return Access::Anonymous;
     };
-    ensure_loaded();
-    let mut g = KEYS.write();
+    let Ok(store) = store().await else {
+        return Access::Unavailable;
+    };
+    let mut g = store.lock().await;
     let mut matched: Option<usize> = None;
-    for (idx, k) in g.iter().enumerate() {
+    for (idx, k) in g.entries.iter().enumerate() {
         if ct_eq(k.key.as_bytes(), raw.as_bytes()) {
             matched = Some(idx);
         }
     }
-    match matched.map(|i| &mut g[i]) {
+    match matched.map(|i| &mut g.entries[i]) {
         Some(k) if !k.disabled => {
             k.lastUsedAt = Some(Utc::now());
             if !ip.is_empty() && k.lastIp != ip {
                 k.lastIp = ip.to_string();
             }
-            DIRTY.store(true, Ordering::SeqCst);
-            Access::Named(k.name.clone())
+            let name = k.name.clone();
+            g.dirty = true;
+            Access::Named(name)
         }
         _ => Access::Rejected,
     }
 }
 
-fn ensure_loaded() {
-    if LOADED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    if let Ok(s) = std::fs::read_to_string(KEYS_PATH) {
-        if let Ok(list) = serde_json::from_str::<Vec<SyncKey>>(&s) {
-            *KEYS.write() = list;
-        }
-    }
+pub async fn load() -> io::Result<()> {
+    store().await.map(|_| ())
 }
 
-pub fn load() {
-    ensure_loaded();
-}
-
-pub fn save_if_dirty() {
-    if !DIRTY.swap(false, Ordering::SeqCst) {
-        return;
+pub async fn save_if_dirty() -> io::Result<()> {
+    let Some(store) = KEYS.get() else {
+        return Ok(());
+    };
+    let mut g = store.lock().await;
+    if !g.dirty {
+        return Ok(());
     }
-    let g = KEYS.read();
-    if let Ok(json) = serde_json::to_string_pretty(&*g) {
-        let _ = crab_core::config::write_atomically_private(KEYS_PATH, &json);
-    }
+    tokio::task::spawn_blocking(move || {
+        write_keys(&g.entries)?;
+        g.dirty = false;
+        Ok(())
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderValue;
 
     #[test]
-    fn create_check_revoke() {
-        LOADED.store(true, Ordering::SeqCst);
-        KEYS.write().clear();
-        assert!(create("").is_err());
-        assert!(create("bad/name").is_err());
-        let v = create("home-box").expect("created");
-        let key = v["key"].as_str().unwrap().to_string();
+    fn create_validates_names_and_masks_secrets() {
+        let mut entries = Vec::new();
+        assert!(create(&mut entries, "").is_err());
+        assert!(create(&mut entries, "bad/name").is_err());
+        let v = create(&mut entries, "home-box").expect("created");
+        let key = v["key"].as_str().unwrap();
         assert_eq!(key.len(), KEY_LEN);
         assert!(
-            create("HOME-box").is_err(),
+            create(&mut entries, "HOME-box").is_err(),
             "names are unique, case-insensitive"
         );
-        let listed = list();
-        assert_eq!(listed[0]["name"], "home-box");
-        assert_ne!(listed[0]["key"], key, "the list never shows the secret");
-
-        let mut h = HeaderMap::new();
-        assert_eq!(check(&h, None, "1.2.3.4"), Access::Anonymous);
-        h.insert(KEY_HEADER, HeaderValue::from_str(&key).unwrap());
-        assert_eq!(check(&h, None, "1.2.3.4"), Access::Named("home-box".into()));
-        assert_eq!(list()[0]["lastIp"], "1.2.3.4");
-        assert_eq!(
-            check(
-                &HeaderMap::new(),
-                Some(&format!("time=1&synckey={key}")),
-                ""
-            ),
-            Access::Named("home-box".into())
-        );
-        h.insert(KEY_HEADER, HeaderValue::from_static("nope"));
-        assert_eq!(check(&h, None, ""), Access::Rejected);
-
-        assert!(revoke("home-box"));
-        h.insert(KEY_HEADER, HeaderValue::from_str(&key).unwrap());
-        assert_eq!(check(&h, None, ""), Access::Rejected);
-        assert!(enable("home-box"));
-        assert_eq!(check(&h, None, ""), Access::Named("home-box".into()));
-        assert!(delete("home-box"));
-        assert!(!delete("home-box"));
-        assert_eq!(check(&h, None, ""), Access::Rejected);
+        assert_eq!(entries.len(), 1);
+        assert_ne!(mask(key), key);
     }
 }

@@ -31,7 +31,7 @@
   --border: #e2e2e6;
   --fg: #18181b;
   --muted: #5d5d66;
-  --accent: #c94b17;
+  --accent: oklch(48% 0.155 40);
   --ok: #15803d;
   --warn: #b45309;
   --danger: #c0262d;
@@ -104,10 +104,10 @@ mark {
     @apply px-2.5 py-1.5 text-xs;
   }
   .btn-primary {
-    @apply border-transparent bg-brand text-white hover:bg-brand-strong;
+    @apply border-transparent bg-accent text-surface hover:brightness-90;
   }
   .btn-danger {
-    @apply border-transparent bg-danger text-white hover:opacity-90;
+    @apply border-transparent bg-danger text-surface hover:brightness-90;
   }
   .btn-ghost {
     @apply border-transparent bg-transparent hover:bg-surface-2;
@@ -116,7 +116,10 @@ mark {
     @apply rounded-xl border border-border bg-surface;
   }
   .input {
-    @apply w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-fg placeholder:text-muted focus:border-brand focus:outline-none;
+    @apply w-full min-w-0 rounded-lg border border-border bg-bg px-3 py-2 text-sm text-fg placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent/20 focus:outline-none disabled:cursor-not-allowed disabled:opacity-70;
+  }
+  .input[aria-invalid='true'] {
+    @apply border-danger focus:ring-danger/20;
   }
   .label {
     @apply mb-1 block text-xs font-medium text-muted;

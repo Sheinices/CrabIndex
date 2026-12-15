@@ -23,8 +23,8 @@ function CategoryCard({ category, names, onToggle }) {
   const headingId = `waf-bots-cat-${c.id}`
   return (
     <section className={`card flex min-w-0 flex-col gap-3 p-4 ${c.blockedCategory ? 'border-danger/40' : ''}`} aria-labelledby={headingId}>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-auto basis-40 wrap-anywhere">
           <h3 id={headingId} className="font-semibold">
             {c.label}
           </h3>
@@ -70,7 +70,7 @@ export function WafBots() {
   const confirm = useConfirm()
   const run = useWafAction()
   const [adding, setAdding] = useState(null)
-  const { data, error, loading, reload } = usePolling(() => getWafBots(), 15_000)
+  const { data, error, loading, reload } = usePolling(getWafBots, 15_000)
 
   const d = data || {}
   const categories = arr(d.categories)
@@ -133,7 +133,7 @@ export function WafBots() {
       </div>
 
       <section className="card flex flex-wrap items-center gap-3 p-4" aria-labelledby="waf-robots">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-52">
           <h2 id="waf-robots" className="font-semibold">
             robots.txt
           </h2>

@@ -11,8 +11,8 @@
 # Usage:
 #   sudo scripts/install.sh [--bundle DIR|FILE|URL | --from-source [DIR]] [--admin-path /x]
 #                           [--port N] [--db sync|parse] [--flaresolverr | --no-flaresolverr]
-#                           [--lang ru|en] [--yes]
-#   sudo scripts/install.sh --update [--bundle ... | --from-source] [--db sync|parse]
+#                           [--docker-stats] [--lang ru|en] [--yes]
+#   sudo scripts/install.sh --update [--bundle ... | --from-source] [--db sync|parse] [--docker-stats]
 #   sudo scripts/install.sh --uninstall [--purge] [--yes]
 #   sudo scripts/install.sh --check
 #   curl -fsSL https://raw.githubusercontent.com/sheinices/crabindex/main/scripts/install.sh | sudo bash
@@ -183,9 +183,9 @@ Options:
   --flaresolverr      install FlareSolverr and cffetch in Docker to bypass Cloudflare
                       (rutracker, kinozal and others) with CPU and memory limits
   --no-flaresolverr   do not install and do not ask
-  --docker-stats      grant the service user access to /var/run/docker.sock for container
-                      memory/CPU stats in the panel (WARNING: grants root-equivalent access
-                      to the host; disabled by default)
+  --docker-stats      grant the systemd service access to /var/run/docker.sock for container
+                      memory/CPU stats in the panel (root-equivalent access to the host).
+                      Disabled by default. Repeat this flag on each update to keep access.
   -h, --help          show this help
 
 Missing packages (curl, ca-certificates, tar, xz, gzip, rsync, cron, util-linux/flock,
@@ -231,9 +231,9 @@ EOF
   --flaresolverr      поставить FlareSolverr и cffetch в Docker для обхода Cloudflare
                       (rutracker, kinozal и др.) с ограничением CPU и памяти
   --no-flaresolverr   не ставить и не спрашивать
-  --docker-stats      выдать пользователю службы доступ к /var/run/docker.sock для виджета
-                      ресурсов контейнеров (ВНИМАНИЕ: даёт права, эквивалентные root на
-                      хосте; по умолчанию выключено)
+  --docker-stats      дать службе systemd доступ к /var/run/docker.sock для статистики
+                      контейнеров (права, эквивалентные root на хосте). По умолчанию
+                      выключено. Для сохранения доступа повторяйте флаг при обновлении.
   -h, --help          эта справка
 
 Недостающие пакеты (curl, ca-certificates, tar, xz, gzip, rsync, cron, util-linux/flock,
@@ -551,15 +551,23 @@ server_ip() {
 # ---------------------------------------------------------------------------
 
 port_in_use() { # port_in_use <port>: something listens on this TCP port
-  local port="$1"
+  local port="$1" skip=0
+  local -a list
   if command -v ss >/dev/null 2>&1; then
-    ss -tlnH 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}\$"
+    list=(ss -tlnH)
   elif command -v netstat >/dev/null 2>&1; then
-    netstat -tln 2>/dev/null | awk 'NR > 2 {print $4}' | grep -qE "[:.]${port}\$"
+    list=(netstat -tln)
+    skip=2
   else
     # No ss/netstat (iproute2 is installed later): try to connect on localhost.
     (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null
+    return
   fi
+  # Read every line: an early exit can make the producer fail under pipefail.
+  "${list[@]}" 2>/dev/null | awk -v port="$port" -v skip="$skip" '
+    NR > skip && $4 ~ ("[:.]" port "$") { found = 1 }
+    END { exit !found }
+  '
 }
 
 config_listen_port() { # listenport from the installed init.yaml (empty if absent or invalid)
@@ -742,10 +750,10 @@ missing_runtime_pkgs() { # prints distro package names for missing runtime comma
 }
 
 enable_cron_service() {
-  local svc
+  local svc units
   for svc in cron crond cronie dcron; do
-    if systemctl list-unit-files "${svc}.service" >/dev/null 2>&1 \
-      && systemctl list-unit-files "${svc}.service" | grep -q "^${svc}\.service"; then
+    if units="$(systemctl list-unit-files "${svc}.service" 2>/dev/null)" \
+      && grep -q "^${svc}\.service" <<<"$units"; then
       systemctl enable --now "$svc" >/dev/null 2>&1 || true
       return 0
     fi
@@ -1250,8 +1258,10 @@ choose_db_source() { # -> sync|parse on stdout (the question goes to the termina
 }
 
 current_crontab_is_sync() { # the service user's crontab was installed in sync mode
-  command -v crontab >/dev/null 2>&1 &&
-    crontab -u "$SERVICE_USER" -l 2>/dev/null | grep -qxF "$DB_SYNC_MARKER"
+  local entries
+  command -v crontab >/dev/null 2>&1 || return 1
+  entries="$(crontab -u "$SERVICE_USER" -l 2>/dev/null)" || return 1
+  grep -Fxq "$DB_SYNC_MARKER" <<<"$entries"
 }
 
 # Sets DB_MODE / DB_APPLY / CRONTAB_DB_MODE. Fresh config: ask (or sync without a terminal);
@@ -1382,9 +1392,9 @@ ensure_docker() {
 }
 
 run_managed_container() { # run_managed_container <name> <docker run args...>
-  local name="$1"
+  local name="$1" existing
   shift
-  if docker ps -a --filter "name=^/${name}\$" -q | grep -q .; then
+  if existing="$(docker ps -a --filter "name=^/${name}\$" -q)" && [[ -n "$existing" ]]; then
     if ! managed_container_exists "$name"; then
       warn "$(t "контейнер $name уже есть и создан не установщиком - оставлен как есть" "container $name already exists and was not created by the installer - left as is")"
       return 0
@@ -1449,7 +1459,6 @@ ensure_user() {
     nologin="$(command -v nologin || echo /usr/sbin/nologin)"
     useradd --system --home-dir "$INSTALL_DIR" --no-create-home --shell "$nologin" "$SERVICE_USER"
   fi
-  grant_docker_socket
 }
 
 # Group that owns /var/run/docker.sock (usually `docker`); empty when there is no socket.
@@ -1458,30 +1467,49 @@ docker_socket_group() {
   stat -c %G /var/run/docker.sock 2>/dev/null || true
 }
 
-# Optional access to /var/run/docker.sock for container memory/CPU stats in the admin panel.
-# WARNING: access to the Docker socket is root-equivalent on the host, so it is opt-in only
-# (`--docker-stats`).
-grant_docker_socket() {
-  [[ "$WITH_DOCKER_STATS" -eq 1 ]] || return 0
-  local grp
-  grp="$(docker_socket_group)"
-  [[ -n "$grp" && "$grp" != "root" ]] || return 0
-  if id -nG "$SERVICE_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$grp"; then
+# Older installers added the account to the socket group permanently. Dropping
+# SupplementaryGroups alone leaves that membership in effect, including for cron.
+# Only migrate the dedicated account and the group recorded in our old unit.
+migrate_docker_group() {
+  [[ "$MODE" == "update" && "$SERVICE_USER" == "crabindex" && -f "$UNIT_FILE" ]] || return 0
+  grep -Fxq 'Description=CrabIndex torrent aggregator' "$UNIT_FILE" || return 0
+  grep -Fxq "User=$SERVICE_USER" "$UNIT_FILE" || return 0
+  grep -Fxq "ExecStart=$INSTALL_DIR/crabindex" "$UNIT_FILE" || return 0
+  if grep -Fxq '# --docker-stats (unit only)' "$UNIT_FILE"; then
     return 0
   fi
-  warn "$(t "Доступ к /var/run/docker.sock (--docker-stats): $SERVICE_USER добавлен в группу $grp (эквивалент root на хосте)" "Access to /var/run/docker.sock (--docker-stats): $SERVICE_USER added to group $grp (root-equivalent on host)")"
-  usermod -aG "$grp" "$SERVICE_USER" 2>/dev/null ||
-    warn "$(t "не удалось добавить $SERVICE_USER в группу $grp; ресурсы контейнеров в панели будут недоступны" \
-      "failed to add $SERVICE_USER to group $grp; container resources will be unavailable in the panel")"
+
+  local grp memberships
+  grp="$(sed -n 's/^SupplementaryGroups=//p' "$UNIT_FILE")"
+  [[ "$grp" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && "$grp" != "root" ]] || return 0
+  [[ "$grp" == "docker" || "$grp" == "$(docker_socket_group)" ]] || return 0
+  memberships="$(id -nG "$SERVICE_USER")" ||
+    die "$(t "Не удалось определить группы $SERVICE_USER" "Cannot read group membership for $SERVICE_USER")"
+  [[ " $memberships " == *" $grp "* ]] || return 0
+
+  info "$(t "Удаление постоянного членства $SERVICE_USER в группе $grp" \
+    "Removing permanent membership of $SERVICE_USER in $grp")"
+  if command -v gpasswd >/dev/null 2>&1; then
+    gpasswd -d "$SERVICE_USER" "$grp" && return 0
+  elif command -v usermod >/dev/null 2>&1; then
+    usermod -rG "$grp" "$SERVICE_USER" && return 0
+  fi
+  die "$(t "Исключите $SERVICE_USER из группы $grp и повторите обновление" \
+    "Remove $SERVICE_USER from group $grp and retry the update")"
 }
 
 write_unit() {
   info "$(t "Установка systemd unit $UNIT_FILE" "Installing systemd unit $UNIT_FILE")"
-  local grp groups_line=""
+  local grp=""
   if [[ "$WITH_DOCKER_STATS" -eq 1 ]]; then
     grp="$(docker_socket_group)"
-    if [[ -n "$grp" && "$grp" != "root" ]]; then
-      groups_line="SupplementaryGroups=$grp"
+    if [[ ! "$grp" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || "$grp" == "root" || "$grp" == "UNKNOWN" ]]; then
+      grp=""
+      warn "$(t "Нет подходящей группы /var/run/docker.sock, статистика контейнеров отключена" \
+        "No usable group for /var/run/docker.sock, container statistics disabled")"
+    else
+      warn "$(t "Доступ службы к Docker через группу $grp эквивалентен root на хосте" \
+        "Docker access via group $grp gives the service root-equivalent access to the host")"
     fi
   fi
   {
@@ -1514,7 +1542,13 @@ RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=$INSTALL_DIR
 EOF
-    [[ -n "$groups_line" ]] && echo "$groups_line"
+    if [[ -n "$grp" ]]; then
+      echo '# --docker-stats (unit only)'
+      echo "SupplementaryGroups=$grp"
+    else
+      # Hide the socket even if a custom service account has its own Docker access.
+      echo 'InaccessiblePaths=-/var/run/docker.sock'
+    fi
     printf '\n[Install]\nWantedBy=multi-user.target\n'
   } >"$UNIT_FILE"
 }
@@ -1620,6 +1654,7 @@ do_install() {
   info "$(t "Комплект: $src" "Bundle: $src")"
 
   ensure_user
+  migrate_docker_group
   if [[ "$MODE" == "update" ]] && systemctl is-active --quiet "$SERVICE_NAME"; then
     info "$(t "Остановка службы $SERVICE_NAME" "Stopping service $SERVICE_NAME")"
     systemctl stop "$SERVICE_NAME"
@@ -1637,9 +1672,7 @@ do_install() {
       fi
       ;;
   esac
-  # Docker may have appeared just now (install_flaresolverr): grant the socket group before the
-  # unit is written and the service starts.
-  grant_docker_socket
+  # Resolve the socket group after install_flaresolverr, which may install Docker.
   write_unit
   install_crontab
   systemctl daemon-reload

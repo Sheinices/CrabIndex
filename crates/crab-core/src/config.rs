@@ -514,8 +514,10 @@ pub struct AppOptions {
     pub listenport: u16,
     /// Additional trusted reverse proxy IPs or CIDRs (loopback is always trusted).
     pub trustedProxies: Vec<String>,
-    /// Client IP header trusted from `trustedProxies`: `xff` (default), `x-real-ip`, or `cloudflare`.
-    pub clientIpHeader: String,
+    /// New configurations use `xff`. Preserve the missing field in older documents
+    /// across saves so the loopback compatibility rule survives unrelated edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clientIpHeader: Option<String>,
     pub apikey: Option<String>,
     /// Admin panel password; also the access key for /dev/, /cron/ and /jsondb from outside the LAN.
     pub devkey: Option<String>,
@@ -629,7 +631,7 @@ impl Default for AppOptions {
             listenip: "any".into(),
             listenport: 9117,
             trustedProxies: vec![],
-            clientIpHeader: "xff".into(),
+            clientIpHeader: Some("xff".into()),
             apikey: None,
             devkey: None,
             mergeduplicates: true,
@@ -974,6 +976,11 @@ pub fn strip_json_comments(src: &str) -> String {
 /// Deep-merge a user JSON document over defaults and deserialize.
 pub fn options_from_value(user: Value) -> Result<AppOptions, String> {
     let mut base = serde_json::to_value(AppOptions::default()).map_err(|e| e.to_string())?;
+    if let Some(fields) = user.as_object() {
+        if find_key_ci(fields, "clientIpHeader").is_none() {
+            base["clientIpHeader"] = Value::Null;
+        }
+    }
     merge_into(&mut base, user);
     serde_json::from_value::<AppOptions>(base)
         .map(|o| o.finalize())
@@ -995,6 +1002,15 @@ fn find_key_ci(map: &Map<String, Value>, key: &str) -> Option<String> {
         return Some(key.to_string());
     }
     map.keys().find(|k| k.eq_ignore_ascii_case(key)).cloned()
+}
+
+/// Boolean strings supported by both the file loader and the admin editor.
+pub fn parse_bool_str(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" | "" => Some(false),
+        _ => None,
+    }
 }
 
 /// Populate: objects merge (case-insensitive keys), null keeps default,
@@ -1029,11 +1045,11 @@ pub fn merge_into(base: &mut Value, user: Value) {
                 *b = Value::from(f as i64);
             }
         }
-        (b @ Value::Bool(_), Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
-            "true" | "yes" | "on" | "1" => *b = Value::Bool(true),
-            "false" | "no" | "off" | "0" | "" => *b = Value::Bool(false),
-            _ => {}
-        },
+        (b @ Value::Bool(_), Value::String(s)) => {
+            if let Some(value) = parse_bool_str(&s) {
+                *b = Value::Bool(value);
+            }
+        }
         (b @ Value::Bool(_), Value::Number(n)) => *b = Value::Bool(n.as_i64().unwrap_or(0) != 0),
         (b @ Value::String(_), Value::Number(n)) => *b = Value::String(n.to_string()),
         (b @ Value::String(_), Value::Bool(x)) => *b = Value::String(x.to_string()),

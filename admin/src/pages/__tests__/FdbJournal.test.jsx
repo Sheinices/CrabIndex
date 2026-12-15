@@ -56,6 +56,26 @@ function renderCard() {
 describe("FdbJournalCard", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("keeps typed limits across a toggle and requires an explicit zero", async () => {
+    const fetch = stub();
+    renderCard();
+    const size = await screen.findByLabelText(/Не больше, МБ/);
+    await userEvent.clear(size);
+    await userEvent.type(size, "250");
+    await userEvent.click(screen.getByLabelText("Включён"));
+    await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+    expect(size).toHaveValue(250);
+
+    await userEvent.clear(size);
+    const save = screen.getByRole("button", { name: /Сохранить ограничения/ });
+    await userEvent.click(save);
+    expect(size).toBeInvalid();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await userEvent.type(size, "0");
+    await userEvent.click(save);
+    expect(JSON.parse(fetch.mock.lastCall[1].body).maxSizeMb).toBe(0);
+  });
+
   it("shows usage and turns the journal off without confirmation", async () => {
     const fetch = stub();
     renderCard();
@@ -76,6 +96,9 @@ describe("FdbJournalCard", () => {
     const size = await screen.findByLabelText(/Не больше, МБ/);
     await userEvent.clear(size);
     await userEvent.type(size, "500");
+    const count = screen.getByLabelText("Максимум файлов");
+    await userEvent.clear(count);
+    await userEvent.type(count, "25");
     await userEvent.click(
       screen.getByRole("button", { name: /Сохранить ограничения/ }),
     );
@@ -86,6 +109,7 @@ describe("FdbJournalCard", () => {
       expect(JSON.parse(call[1].body)).toEqual({
         retentionDays: 7,
         maxSizeMb: 500,
+        maxFiles: 25,
       });
     });
   });

@@ -50,7 +50,7 @@ Swagger UI загружает скрипты и стили `swagger-ui-dist` с 
 
 ## API админ-панели
 
-Под `{admin.path}/api/` (по умолчанию `/admin/api/`) работает API [админ-панели](../admin.md): вход и выход, сводка `overview`, логи `logs`, а также Config API, `cron/*`, `dev/*`, `jsondb*`, `stats/*` и `health/background-jobs` через сессию панели. Нужны cookie входа по адресу с токеном, сессия после входа по `devkey` и заголовок `X-Crab-Admin: 1` для изменяющих запросов. Полный список маршрутов - на странице [Админ-панель](../admin.md#api-панели).
+Под `{admin.path}/api/` (по умолчанию `/admin/api/`) работает API [админ-панели](../admin.md): вход и выход, сводка `overview`, логи `logs`, а также Config API, `cron/*`, `dev/*`, `jsondb*`, `stats/*` и `health/background-jobs` через сессию панели. Нужны cookie входа по адресу с токеном, сессия после входа по `devkey` и заголовок `X-Crab-Admin: 1` для всех запросов, включая `GET`. Полный список маршрутов - на странице [Админ-панель](../admin.md#api-панели).
 
 ## Аутентификация
 
@@ -107,7 +107,11 @@ curl -H "X-Dev-Key: YOUR_DEV_KEY" "https://crabindex.example.com/cron/rutor/pars
 
 ## CORS и сжатие
 
-CrabIndex отражает в ответе `Origin`, заголовки и метод запроса и разрешает credentials. Поэтому API можно вызывать из браузерных клиентов вроде Lampa с любого origin. Если клиент поддерживает gzip или brotli, ответы сжимаются. Исключение - API админ-панели: он принимает запросы только с того же сайта (`Sec-Fetch-Site: cross-site` и `same-site` отклоняются с `403`), а cookie панели имеют `SameSite=Strict`.
+Публичный API отражает `Origin` и разрешает credentials для браузерных клиентов, включая Lampa. Ответы содержат `Vary: Origin` даже без заголовка `Origin` в запросе. При preflight сервер отражает запрошенные метод и заголовки.
+
+Для `/dev/*`, `/cron/*`, `/jsondb*`, `/api/v1.0/config*` и панели с действующей cookie входа сервер не выдаёт разрешений CORS. API панели отклоняет запросы с другого origin с кодом `403`. Cookie панели имеют `SameSite=Strict`.
+
+Если клиент поддерживает gzip или brotli, ответы сжимаются.
 
 ## Прочие публичные адреса
 

@@ -51,7 +51,7 @@ function Advice({ items }) {
 export function CloudflarePage() {
   const t = useT()
   const [live, setLive] = useState(true)
-  const st = usePolling(() => getCloudflareStatus(), 10000, { enabled: live })
+  const st = usePolling(getCloudflareStatus, 10000, { enabled: live })
   const confirm = useConfirm()
   const toast = useToast()
   const [busy, setBusy] = useState('')

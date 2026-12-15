@@ -247,10 +247,22 @@ async fn run(addr: SocketAddr) -> i32 {
     ct.cancel();
 
     crab_core::trackers::parse_status::flush();
-    waf::flush_if_dirty();
+    if let Err(e) = waf::WAF.flush_if_dirty() {
+        log::error(waf::CAT, format!("WAF flush on shutdown failed: {e}"));
+        code = 1;
+    }
+    if let Err(e) = crab_ops::sync::keys::save_if_dirty().await {
+        log::error(cat::SYNC, format!("sync key flush on shutdown failed: {e}"));
+        code = 1;
+    }
 
-    // Persist dirty FileDB shards and masterDb.
-    if let Err(e) = tokio::task::spawn_blocking(crab_core::fdb::flush_all).await {
+    // Include the last sync requests after all in-flight handlers have drained.
+    if let Err(e) = tokio::task::spawn_blocking(|| {
+        crab_ops::sync::peers::save_if_dirty();
+        crab_core::fdb::flush_all();
+    })
+    .await
+    {
         log::error(cat::FDB, format!("flush on shutdown failed: {e}"));
         code = 1;
     }

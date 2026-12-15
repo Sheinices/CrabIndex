@@ -320,13 +320,26 @@ fn admin_domain_lists_and_allowlist_only() {
     );
     assert!(w.remove_rule(ListKind::Blacklist, IpNet::parse("198.51.100.150").unwrap()));
 
-    // the domain whitelist only overrides domain blocks/allowlist, NEVER UA / trap / rate / bans
+    // The domain whitelist only satisfies domainAllowlistOnly.
     w.upsert_domain(
         DomainKind::Whitelist,
         "friend.example".into(),
         String::new(),
         None,
         now,
+    );
+    w.upsert_domain(
+        DomainKind::Blacklist,
+        "old.friend.example".into(),
+        String::new(),
+        None,
+        now,
+    );
+    assert_eq!(
+        ev(&c, Some("old.friend.example"), "Mozilla")
+            .unwrap()
+            .reason,
+        Reason::Domain
     );
     assert_eq!(
         ev(&c, Some("app.friend.example"), "sqlmap").unwrap().reason,
@@ -361,6 +374,12 @@ fn admin_domain_lists_and_allowlist_only() {
         Reason::Domain
     );
     assert_eq!(ev(&strict, Some("friend.example"), "Mozilla"), None);
+    assert_eq!(
+        ev(&strict, Some("old.friend.example"), "Mozilla")
+            .unwrap()
+            .reason,
+        Reason::Domain
+    );
     assert_eq!(ev(&strict, Some("crab.example"), "Mozilla"), None);
     assert_eq!(
         ev(&strict, Some("sub.crab.example"), "Mozilla")
@@ -567,7 +586,7 @@ fn persistence_round_trip() {
         now,
     );
     w.ban(ip("192.0.2.10"), "manual", now + Duration::minutes(30), now);
-    w.save().unwrap();
+    w.flush_if_dirty().unwrap();
 
     let back = Waf::open(w.path.clone());
     let (a, b) = (w.snapshot(now), back.snapshot(now));
@@ -593,6 +612,58 @@ fn persistence_round_trip() {
         None
     );
     let _ = std::fs::remove_file(&w.path);
+}
+
+#[test]
+fn failed_auto_ban_write_is_retried_on_flush() {
+    let w = temp_waf("retry");
+    let now = Utc::now();
+    let client = ip("192.0.2.77");
+    assert!(w.auto_ban(client, Reason::Rate, 30, now));
+    std::fs::create_dir(&w.path).unwrap();
+    assert!(w.flush_if_dirty().is_err());
+    assert!(w.dirty.load(Ordering::Acquire));
+    std::fs::remove_dir(&w.path).unwrap();
+    w.flush_if_dirty().unwrap();
+    assert!(!w.dirty.load(Ordering::Acquire));
+    let restored = Waf::open(w.path.clone());
+    assert!(restored.lists.read().ban_of(client, now).is_some());
+    std::fs::remove_file(w.path).unwrap();
+}
+
+#[test]
+fn loading_an_oversized_file_keeps_the_longest_active_bans() {
+    let w = temp_waf("legacy-bans");
+    let now = store::whole_secs(Utc::now());
+    let address = |n: usize| IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000u32 + n as u32));
+    let bans = (0..store::MAX_BANS + 2)
+        .rev()
+        .map(|n| store::BanEntry {
+            ip: address(n).to_string(),
+            reason: "manual".into(),
+            created: now,
+            expires: now + Duration::seconds(3600 + n as i64),
+        })
+        .collect();
+    let file = store::WafFile {
+        bans,
+        ..Default::default()
+    };
+    store::save(&w.path, &file).unwrap();
+    let loaded = Waf::open(w.path.clone());
+    {
+        let lists = loaded.lists.read();
+        assert_eq!(lists.bans.len(), store::MAX_BANS);
+        assert!(!lists.bans.contains_key(&address(1)));
+        assert!(lists.bans.contains_key(&address(2)));
+    }
+    loaded.flush_if_dirty().unwrap();
+    assert_eq!(store::load(&w.path).unwrap().bans.len(), store::MAX_BANS);
+    loaded.ban(ip("192.0.2.55"), "manual", now + Duration::days(1), now);
+    let lists = loaded.lists.read();
+    assert_eq!(lists.bans.len(), store::MAX_BANS);
+    assert!(!lists.bans.contains_key(&address(2)));
+    std::fs::remove_file(w.path).unwrap();
 }
 
 #[test]
@@ -991,21 +1062,18 @@ async fn admin_api_rules_add_remove_validate_and_protect() {
         StatusCode::OK
     );
 
-    // persisted (written in the background)
-    let path = WAF.path.clone();
-    WAF.upsert_rule(
-        ListKind::Blacklist,
-        IpNet::parse("192.0.2.250").unwrap(),
-        "persist".into(),
-        None,
-        Utc::now(),
-    );
-    WAF.save().unwrap();
-    let on_disk = store::load(&path).unwrap();
+    // A successful HTTP response must already be reflected on disk.
+    let r = post(r#"{"list":"blacklist","value":"192.0.2.250","comment":"persist"}"#).await;
+    assert_eq!(json(r).await["ok"], true);
+    let on_disk = store::load(&WAF.path).unwrap();
     assert!(on_disk
         .blacklist
         .iter()
         .any(|e| e.value == "192.0.2.250" && e.comment == "persist"));
+    let r = del("list=blacklist&value=192.0.2.250").await;
+    assert_eq!(json(r).await["ok"], true);
+    let on_disk = store::load(&WAF.path).unwrap();
+    assert!(!on_disk.blacklist.iter().any(|e| e.value == "192.0.2.250"));
 }
 
 #[tokio::test]

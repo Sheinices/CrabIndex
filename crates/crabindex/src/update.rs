@@ -3,7 +3,7 @@
 
 //! Self-update from GitHub releases, driven from the admin panel.
 //!
-//! `check` asks the GitHub API for the latest release (cached, only when the panel asks).
+//! `check` reads the cached GitHub release. A worker refreshes it every three hours.
 //! `apply` downloads this platform's archive, verifies it against the release `SHA256SUMS`,
 //! swaps the binary, `wwwroot/` and the `Data/` templates in place, then requests a graceful
 //! shutdown with exit code [`RESTART_EXIT_CODE`] so systemd (`Restart=on-failure`) starts the
@@ -33,6 +33,7 @@ const DATA_FILES: [&str; 4] = ["example.yaml", "example.conf", "crontab", "run-j
 
 static RESTART: AtomicBool = AtomicBool::new(false);
 static CACHE: Lazy<Mutex<Option<(Instant, Release)>>> = Lazy::new(|| Mutex::new(None));
+static CHECK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State::default()));
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -56,7 +57,7 @@ pub struct Release {
     pub checked_at: DateTime<Utc>,
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
     /// idle | downloading | verifying | installing | restarting | error
@@ -64,6 +65,38 @@ pub struct State {
     pub message: String,
     pub target: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            stage: "idle".into(),
+            message: String::new(),
+            target: None,
+            started_at: None,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+        }
+    }
+}
+
+impl State {
+    fn start(&mut self, version: &str, archive: &Asset) -> Result<(), String> {
+        if !matches!(self.stage.as_str(), "idle" | "error") {
+            return Err("Обновление уже выполняется".into());
+        }
+        *self = Self {
+            stage: "downloading".into(),
+            message: format!("Загрузка {}", archive.name),
+            target: Some(version.into()),
+            started_at: Some(Utc::now()),
+            downloaded_bytes: 0,
+            total_bytes: archive.size,
+        };
+        Ok(())
+    }
 }
 
 /// Set once an update is installed; `main` then exits with [`RESTART_EXIT_CODE`].
@@ -83,13 +116,13 @@ pub fn current_version() -> String {
 /// `1.2.3`, `v1.2.3-next` → (1, 2, 3). Pre-release suffixes are ignored: a `-next` build of
 /// the latest tag is newer than the tag itself, so only the numeric part is compared.
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
-    let core = s.trim().trim_start_matches('v').split(['-', '+']).next()?;
-    let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
-    Some((
-        it.next()??,
-        it.next().flatten().unwrap_or(0),
-        it.next().flatten().unwrap_or(0),
-    ))
+    let version = s.trim();
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let mut parts = version.split(['-', '+']).next()?.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    parts.next().is_none().then_some((major, minor, patch))
 }
 
 pub fn is_newer(latest: &str, current: &str) -> bool {
@@ -123,18 +156,25 @@ pub fn self_update_support() -> Result<PathBuf, String> {
     }
     let exe = std::env::current_exe()
         .map_err(|e| format!("не удалось определить путь к программе: {e}"))?;
+    if exe.file_name().and_then(|name| name.to_str()) != Some("crabindex") {
+        return Err(
+            "Имя запущенной программы отличается от crabindex. Обновите службу вручную.".into(),
+        );
+    }
     let dir = exe
         .parent()
         .map(Path::to_path_buf)
         .ok_or("не удалось определить каталог программы")?;
-    let probe = dir.join(".update-write-test");
-    std::fs::write(&probe, b"x").map_err(|_| {
-        format!(
-            "Нет прав на запись в {}: обновите установщиком (sudo bash install.sh --update).",
-            dir.display()
-        )
-    })?;
-    let _ = std::fs::remove_file(&probe);
+    for path in [&dir, &dir.join("Data")] {
+        let probe = path.join(format!(".update-write-test-{:016x}", rand::random::<u64>()));
+        std::fs::File::create_new(&probe).map_err(|_| {
+            format!(
+                "Нет прав на запись в {}. Обновите установщиком (sudo bash install.sh --update).",
+                path.display()
+            )
+        })?;
+        let _ = std::fs::remove_file(&probe);
+    }
     Ok(dir)
 }
 
@@ -191,11 +231,12 @@ fn parse_release(v: &Value) -> Option<Release> {
 }
 
 async fn latest_release(force: bool) -> Result<Release, String> {
-    if !force {
-        if let Some((at, r)) = CACHE.lock().as_ref() {
-            if at.elapsed() < CHECK_TTL {
-                return Ok(r.clone());
-            }
+    // Simultaneous checks (menu, page, worker) must not overwrite a newer response.
+    let requested = Instant::now();
+    let _guard = CHECK_LOCK.lock().await;
+    if let Some((at, r)) = CACHE.lock().as_ref() {
+        if *at >= requested || (!force && at.elapsed() < CHECK_TTL) {
+            return Ok(r.clone());
         }
     }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
@@ -214,28 +255,61 @@ async fn latest_release(force: bool) -> Result<Release, String> {
         .await
         .map_err(|e| format!("неверный ответ GitHub: {e}"))?;
     let r = parse_release(&v).ok_or("в ответе GitHub нет релиза")?;
+    if parse_version(&r.version).is_none() {
+        return Err("GitHub вернул некорректную версию релиза".into());
+    }
     *CACHE.lock() = Some((Instant::now(), r.clone()));
     Ok(r)
+}
+
+/// The panel polls process state during an install, without probing disk or contacting GitHub.
+pub fn status() -> Value {
+    json!({ "current": current_version(), "state": STATE.lock().clone() })
+}
+
+fn release_assets<'a>(
+    release: &'a Release,
+    name: &str,
+    target: Option<&str>,
+) -> Result<(&'a Asset, &'a Asset), String> {
+    if target.is_some_and(|version| version != release.version) {
+        return Err("На GitHub изменился последний релиз. Нажмите «Проверить сейчас» и подтвердите новую версию.".into());
+    }
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or("в релизе нет архива для этой платформы")?;
+    let sums = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS")
+        .ok_or("в релизе нет SHA256SUMS, обновление без проверки не выполняется")?;
+    if asset.size > MAX_ARCHIVE_BYTES as u64 {
+        return Err("Архив слишком большой для обновления из панели".into());
+    }
+    Ok((asset, sums))
 }
 
 /// `GET {admin}/api/update[?force=1]`
 pub async fn check(force: bool) -> Value {
     let current = current_version();
-    let support = self_update_support();
+    let result = latest_release(force).await;
     let state = STATE.lock().clone();
-    match latest_release(force).await {
+    match result {
         Ok(r) => {
             let available = is_newer(&r.version, &current);
-            let asset = asset_name()
-                .and_then(|n| r.assets.iter().find(|a| a.name == n))
-                .cloned();
+            let support = self_update_support().and_then(|_| {
+                let name = asset_name().ok_or("нет архива для этой платформы")?;
+                release_assets(&r, name, None).map(|(asset, _)| asset)
+            });
             json!({
                 "current": current,
                 "latest": r,
                 "available": available,
-                "canSelfUpdate": support.is_ok() && asset.is_some(),
-                "reason": support.err().or_else(|| asset.is_none().then(|| "в релизе нет архива для этой платформы".to_string())),
-                "asset": asset,
+                "canSelfUpdate": support.is_ok(),
+                "reason": support.as_ref().err(),
+                "asset": support.ok(),
                 "state": state,
             })
         }
@@ -249,13 +323,10 @@ fn set_state(stage: &str, message: impl Into<String>) {
     let mut s = STATE.lock();
     s.stage = stage.to_string();
     s.message = message.into();
-    if stage == "downloading" {
-        s.started_at = Some(Utc::now());
-    }
 }
 
-/// `POST {admin}/api/update/apply` - starts the update in the background.
-pub async fn apply() -> Result<Value, String> {
+/// `POST {admin}/api/update/apply[?target=...]`. Older panels omit the confirmed version.
+pub async fn apply(target: Option<&str>) -> Result<Value, String> {
     let dir = self_update_support()?;
     let release = latest_release(true).await?;
     let current = current_version();
@@ -263,29 +334,9 @@ pub async fn apply() -> Result<Value, String> {
         return Err(format!("Установлена актуальная версия {current}"));
     }
     let name = asset_name().ok_or("нет архива для этой платформы")?;
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == name)
-        .cloned()
-        .ok_or("в релизе нет архива для этой платформы")?;
-    let sums = release
-        .assets
-        .iter()
-        .find(|a| a.name == "SHA256SUMS")
-        .cloned()
-        .ok_or("в релизе нет SHA256SUMS, обновление без проверки не выполняется")?;
-    {
-        let mut s = STATE.lock();
-        if matches!(
-            s.stage.as_str(),
-            "downloading" | "verifying" | "installing" | "restarting"
-        ) {
-            return Err("Обновление уже выполняется".into());
-        }
-        s.target = Some(release.version.clone());
-    }
-    set_state("downloading", format!("Загрузка {}", asset.name));
+    let (asset, sums) = release_assets(&release, name, target)?;
+    let (asset, sums) = (asset.clone(), sums.clone());
+    STATE.lock().start(&release.version, &asset)?;
     log::warn(
         cat::HOST,
         format!(
@@ -331,7 +382,7 @@ fn is_allowed_download_url(raw: &str) -> bool {
     host == "github.com" || host.ends_with(".githubusercontent.com")
 }
 
-async fn download(url: &str) -> Result<Vec<u8>, String> {
+async fn download(url: &str, on_progress: impl Fn(u64)) -> Result<Vec<u8>, String> {
     if !is_allowed_download_url(url) {
         return Err(format!("недопустимый URL загрузки: {url}"));
     }
@@ -364,6 +415,7 @@ async fn download(url: &str) -> Result<Vec<u8>, String> {
             return Err("архив слишком большой".into());
         }
         buf.extend_from_slice(&chunk);
+        on_progress(buf.len() as u64);
     }
     Ok(buf)
 }
@@ -374,14 +426,18 @@ pub fn expected_sha256(sums: &str, name: &str) -> Option<String> {
         let mut it = l.split_whitespace();
         let hash = it.next()?;
         let file = it.next()?.trim_start_matches('*');
-        (file == name && hash.len() == 64).then(|| hash.to_ascii_lowercase())
+        (file == name && hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
     })
 }
 
 async fn run(dir: PathBuf, asset: Asset, sums: Asset, version: &str) -> Result<(), String> {
-    let archive = download(&asset.url).await?;
+    let archive = download(&asset.url, |bytes| STATE.lock().downloaded_bytes = bytes).await?;
+    if asset.size > 0 && archive.len() as u64 != asset.size {
+        return Err("Размер архива не совпадает с указанным в релизе".into());
+    }
     set_state("verifying", "Проверка контрольной суммы");
-    let sums_text = String::from_utf8_lossy(&download(&sums.url).await?).to_string();
+    let sums_text = String::from_utf8_lossy(&download(&sums.url, |_| {}).await?).to_string();
     let expected =
         expected_sha256(&sums_text, &asset.name).ok_or("в SHA256SUMS нет строки для архива")?;
     let actual = hex::encode(Sha256::digest(&archive));
@@ -389,20 +445,21 @@ async fn run(dir: PathBuf, asset: Asset, sums: Asset, version: &str) -> Result<(
         return Err(format!("контрольная сумма не совпала (ожидалась {expected}, получена {actual}), обновление отменено"));
     }
     set_state("installing", format!("Установка версии {version}"));
+    let old_tab = std::fs::read_to_string(dir.join("Data/crontab")).ok();
     let dir2 = dir.clone();
     tokio::task::spawn_blocking(move || install(&dir2, &archive))
         .await
         .map_err(|e| format!("установка: {e}"))??;
-    reinstall_crontab(&dir).await;
+    if let Some(old_tab) = old_tab {
+        reinstall_crontab(&dir, &old_tab).await;
+    }
     Ok(())
 }
 
-/// Unpack into `dir/.update-staging` and swap files in. Renames only (the install dir is
-/// writable; some files in it may be root-owned but can still be replaced by rename).
+/// Only publish a complete release. The service binary is the last file to change.
 fn install(dir: &Path, archive: &[u8]) -> Result<(), String> {
-    let staging = dir.join(".update-staging");
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| format!("каталог распаковки: {e}"))?;
+    let staging = dir.join(format!(".update-staging-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&staging).map_err(|e| format!("каталог распаковки: {e}"))?;
     let result = (|| {
         let gz = flate2::read::GzDecoder::new(archive);
         let mut tar = tar::Archive::new(gz);
@@ -415,9 +472,12 @@ fn install(dir: &Path, archive: &[u8]) -> Result<(), String> {
                 );
             }
             // unpack_in refuses absolute paths and `..` components
-            entry
+            let extracted = entry
                 .unpack_in(&staging)
                 .map_err(|e| format!("распаковка: {e}"))?;
+            if !extracted {
+                return Err("архив содержит недопустимый путь".into());
+            }
         }
         let root = bundle_root(&staging).ok_or("в архиве нет файла crabindex")?;
         let bin = root.join("crabindex");
@@ -428,29 +488,12 @@ fn install(dir: &Path, archive: &[u8]) -> Result<(), String> {
         if head != *b"\x7fELF" {
             return Err("новый бинарник не является программой Linux".to_string());
         }
-        replace_file(&bin, &dir.join("crabindex"), 0o755)?;
-        let www = root.join("wwwroot");
-        if www.is_dir() {
-            let prev = dir.join("wwwroot.prev");
-            let _ = std::fs::remove_dir_all(&prev);
-            let cur = dir.join("wwwroot");
-            if cur.exists() {
-                std::fs::rename(&cur, &prev).map_err(|e| format!("wwwroot: {e}"))?;
-            }
-            std::fs::rename(&www, &cur).map_err(|e| format!("wwwroot: {e}"))?;
-            let _ = std::fs::remove_dir_all(&prev);
-        }
-        for f in DATA_FILES {
-            let src = root.join("Data").join(f);
-            if src.is_file() {
-                replace_file(
-                    &src,
-                    &dir.join("Data").join(f),
-                    if f.ends_with(".sh") { 0o755 } else { 0o644 },
-                )?;
+        for page in ["index.html", "admin/index.html", "docs/index.html"] {
+            if !root.join("wwwroot").join(page).is_file() {
+                return Err(format!("в архиве нет wwwroot/{page}"));
             }
         }
-        Ok(())
+        publish_bundle(dir, &root)
     })();
     let _ = std::fs::remove_dir_all(&staging);
     result
@@ -467,55 +510,191 @@ fn bundle_root(staging: &Path) -> Option<PathBuf> {
         .find(|p| p.join("crabindex").is_file())
 }
 
-fn replace_file(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
-    let tmp = dst.with_extension("update-new");
-    std::fs::copy(src, &tmp).map_err(|e| format!("{}: {e}", dst.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+/// Keep backups next to their targets. Data may be a separate filesystem.
+fn publish_bundle(dir: &Path, root: &Path) -> Result<(), String> {
+    let mut backups = Vec::new();
+    let mut save_previous = |path: &Path| -> Result<(), String> {
+        let saved = if path.try_exists().map_err(|e| e.to_string())? {
+            let backup =
+                path.with_file_name(format!(".update-prev-{:016x}", rand::random::<u64>()));
+            std::fs::rename(path, &backup).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(backup)
+        } else {
+            None
+        };
+        backups.push((path.to_path_buf(), saved));
+        Ok(())
+    };
+
+    let result = (|| {
+        for name in DATA_FILES {
+            let src = root.join("Data").join(name);
+            if !src.is_file() {
+                continue;
+            }
+            let dst = dir.join("Data").join(name);
+            if dst.is_dir() {
+                return Err(format!("{} — каталог, ожидался файл", dst.display()));
+            }
+            save_previous(&dst)?;
+            let mode = if name.ends_with(".sh") { 0o755 } else { 0o644 };
+            replace_file(&src, &dst, mode)?;
+        }
+
+        let www = dir.join("wwwroot");
+        save_previous(&www)?;
+        std::fs::rename(root.join("wwwroot"), www).map_err(|e| format!("wwwroot: {e}"))?;
+        replace_file(&root.join("crabindex"), &dir.join("crabindex"), 0o755)
+    })();
+
+    let mut failures = Vec::new();
+    for (path, backup) in backups.into_iter().rev() {
+        if result.is_ok() {
+            if let Some(old) = backup {
+                if let Err(e) = remove_entry(&old) {
+                    log::warn(cat::HOST, format!("update: cleanup {}: {e}", old.display()));
+                }
+            }
+        } else {
+            if let Err(e) = remove_entry(&path) {
+                failures.push(format!("{}: {e}", path.display()));
+            }
+            if let Some(old) = backup {
+                if let Err(e) = std::fs::rename(&old, &path) {
+                    failures.push(format!("{} → {}: {e}", old.display(), path.display()));
+                }
+            }
+        }
     }
-    #[cfg(not(unix))]
-    let _ = mode;
-    std::fs::rename(&tmp, dst).map_err(|e| format!("{}: {e}", dst.display()))
+
+    result.map_err(|error| {
+        if failures.is_empty() {
+            error
+        } else {
+            format!("{error}. Не удалось восстановить {}", failures.join(", "))
+        }
+    })
 }
 
-/// The new `Data/crontab` may add jobs: install it for the service user, with the actual port
-/// and install directory (same rewrite as the installer). Failures are only logged.
-async fn reinstall_crontab(dir: &Path) {
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn replace_file(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
+    let tmp = dst.with_file_name(format!(".update-new-{:016x}", rand::random::<u64>()));
+    let mut out = std::fs::File::create_new(&tmp).map_err(|e| format!("{}: {e}", dst.display()))?;
+    let result = (|| -> std::io::Result<()> {
+        std::io::copy(&mut std::fs::File::open(src)?, &mut out)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            out.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        out.sync_all()?;
+        drop(out);
+        std::fs::rename(&tmp, dst)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(|e| format!("{}: {e}", dst.display()))
+}
+
+const SYNC_MARKER: &str = "# crabindex-db: sync";
+
+/// Match the installer's --db sync mode. Never turn sync clients into tracker parsers.
+fn render_crontab(template: &str, dir: &Path, port: u16, sync: bool) -> String {
+    let text = if sync {
+        let mut filtered = format!("{SYNC_MARKER}\n");
+        for line in template.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let first = line.split_whitespace().next().unwrap_or_default();
+            if first.contains('=')
+                || line.contains("/jsondb/")
+                || line.contains("/cron/maintenance/")
+            {
+                filtered.push_str(line);
+                filtered.push('\n');
+            }
+        }
+        filtered
+    } else {
+        template.to_string()
+    };
+    text.replace("127.0.0.1:9117/", &format!("127.0.0.1:{port}/"))
+        .replace("/opt/crabindex/", &format!("{}/", dir.display()))
+}
+
+fn scheduled_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+}
+
+/// Only overwrite schedules matching the previous bundle. Keep operator changes intact.
+fn updated_crontab(current: &str, old: &str, new: &str, dir: &Path, port: u16) -> Option<String> {
+    let sync = current.lines().any(|line| line.trim() == SYNC_MARKER);
+    let previous = render_crontab(old, dir, port, sync);
+    if !scheduled_lines(current).eq(scheduled_lines(&previous)) {
+        return None;
+    }
+    Some(render_crontab(new, dir, port, sync))
+}
+
+async fn reinstall_crontab(dir: &Path, old_tab: &str) {
+    use tokio::io::AsyncWriteExt;
+    use tokio::process::Command;
+
     let Ok(tab) = std::fs::read_to_string(dir.join("Data/crontab")) else {
         return;
     };
-    let port = crate::conf().listenport;
-    let mut text = tab;
-    if port != 9117 {
-        text = text.replace("127.0.0.1:9117", &format!("127.0.0.1:{port}"));
-    }
-    let d = dir.display().to_string();
-    if d != "/opt/crabindex" {
-        text = text.replace("/opt/crabindex/", &format!("{d}/"));
-    }
-    let child = tokio::process::Command::new("crontab")
-        .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
-        log::warn(
-            cat::HOST,
-            "update: crontab not available, jobs not reinstalled",
-        );
+    if tab == old_tab {
         return;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        let _ = stdin.write_all(text.as_bytes()).await;
     }
-    match child.wait().await {
-        Ok(s) if s.success() => log::info(cat::HOST, "update: crontab reinstalled"),
-        _ => log::warn(
-            cat::HOST,
-            "update: crontab reinstall failed (keep the old one)",
-        ),
+    let apply = async {
+        let current = Command::new("crontab")
+            .arg("-l")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !current.status.success() {
+            return Err("cannot read the current schedule".to_string());
+        }
+        let current = std::str::from_utf8(&current.stdout).map_err(|e| e.to_string())?;
+        let text = updated_crontab(current, old_tab, &tab, dir, crate::conf().listenport)
+            .ok_or("custom schedule detected")?;
+        let mut child = Command::new("crontab")
+            .arg("-")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let mut stdin = child.stdin.take().ok_or("cannot open crontab stdin")?;
+        stdin
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        drop(stdin);
+        let status = child.wait().await.map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(format!("crontab exited with {status}"));
+        }
+        Ok(())
+    };
+    match tokio::time::timeout(Duration::from_secs(10), apply).await {
+        Ok(Ok(())) => log::info(cat::HOST, "update: crontab reinstalled"),
+        Ok(Err(e)) => log::warn(cat::HOST, format!("update: crontab not reinstalled: {e}")),
+        Err(_) => log::warn(cat::HOST, "update: crontab did not finish in 10 seconds"),
     }
 }
 
@@ -533,6 +712,8 @@ mod tests {
         assert!(!is_newer("1.0.3", "1.0.3-next"));
         assert!(!is_newer("1.0.2", "1.0.3"));
         assert!(!is_newer("garbage", "1.0.0"));
+        assert_eq!(parse_version("2.invalid.0"), None);
+        assert_eq!(parse_version("1.2.3.4"), None);
     }
 
     #[test]
@@ -567,61 +748,182 @@ mod tests {
     }
 
     #[test]
-    fn install_swaps_files_from_a_bundle() {
-        let tmp = std::env::temp_dir().join(format!("crab-update-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("Data")).unwrap();
-        std::fs::create_dir_all(tmp.join("wwwroot")).unwrap();
-        std::fs::write(tmp.join("crabindex"), b"old").unwrap();
-        std::fs::write(tmp.join("wwwroot/index.html"), b"old").unwrap();
+    fn only_a_complete_and_confirmed_release_can_start() {
+        let name = "crabindex-linux-arm64.tar.gz";
+        let mut release = parse_release(&json!({
+            "tag_name": "v1.0.4",
+            "assets": [{ "name": name, "browser_download_url": "https://github.com/x/archive", "size": 2048 }]
+        }))
+        .unwrap();
+        assert!(release_assets(&release, name, None)
+            .unwrap_err()
+            .contains("SHA256SUMS"));
+        release.assets.push(Asset {
+            name: "SHA256SUMS".into(),
+            url: "https://github.com/x/SHA256SUMS".into(),
+            size: 1024,
+        });
+        assert!(release_assets(&release, name, Some("1.0.3")).is_err());
+        assert!(release_assets(&release, name, Some("1.0.4")).is_ok());
+        assert!(release_assets(&release, name, None).is_ok());
 
-        let mut buf = Vec::new();
-        {
-            let gz = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::fast());
-            let mut b = tar::Builder::new(gz);
-            let mut add = |path: &str, data: &[u8]| {
-                let mut h = tar::Header::new_gnu();
-                h.set_size(data.len() as u64);
-                h.set_mode(0o644);
-                h.set_cksum();
-                b.append_data(&mut h, path, data).unwrap();
-            };
-            add("crabindex-1.0.4-linux-x86_64/crabindex", b"\x7fELFnew");
-            add("crabindex-1.0.4-linux-x86_64/wwwroot/index.html", b"new");
-            add("crabindex-1.0.4-linux-x86_64/Data/crontab", b"# new");
-            b.into_inner().unwrap().finish().unwrap();
+        let mut state = State::default();
+        let archive = &release.assets[0];
+        state.start("1.0.4", archive).unwrap();
+        state.downloaded_bytes = 512;
+        let progress = serde_json::to_value(&state).unwrap();
+        assert_eq!(progress["totalBytes"], 2048);
+        assert_eq!(progress["downloadedBytes"], 512);
+        assert_eq!(state.stage, "downloading");
+        assert!(state.started_at.is_some());
+        assert!(state.start("1.0.5", archive).is_err());
+        assert_eq!(state.downloaded_bytes, 512);
+        assert_eq!(state.target.as_deref(), Some("1.0.4"));
+        state.stage = "error".into();
+        assert!(state.start("1.0.5", archive).is_ok());
+        assert_eq!(state.downloaded_bytes, 0);
+    }
+
+    fn installation() -> PathBuf {
+        let tmp = std::env::temp_dir().join(format!("crab-update-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&tmp).unwrap();
+        std::fs::create_dir(tmp.join("Data")).unwrap();
+        std::fs::create_dir(tmp.join("wwwroot")).unwrap();
+        std::fs::write(tmp.join("crabindex"), b"old").unwrap();
+        std::fs::write(tmp.join("wwwroot/index.html"), b"old page").unwrap();
+        std::fs::write(tmp.join("Data/crontab"), b"old jobs").unwrap();
+        std::fs::write(tmp.join("init.yaml"), b"custom").unwrap();
+        tmp
+    }
+
+    fn bundle(binary: &[u8], with_admin: bool) -> Vec<u8> {
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut builder = tar::Builder::new(gz);
+        let mut add = |path: &str, data: &[u8]| {
+            let path = format!("crabindex-1.0.4-linux-x86_64/{path}");
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            builder.append_data(&mut h, path, data).unwrap();
+        };
+        add("crabindex", binary);
+        add("wwwroot/index.html", b"new page");
+        add("wwwroot/docs/index.html", b"new docs");
+        if with_admin {
+            add("wwwroot/admin/index.html", b"new panel");
         }
-        install(&tmp, &buf).unwrap();
-        assert_eq!(std::fs::read(tmp.join("crabindex")).unwrap(), b"\x7fELFnew");
-        assert_eq!(
-            std::fs::read(tmp.join("wwwroot/index.html")).unwrap(),
-            b"new"
-        );
-        assert_eq!(std::fs::read(tmp.join("Data/crontab")).unwrap(), b"# new");
-        assert!(!tmp.join(".update-staging").exists());
-        assert!(!tmp.join("wwwroot.prev").exists());
-        let _ = std::fs::remove_dir_all(&tmp);
+        add("Data/crontab", b"new jobs");
+        add("Data/example.yaml", b"new example");
+        add("Data/run-job.sh", b"new runner");
+        add("init.yaml", b"must be ignored");
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn assert_clean(dir: &Path) {
+        for parent in [dir.to_path_buf(), dir.join("Data")] {
+            for entry in std::fs::read_dir(parent).unwrap() {
+                let name = entry.unwrap().file_name();
+                assert!(!name.to_string_lossy().starts_with(".update-"), "{name:?}");
+            }
+        }
+        assert_eq!(std::fs::read(dir.join("init.yaml")).unwrap(), b"custom");
     }
 
     #[test]
-    fn install_rejects_non_elf() {
-        let tmp = std::env::temp_dir().join(format!("crab-update-bad-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("Data")).unwrap();
-        std::fs::write(tmp.join("crabindex"), b"old").unwrap();
-        let mut buf = Vec::new();
+    fn install_swaps_files_from_a_bundle() {
+        let tmp = installation();
+        install(&tmp, &bundle(b"\x7fELFnew", true)).unwrap();
+        assert_eq!(std::fs::read(tmp.join("crabindex")).unwrap(), b"\x7fELFnew");
+        assert_eq!(
+            std::fs::read(tmp.join("wwwroot/index.html")).unwrap(),
+            b"new page"
+        );
+        assert_eq!(
+            std::fs::read(tmp.join("wwwroot/admin/index.html")).unwrap(),
+            b"new panel"
+        );
+        assert_eq!(
+            std::fs::read(tmp.join("wwwroot/docs/index.html")).unwrap(),
+            b"new docs"
+        );
+        assert_eq!(
+            std::fs::read(tmp.join("Data/crontab")).unwrap(),
+            b"new jobs"
+        );
+        #[cfg(unix)]
         {
-            let gz = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::fast());
-            let mut b = tar::Builder::new(gz);
-            let mut h = tar::Header::new_gnu();
-            h.set_size(3);
-            h.set_mode(0o644);
-            h.set_cksum();
-            b.append_data(&mut h, "x/crabindex", &b"bad"[..]).unwrap();
-            b.into_inner().unwrap().finish().unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            for name in ["crabindex", "Data/run-job.sh"] {
+                let mode = std::fs::metadata(tmp.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o755);
+            }
         }
-        assert!(install(&tmp, &buf).is_err());
+        assert_clean(&tmp);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn install_rejects_non_elf_and_incomplete_ui_before_changes() {
+        let tmp = installation();
+        assert!(install(&tmp, &bundle(b"bad file", true)).is_err());
+        assert!(install(&tmp, &bundle(b"\x7fELFnew", false))
+            .unwrap_err()
+            .contains("admin/index.html"));
         assert_eq!(std::fs::read(tmp.join("crabindex")).unwrap(), b"old");
-        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(
+            std::fs::read(tmp.join("wwwroot/index.html")).unwrap(),
+            b"old page"
+        );
+        assert_eq!(
+            std::fs::read(tmp.join("Data/crontab")).unwrap(),
+            b"old jobs"
+        );
+        assert_clean(&tmp);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn a_failed_final_rename_restores_templates_and_webroot() {
+        let tmp = installation();
+        // Force the last rename to fail, even when running tests as root.
+        std::fs::remove_file(tmp.join("crabindex")).unwrap();
+        std::fs::create_dir(tmp.join("crabindex")).unwrap();
+        assert!(install(&tmp, &bundle(b"\x7fELFnew", true)).is_err());
+        assert_eq!(
+            std::fs::read(tmp.join("wwwroot/index.html")).unwrap(),
+            b"old page"
+        );
+        assert_eq!(
+            std::fs::read(tmp.join("Data/crontab")).unwrap(),
+            b"old jobs"
+        );
+        assert!(!tmp.join("Data/example.yaml").exists());
+        assert!(!tmp.join("Data/run-job.sh").exists());
+        assert_clean(&tmp);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn updates_preserve_sync_mode_paths_and_custom_schedules() {
+        let template = include_str!("../../../Data/crontab");
+        let dir = Path::new("/srv/crab");
+        let active = render_crontab(template, dir, 9190, true);
+        let next =
+            format!("{template}\n0 4 * * * curl http://127.0.0.1:9117/cron/maintenance/new\n");
+        let synced = updated_crontab(&active, template, &next, dir, 9190).unwrap();
+        assert!(synced.starts_with(SYNC_MARKER));
+        assert!(synced.contains("127.0.0.1:9190/cron/maintenance/new"));
+        assert!(synced.contains("/srv/crab/Data/run-job.sh"));
+        assert!(synced.contains("/jsondb/save"));
+        assert!(!synced.contains("/cron/rutracker/"));
+        let full = render_crontab(template, dir, 9190, false);
+        assert!(updated_crontab(&full, template, &next, dir, 9190)
+            .unwrap()
+            .contains("/cron/rutracker/"));
+        assert!(updated_crontab("0 5 * * * custom", template, &next, dir, 9190).is_none());
     }
 }

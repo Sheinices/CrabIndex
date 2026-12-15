@@ -11,7 +11,7 @@ use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use crab_core::net::ResolvedClientIp;
 use once_cell::sync::Lazy;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -57,6 +57,7 @@ pub struct Peer {
 
 static PEERS: Lazy<RwLock<HashMap<String, Peer>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 static DIRTY: AtomicBool = AtomicBool::new(false);
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 /// What a `/sync/*` request was for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,8 +120,9 @@ pub fn client_version(headers: &HeaderMap) -> String {
         .unwrap_or_default()
 }
 
-fn evict_if_needed(g: &mut HashMap<String, Peer>) {
-    if g.len() <= MAX_PEERS + EVICT_SLACK {
+/// Batch evictions on the request path, but apply the exact limit to disk snapshots.
+fn evict_if_needed(g: &mut HashMap<String, Peer>, slack: usize) {
+    if g.len() <= MAX_PEERS + slack {
         return;
     }
     let excess = g.len().saturating_sub(MAX_PEERS);
@@ -129,7 +131,7 @@ fn evict_if_needed(g: &mut HashMap<String, Peer>) {
         .iter()
         .map(|(k, p)| (!p.name.is_empty(), p.lastSeen, k.clone()))
         .collect();
-    order.sort();
+    order.select_nth_unstable(excess);
     for (_, _, k) in order.into_iter().take(excess) {
         g.remove(&k);
     }
@@ -177,11 +179,10 @@ pub fn record(ip: &str, version: &str, hit: Hit) {
         Hit::Bucket => p.lastRefetch = Some(now),
         Hit::Digest => p.lastCheck = Some(now),
     }
-    evict_if_needed(&mut g);
+    evict_if_needed(&mut g, EVICT_SLACK);
     DIRTY.store(true, Ordering::Relaxed);
 }
 
-/// Clients by last activity, newest first.
 /// Attach the key name to the client (called by the sync gate before the handler records the hit).
 pub fn note_name(ip: &str, name: &str) {
     if ip.is_empty() || name.is_empty() {
@@ -212,11 +213,12 @@ pub fn note_name(ip: &str, name: &str) {
                 name: name.to_string(),
             },
         );
-        evict_if_needed(&mut g);
+        evict_if_needed(&mut g, EVICT_SLACK);
         DIRTY.store(true, Ordering::SeqCst);
     }
 }
 
+/// Clients by last activity, newest first.
 pub fn list() -> Vec<Peer> {
     let mut v: Vec<Peer> = PEERS.read().values().cloned().collect();
     v.sort_by(|a, b| b.lastSeen.cmp(&a.lastSeen));
@@ -230,28 +232,39 @@ pub fn load() {
     let Ok(list) = serde_json::from_str::<Vec<Peer>>(&s) else {
         return;
     };
+    let cutoff = Utc::now() - chrono::Duration::days(KEEP_DAYS);
+    let count = list.len();
     let mut g = PEERS.write();
-    for p in list {
+    for p in list.into_iter().filter(|p| p.lastSeen >= cutoff) {
         g.insert(p.ip.clone(), p);
+    }
+    evict_if_needed(&mut g, 0);
+    if g.len() < count {
+        g.shrink_to_fit();
+        DIRTY.store(true, Ordering::Release);
     }
 }
 
 /// Save when something changed; drops clients idle for more than [`KEEP_DAYS`].
 pub fn save_if_dirty() {
-    if !DIRTY.swap(false, Ordering::Relaxed) {
+    let _guard = SAVE_LOCK.lock();
+    if !DIRTY.swap(false, Ordering::AcqRel) {
         return;
     }
     let cutoff = Utc::now() - chrono::Duration::days(KEEP_DAYS);
-    let list: Vec<Peer> = {
+    let mut list: Vec<Peer> = {
         let mut g = PEERS.write();
         g.retain(|_, p| p.lastSeen >= cutoff);
-        let mut v: Vec<Peer> = g.values().cloned().collect();
-        v.sort_by(|a, b| b.lastSeen.cmp(&a.lastSeen));
-        v
+        evict_if_needed(&mut g, 0);
+        g.values().cloned().collect()
     };
-    let _ = std::fs::create_dir_all("Data/temp");
-    if let Ok(json) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(PEERS_PATH, json);
+    list.sort_by(|a, b| b.lastSeen.cmp(&a.lastSeen));
+    let result = serde_json::to_string_pretty(&list)
+        .map_err(std::io::Error::other)
+        .and_then(|json| crab_core::config::write_atomically_private(PEERS_PATH, &json));
+    if let Err(e) = result {
+        DIRTY.store(true, Ordering::Release);
+        crab_core::log::error(crab_core::log::cat::SYNC, format!("{PEERS_PATH}: {e}"));
     }
 }
 

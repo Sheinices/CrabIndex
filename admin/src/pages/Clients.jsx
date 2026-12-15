@@ -24,43 +24,53 @@ export function fileTimeToIso(ft) {
 function KeysSection() {
   const t = useT();
   const confirm = useConfirm();
-  const { data, error, reload } = usePolling(() => getSyncKeys(), 60_000);
+  const { data, error, reload } = usePolling(getSyncKeys, 60_000);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState(null);
   const [fail, setFail] = useState(null);
   const keys = data?.keys || [];
-  const create = async (e) => {
-    e.preventDefault();
-    if (!name.trim()) return;
+
+  const runChange = async (change) => {
     setBusy(true);
     setFail(null);
     try {
-      const r = await createSyncKey(name.trim());
-      if (r?.ok) {
-        setCreated(r);
-        setName("");
-      } else setFail(r?.error || "error");
+      await change();
     } catch (err) {
-      setFail(String(err?.message || err));
+      setFail(err?.status === 503 ? t("keys_storage_error") : err?.message || t("api_op_failed"));
+    } finally {
+      await reload();
+      setBusy(false);
     }
-    setBusy(false);
-    reload();
   };
+
+  const create = async (e) => {
+    e.preventDefault();
+    if (busy || !name.trim()) return;
+    await runChange(async () => {
+      const result = await createSyncKey(name.trim());
+      if (!result?.key) throw new Error(t("api_op_failed"));
+      setCreated(result);
+      setName("");
+    });
+  };
+
   const act = async (fn, k, confirmKey) => {
     if (confirmKey) {
-      const ok = await confirm({ title: t(confirmKey, { name: k.name }), message: <p>{t("keys_confirm_body")}</p>, danger: true, confirmLabel: t("execute") });
+      const ok = await confirm({
+        title: t(confirmKey, { name: k.name }),
+        message: <p>{t("keys_confirm_body")}</p>,
+        danger: true,
+        confirmLabel: t("execute"),
+      });
       if (!ok) return;
     }
-    setBusy(true);
-    try {
+    await runChange(async () => {
+      if (created?.name === k.name) setCreated(null);
       await fn(k.name);
-    } catch {
-      /* the list refresh shows the state */
-    }
-    setBusy(false);
-    reload();
+    });
   };
+
   return (
     <section className="card mt-6 p-5" aria-labelledby="clients-keys">
       <h2 id="clients-keys" className="mb-1 flex items-center gap-2 font-semibold">
@@ -73,8 +83,8 @@ function KeysSection() {
         <button type="submit" className="btn" disabled={busy || !name.trim()}>
           {t("keys_create")}
         </button>
-        {fail ? <span className="text-sm text-danger">{fail}</span> : null}
       </form>
+      {fail ? <p role="alert" className="mb-3 text-sm text-danger">{fail}</p> : null}
       {created ? (
         <div className="mb-3 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm">
           <p className="font-medium">{t("keys_created", { name: created.name })}</p>
@@ -136,7 +146,10 @@ function KeysSection() {
 export function ClientsPage() {
   const t = useT();
   // `now` is stamped when the data arrives (render must stay pure).
-  const { data, error, loading, reload } = usePolling(() => getSyncPeers().then((d) => ({ ...d, now: Date.now() })), 30_000);
+  const { data, error, loading, reload } = usePolling(async (opts) => {
+    const peers = await getSyncPeers(opts);
+    return { ...peers, now: Date.now() };
+  }, 30_000);
   const peers = data?.peers || [];
   const now = data?.now || 0;
   const staleMs = (Number(data?.staleHours) > 0 ? Number(data.staleHours) : DEFAULT_STALE_HOURS) * 3_600_000;

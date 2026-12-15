@@ -55,4 +55,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -S warning scripts/install.sh scripts/build-web-ui.sh Data/run-job.sh entrypoint.sh
+      - run: shellcheck -S warning scripts/install.sh scripts/tests/*.sh scripts/build-web-ui.sh Data/run-job.sh entrypoint.sh
+      - run: bash scripts/tests/install-docker-stats.sh
+      - run: bash scripts/tests/install-update-checks.sh

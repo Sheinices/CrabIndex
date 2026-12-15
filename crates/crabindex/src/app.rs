@@ -136,21 +136,22 @@ async fn cors_mw(req: Request, next: Next) -> Response {
         h.insert(
             header::VARY,
             HeaderValue::from_static(
-                "origin, access-control-request-method, access-control-request-headers",
+                "origin, access-control-request-method, access-control-request-headers, access-control-request-private-network",
             ),
         );
         return r;
     }
 
     let mut resp = next.run(req).await;
+    // A cached response to a request without Origin must not be reused for a CORS request.
+    let h = resp.headers_mut();
+    h.append(header::VARY, HeaderValue::from_static("origin"));
     if let Some(o) = origin {
-        let h = resp.headers_mut();
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
         h.insert(
             header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
             HeaderValue::from_static("true"),
         );
-        h.append(header::VARY, HeaderValue::from_static("origin"));
     }
     resp
 }
@@ -265,6 +266,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_proxy_addresses_do_not_reach_local_routes() {
+        let headers = [("X-Forwarded-For", "invalid")];
+        let r = call("/health", "127.0.0.1", &headers).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = call("/health", "203.0.113.9", &headers).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn health_has_security_headers_and_cors() {
         let r = call("/HEALTH", "10.0.0.2", &[("Origin", "http://example.com")]).await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -279,6 +289,58 @@ mod tests {
             "true"
         );
         assert_eq!(body(r).await, r#"{"status":"OK"}"#);
+    }
+
+    #[tokio::test]
+    async fn public_cache_varies_by_origin_even_for_same_origin_gets() {
+        let routes = Router::new().route(
+            "/health",
+            get(|| async { ([(header::VARY, "accept-language")], "ok") }),
+        );
+        for origin in [None, Some("https://player.example")] {
+            let mut request = Request::builder().uri("/health");
+            if let Some(value) = origin {
+                request = request.header(header::ORIGIN, value);
+            }
+            let response = build_app(routes.clone())
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let headers = response.headers();
+            let vary: Vec<_> = headers
+                .get_all(header::VARY)
+                .iter()
+                .flat_map(|v| v.to_str().unwrap().split(',').map(str::trim))
+                .collect();
+            assert!(vary.contains(&"accept-language"));
+            assert!(vary.contains(&"origin"));
+            assert_eq!(
+                headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+                origin.is_some()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn preflight_varies_by_private_network_request() {
+        let request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/health")
+            .header(header::ORIGIN, "https://player.example")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+            .header("access-control-request-private-network", "true")
+            .body(Body::empty())
+            .unwrap();
+        let response = build_app(test_routes()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers()["access-control-allow-private-network"],
+            "true"
+        );
+        assert!(response.headers()[header::VARY]
+            .to_str()
+            .unwrap()
+            .contains("access-control-request-private-network"));
     }
 
     #[tokio::test]

@@ -28,6 +28,8 @@
 }
 
 .path {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: transparent;
   border: none;
   padding: 0;

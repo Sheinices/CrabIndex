@@ -1,31 +1,49 @@
 .hero {
+  padding: 0.75rem 0 1.25rem;
+  margin-bottom: 1.75rem;
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.title {
   display: flex;
   align-items: center;
-  gap: 2.5rem;
-  padding: 1rem 0 2rem;
-  flex-wrap: wrap;
-}
-
-.logo {
-  width: 360px;
-  max-width: 100%;
-  border-radius: 24px;
-  filter: drop-shadow(0 12px 32px rgba(232, 93, 36, 0.25));
-}
-
-.text {
-  flex: 1;
-  min-width: 260px;
+  gap: 0.75rem;
 }
 
 .tagline {
-  font-size: 1.25rem;
+  max-width: 62ch;
+  font-size: 1.1rem;
   line-height: 1.6;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1.25rem;
 }
 
-.buttons {
+.buttons,
+.guides {
   display: flex;
-  gap: 0.75rem;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+}
+
+.buttons :global(.button--primary) {
+  color: var(--ifm-background-surface-color);
+}
+
+.guides {
+  margin-top: 1.25rem;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+@media (max-width: 480px) {
+  .buttons {
+    display: grid;
+    text-align: center;
+  }
+
+  .guides {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.5rem;
+  }
 }
