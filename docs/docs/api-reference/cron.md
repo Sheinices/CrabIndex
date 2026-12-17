@@ -35,6 +35,8 @@ curl -H "X-Dev-Key: YOUR_DEV_KEY" "https://crabindex.example.com/cron/rutor/pars
 
 Для отключённых трекеров все четыре операции возвращают `disabled`. `ResumeParseAll` пропускает их без изменения карт и счётчиков попыток.
 
+Ежечасный [обход Atom у RuTracker](../trackers/rutracker.md#продолжение-часового-обхода-atom) без фильтров сохраняет позицию после каждого раздела. Через 45 минут он заканчивает чтение лент и сообщает ID следующего раздела в строке `Atom time budget reached`. Если ошибок нет, ответ содержит HTTP 200. Следующий вызов продолжает обход с сохранённой позиции.
+
 RuTracker, Toloka и Anibelka сохраняют страницу в очереди до успешной обработки всех подходящих тем. При общей паузе HTML-форума RuTracker архив ждёт разрешённого времени повтора. Anibelka завершает задание и сохраняет срок паузы до следующего запуска. Трекеры с лимитом в три ошибки пропускают страницу до следующего цикла. Между страницами `ParseAllTask` и `ParseLatest` уступают часовому `parse` того же трекера.
 
 Задачи `UpdateTasksParse`, `ParseAllTask` и `ParseLatest` есть у rutracker, kinozal, rutor, nnmclub, megapeer, torrentby, toloka, anibelka, korsars и ultradox. У остальных трекеров только `parse` и свои маршруты.

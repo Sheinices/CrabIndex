@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use tokio::time::{timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::common;
@@ -98,7 +98,8 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
         let settings = &config.Rutracker;
         let feed = (page == 0).then(|| feed::base(settings)).flatten();
 
-        let cats: Vec<&'static str> = match cat.as_deref().filter(|c| !c.trim().is_empty()) {
+        let filter = cat.as_deref().filter(|c| !c.trim().is_empty());
+        let mut cats: Vec<&'static str> = match filter {
             None if feed.is_some() => categories::ids(),
             None => categories::quick_parse_ids(),
             Some(c) => {
@@ -113,28 +114,45 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
             }
         };
 
-        parser_log::write(
-            TRACKER_NAME,
-            format!(
-                "Starting parse page={page}, cats={}, maxTopics={max_topics}, source={}",
-                cats.len(),
-                if feed.is_some() { "Atom" } else { "HTML" }
-            ),
-        );
-        let ct = trackers::app_stopping();
         if cats.is_empty() || page < 0 {
             *result_status = StatusCode::BAD_REQUEST;
             return "unknown category or invalid page".into();
         }
+        let mut cursor = feed
+            .filter(|_| filter.is_none() && max_topics <= 0)
+            .map(|base| feed::Cursor::resume(base, &settings.host, &mut cats));
+        let ct = trackers::app_stopping();
         let mut pages_ok = 0;
         let total = cats.len();
+        let mut planned = total;
         let mut metadata = metadata::Batch::default();
         let mut unavailable = false;
-        for c in cats {
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "Starting parse page={page}, cats={total}, maxTopics={max_topics}, source={}, first={}",
+                if feed.is_some() { "Atom" } else { "HTML" },
+                cats[0]
+            ),
+        );
+        for (index, &c) in cats.iter().enumerate() {
             let result = if let Some(base) = feed {
-                feed::read(base, settings, c, max_topics, &ct, &mut metadata)
-                    .await
-                    .map(PageOutcome::record)
+                let read = feed::read(base, settings, c, max_topics, &ct, &mut metadata);
+                let outcome = if cursor.is_some() {
+                    let Ok(outcome) = timeout_at(sw + feed::HOURLY_BUDGET, read).await else {
+                        planned = index;
+                        let pause = format!(
+                            "Atom time budget reached after {index}/{total} forums, next forum={c}"
+                        );
+                        parser_log::write(TRACKER_NAME, &pause);
+                        log.push_str(&format!("{pause}\n"));
+                        break;
+                    };
+                    outcome
+                } else {
+                    read.await
+                };
+                outcome.map(PageOutcome::record)
             } else {
                 parse_page(c, page, &ct, max_topics, settings.topicFetchAttempts).await
             };
@@ -148,27 +166,41 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
                     let complete = outcome == PageOutcome::Complete;
                     pages_ok += usize::from(complete);
                     log.push_str(&format!("{c} - {page} - {}\n", common::bool_text(complete)));
-                    if outcome == PageOutcome::Unavailable {
-                        unavailable = true;
-                        break;
-                    }
+                    unavailable = outcome == PageOutcome::Unavailable;
                 }
                 Err(e) => {
                     log.push_str(&format!("error: {e}\n"));
                     break;
                 }
             }
+            // Commit before the next await. Retry a failed connection first next
+            // time, but don't let a single broken feed block every later run.
+            let retry_first = unavailable && index > 0;
+            if let Some(cursor) = cursor.as_mut().filter(|_| !retry_first) {
+                let next = cats[(index + 1) % total];
+                if let Err(error) = cursor.advance(next) {
+                    if *result_status != StatusCode::INTERNAL_SERVER_ERROR {
+                        *result_status = StatusCode::INTERNAL_SERVER_ERROR;
+                        parser_log::write(TRACKER_NAME, format!("Saving Atom cursor failed: {error}"));
+                        log.push_str("error: could not save Atom cursor\n");
+                    }
+                }
+            }
+            if unavailable {
+                break;
+            }
         }
-        if pages_ok < total && result_status.is_success() {
+        if pages_ok < planned && result_status.is_success() {
             *result_status = StatusCode::BAD_GATEWAY;
         }
         if !unavailable && *result_status != StatusCode::SERVICE_UNAVAILABLE && !ct.is_cancelled() {
             metadata.refresh(settings, &ct).await;
         }
+        let state = if planned < total { "paused" } else { "finished" };
         parser_log::write(
             TRACKER_NAME,
             format!(
-                "Parse finished: {pages_ok}/{total} pages succeeded in {:.1}s",
+                "Parse {state}: {pages_ok}/{total} pages succeeded in {:.1}s",
                 sw.elapsed().as_secs_f64()
             ),
         );

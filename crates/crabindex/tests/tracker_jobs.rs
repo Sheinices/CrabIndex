@@ -4,12 +4,12 @@
 //! the active job registry are process-wide, so each test holds the same guard.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
-use axum::extract::Query;
+use axum::extract::{Path, Query};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use axum::{routing::get, Router};
@@ -808,6 +808,195 @@ async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
     let pause = crab_trackers_d::anibelka::last_refusal(&upstream).unwrap();
     assert_eq!(pause.reason(), "HTTP 200 (phpBB SQL error)");
     assert!(pause.until > chrono::Utc::now() + chrono::Duration::minutes(14));
+}
+
+const ATOM_CURSOR: &str = "Data/temp/rutracker_atomCursor.json";
+
+async fn rutracker_feed(source: Router) -> Router {
+    let upstream = serve(source).await;
+    let mut config = AppOptions::default();
+    config.Rutracker.feedUrl = Some(format!("{upstream}/feeds"));
+    config.Rutracker.alias = Some(upstream);
+    config.Rutracker.reqMinute = -1;
+    config.flaresolverr.enable = false;
+    config.logParsers = false;
+    set_current(config);
+    crab_trackers_b::rutracker::router()
+}
+
+fn empty_feed(id: &str) -> String {
+    format!(r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>tag:test:/f/{id}</id></feed>"#)
+}
+
+fn next_forum() -> String {
+    let saved = std::fs::read_to_string(ATOM_CURSOR).unwrap();
+    assert!(!saved.contains("http"));
+    let state: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    state["nextForum"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn rutracker_resumes_a_disconnected_hourly_parse_at_the_first_missing_forum() {
+    let _dir = TestDir::enter().await;
+    let blocked = Arc::new(Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let source = Router::new().route(
+        "/feeds/:file",
+        get({
+            let blocked = blocked.clone();
+            let calls = calls.clone();
+            move |Path(file): Path<String>| async move {
+                let id = file.strip_suffix(".atom").unwrap();
+                if calls.fetch_add(1, SeqCst) == 184 {
+                    blocked.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                empty_feed(id)
+            }
+        }),
+    );
+    let api = rutracker_feed(source).await;
+    // Drop the handler while forum 592 is in flight, as with curl --max-time.
+    tokio::select! {
+        _ = blocked.notified() => {}
+        result = cron(&api, "rutracker/parse") => panic!("unexpected completion: {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(30)) => panic!("feed did not reach forum 592"),
+    }
+    assert_eq!(next_forum(), "592");
+    let saved = std::fs::read(ATOM_CURSOR).unwrap();
+    assert_eq!(cron(&api, "rutracker/parse?cat=22").await.0, 200);
+    let (status, manual) = cron(&api, "rutracker/parse?maxtopics=1").await;
+    assert_eq!(status, 200);
+    assert!(manual.starts_with("549 - 0 - True\n"));
+    assert_eq!(cron(&api, "rutracker/parse?cat=22&page=1").await.0, 502);
+    assert_eq!(std::fs::read(ATOM_CURSOR).unwrap(), saved);
+
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert_eq!(status, 200);
+    let mut ids = crab_trackers_b::rutracker::categories::ids();
+    ids.rotate_left(184);
+    let expected: Vec<_> = ids.iter().map(|id| format!("{id} - 0 - True")).collect();
+    assert_eq!(body.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(next_forum(), "592");
+}
+
+#[tokio::test]
+async fn rutracker_bounds_slow_hourly_feeds_without_starving_the_tail() {
+    let _dir = TestDir::enter().await;
+    let malformed = Arc::new(AtomicBool::new(false));
+    let source = Router::new().route(
+        "/feeds/:file",
+        get({
+            let malformed = malformed.clone();
+            move |Path(file): Path<String>| async move {
+                // Select the response at arrival. Advancing the clock can cancel
+                // this request and start the next run before the handler returns.
+                let broken = malformed.swap(false, SeqCst);
+                // Advance only the simulated wait for this feed. Keep loopback I/O on real time.
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_millis(19_500)).await;
+                tokio::time::resume();
+                if broken {
+                    return "<feed>".to_owned();
+                }
+                empty_feed(file.strip_suffix(".atom").unwrap())
+            }
+        }),
+    );
+    let api = rutracker_feed(source).await;
+    let ids = crab_trackers_b::rutracker::categories::ids();
+    let mut visited = Vec::new();
+    for _ in 0..2 {
+        let started = tokio::time::Instant::now();
+        let (status, body) = cron(&api, "rutracker/parse").await;
+        assert_eq!(status, 200);
+        assert!(started.elapsed() < Duration::from_secs(46 * 60));
+        let mut lines = body.lines();
+        let pause = lines.next_back().unwrap();
+        assert!(pause.starts_with("Atom time budget reached"));
+        assert!(pause.ends_with(&format!("next forum={}", next_forum())));
+        let before = visited.len();
+        for line in lines {
+            visited.push(line.strip_suffix(" - 0 - True").unwrap().to_owned());
+        }
+        assert!((137..=139).contains(&(visited.len() - before)));
+        assert_eq!(next_forum(), ids[visited.len() % ids.len()]);
+        assert_eq!(
+            parse_status::snapshot()["rutracker"].consecutive_failures,
+            0
+        );
+    }
+    let expected: Vec<_> = ids.iter().copied().cycle().take(visited.len()).collect();
+    assert_eq!(visited, expected);
+
+    // A scheduled pause must not hide a genuine failure earlier in the run.
+    let first = next_forum();
+    malformed.store(true, SeqCst);
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert!(body.starts_with(&format!("{first} - 0 - False\n")));
+    assert_eq!(status, 502);
+    assert!(body.contains("Atom time budget reached"));
+}
+
+#[tokio::test]
+async fn rutracker_respects_source_pauses_and_recovers_from_a_stale_atom_cursor() {
+    let _dir = TestDir::enter().await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let source = Router::new().route(
+        "/feeds/:file",
+        get({
+            let reads = reads.clone();
+            move |Path(file): Path<String>| async move {
+                reads.fetch_add(1, SeqCst);
+                if file == "22.atom" {
+                    return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "120")])
+                        .into_response();
+                }
+                empty_feed(file.strip_suffix(".atom").unwrap()).into_response()
+            }
+        }),
+    );
+    let api = rutracker_feed(source).await;
+    std::fs::write(ATOM_CURSOR, "{").unwrap();
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert_eq!(status, 503);
+    assert!(body.starts_with("549 - 0 - True\n22 - 0 - deferred"));
+    assert_eq!(next_forum(), "22");
+    assert_eq!(cron(&api, "rutracker/parse").await.0, 503);
+    assert_eq!(reads.load(SeqCst), 2);
+    assert_eq!(next_forum(), "22");
+
+    let new_source = Router::new()
+        .route("/feeds/549.atom", get(|| async { empty_feed("549") }))
+        .fallback(|| async { StatusCode::BAD_GATEWAY });
+    let api = rutracker_feed(new_source).await;
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert_eq!(status, 502);
+    assert_eq!(body, "549 - 0 - True\n22 - 0 - False\n");
+    assert_eq!(next_forum(), "22");
+
+    // Retry once at the front. A persistently unavailable forum must not
+    // keep the other feeds out of the rotation.
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert_eq!(status, 502);
+    assert_eq!(body, "22 - 0 - False\n");
+    assert_eq!(next_forum(), "1666");
+}
+
+#[tokio::test]
+async fn rutracker_reports_an_unwritable_atom_cursor_without_discarding_feeds() {
+    let _dir = TestDir::enter().await;
+    std::fs::create_dir(ATOM_CURSOR).unwrap();
+    let source = Router::new()
+        .route("/feeds/549.atom", get(|| async { empty_feed("549") }))
+        .route("/feeds/22.atom", get(|| async { empty_feed("22") }))
+        .fallback(|| async { StatusCode::BAD_GATEWAY });
+    let api = rutracker_feed(source).await;
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert_eq!(status, 500);
+    assert!(body.contains("549 - 0 - True"));
+    assert!(body.contains("22 - 0 - True"));
+    assert_eq!(body.matches("error: could not save Atom cursor").count(), 1);
 }
 
 #[tokio::test]
