@@ -41,7 +41,7 @@ pub struct TorrentRow {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    pub size: f64,
+    pub size: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sizeName: Option<String>,
     #[serde(with = "time::net")]
@@ -253,7 +253,7 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
                 None
             },
             title: opt(&i.title),
-            size: i.size,
+            size: i.size as i64,
             sizeName: opt(&i.sizeName),
             createTime: i.createTime,
             updateTime: i.updateTime,
