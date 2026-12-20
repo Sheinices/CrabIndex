@@ -24,7 +24,8 @@ const SIZE_RE: &str = r"(?is)Размер:\s*<b>([0-9.,]+)&nbsp;(КБ|МБ|ГБ|
 const ADDED_RE: &str = r"(?is)Добавлен:\s*<b>\s*<span[^>]*>([^<]+)</span>";
 const SEED_RE: &str = r#"(?is)Сидеров:\s*<span class="seed">\s*<b>(\d+)</b>"#;
 const LEECH_RE: &str = r#"(?is)Личеров:\s*<span class="leech">\s*<b>(\d+)</b>"#;
-const TAG_RE: &str = r"^\[(\w+)\]\s*";
+// Only the first tag names the category. Additional tags may contain symbols.
+const TAG_RE: &str = r"^\[(\w+)\]\s*(?:\[[^\[\]]+\]\s*)*";
 const YEAR_RE: &str = r"\[(\d{4})";
 const RU_DATE_RE: &str = r"^(\d{1,2})\s+([А-Яа-яЁё]+)\s+(\d{4})(?:,\s*(\d{2}):(\d{2}))?";
 const STRIP_TAGS_RE: &str = r"<[^>]+>";

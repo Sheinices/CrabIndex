@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Fill missing Atom metadata from one listing per forum. The hourly feed
-//! commits first, so an unavailable forum cannot hold up other feeds.
+//! Complete Atom metadata after committing the feed. Listings and individual
+//! size retries share one time and request budget.
+
+mod sizes;
+
+pub use sizes::SizeBackfill;
 
 use chrono::{DateTime, Utc};
 use crab_core::config::TrackerSettings;
@@ -18,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{forum, parser, TRACKER_NAME};
 
-const MAX_FORUMS: usize = 32;
+const MAX_REQUESTS: usize = 32;
 const BUDGET: Duration = Duration::from_secs(300);
 const RETRY_DELAY: Duration = Duration::from_secs(6 * 3600);
 
@@ -33,8 +37,10 @@ struct Visit {
 }
 
 struct Target {
+    id: i32,
     key: String,
     hash: String,
+    missing_size: bool,
 }
 
 struct Forum {
@@ -60,8 +66,10 @@ impl Batch {
         forum.topics.insert(
             stored.url.clone(),
             Target {
+                id: fdb::torrent_id_from_url(TRACKER_NAME, &stored.url),
                 key: fdb::key_db(&stored.name, &stored.originalname),
                 hash,
+                missing_size: stored.size <= 0.0,
             },
         );
     }
@@ -81,40 +89,55 @@ impl Batch {
         }
         // New and never-visited forums come first. For retries, rotate the
         // oldest visit to the front so a fixed request budget cannot starve it.
-        pending.sort_by_key(|(previous, _, forum)| (*previous, Reverse(forum.newest)));
+        pending.sort_by_key(|(previous, _, forum)| {
+            let missing = forum.topics.values().any(|target| target.missing_size);
+            (*previous, !missing, Reverse(forum.newest))
+        });
         pending
             .into_iter()
-            .take(MAX_FORUMS)
+            .take(MAX_REQUESTS)
             .map(|(_, cat, forum)| (cat, forum))
             .collect()
     }
 
-    pub async fn refresh(self, settings: &TrackerSettings, ct: &CancellationToken) {
+    pub async fn refresh(
+        self,
+        settings: &TrackerSettings,
+        ct: &CancellationToken,
+        scheduled: bool,
+        allow_html: bool,
+    ) {
         let host = settings.rq_host();
+        let mut queue = sizes::Queue::load(settings, scheduled);
+        for forum in self.forums.values() {
+            queue.observe(forum);
+        }
+        if scheduled {
+            queue.include_backfill();
+            queue.save();
+        }
+        if !allow_html || ct.is_cancelled() {
+            return;
+        }
         let forums = self.pending(&host);
-        if forums.is_empty() {
+        if forums.is_empty() && queue.len() == 0 {
             return;
         }
         let mut attempted = 0;
         let mut enriched = 0;
         let mut failed = 0;
+        let mut requests = 0;
+        let mut filled = 0;
         let req = Req::new().useproxy(settings.useproxy).cancel(ct);
         let work = async {
             let mut consecutive_failures = 0;
             for (cat, forum) in forums {
-                if ct.is_cancelled() || forum::retry_at(&host).is_some() {
+                if attempted >= MAX_REQUESTS - queue.reserve() {
                     break;
                 }
-                if trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct)
-                    .await
-                    .is_err()
-                {
-                    break;
+                if !allow_request(settings, &host, ct).await {
+                    return;
                 }
-                if forum::retry_at(&host).is_some() {
-                    break;
-                }
-                trackers::note_request(TRACKER_NAME);
                 attempted += 1;
                 let url = format!("{host}/forum/viewforum.php?f={cat}");
                 let html = forum::get(&host, &url, &req).await;
@@ -125,11 +148,12 @@ impl Batch {
                     failed += 1;
                     consecutive_failures += 1;
                     if consecutive_failures >= 2 {
-                        break;
+                        return;
                     }
                     continue;
                 };
                 consecutive_failures = 0;
+                queue.listed(&forum);
                 let mut retry = list.unreadable > 0;
                 for row in list.torrents {
                     if ct.is_cancelled() {
@@ -138,9 +162,14 @@ impl Batch {
                     let Some(target) = forum.topics.get(&row.torrent.url) else {
                         continue;
                     };
-                    match update(target, row) {
-                        Some(true) => enriched += 1,
-                        Some(false) => {}
+                    let sized = fdb::size_from_name(&row.torrent.sizeName) > 0;
+                    match update(&target.key, &target.hash, row) {
+                        Some(changed) => {
+                            enriched += usize::from(changed);
+                            if sized {
+                                queue.resolved(target.id);
+                            }
+                        }
                         None => retry = true,
                     }
                 }
@@ -157,64 +186,81 @@ impl Batch {
                     );
                 }
             }
+            queue
+                .fill(
+                    settings,
+                    ct,
+                    &req,
+                    MAX_REQUESTS - attempted,
+                    &mut requests,
+                    &mut filled,
+                )
+                .await;
         };
         let timed_out = tokio::time::timeout(BUDGET, work).await.is_err();
+        if scheduled {
+            queue.save();
+        }
         parser_log::write(
             TRACKER_NAME,
             format!(
                 "Atom metadata: {enriched} topics enriched, {attempted} forums requested, \
-                 {failed} incomplete, timeout={timed_out}"
+                 {failed} incomplete, timeout={timed_out}, sizeRequests={requests}, \
+                 sizesFilled={filled}, sizesPending={}",
+                queue.len()
             ),
         );
     }
 }
 
-/// Only update the exact revision we just indexed. The archive can finish
-/// another write while the listing is in flight.
-fn update(target: &Target, row: parser::ListedTopic) -> Option<bool> {
-    let shard = fdb::open_write(&target.key)?;
-    let now = time::now();
-    let changed = shard.modify(|rows| {
-        let Some(stored) = rows.get_mut(&row.torrent.url) else {
-            return false;
-        };
-        if parser::infohash(&stored.magnet).as_ref() != Some(&target.hash) {
-            return false;
-        }
-        let size = &row.torrent.sizeName;
-        let new_size = !size.is_empty() && (stored.size <= 0.0 || size != &stored.sizeName);
-        let sid = row.seeders.unwrap_or(stored.sid);
-        let pir = row.leechers.unwrap_or(stored.pir);
-        if !new_size && (sid, pir) == (stored.sid, stored.pir) {
-            return false;
-        }
-        if new_size {
-            stored.sizeName.clone_from(size);
-            stored.size = fdb::size_from_name(size) as f64;
-        }
-        if stored.sid == 0 && sid >= 2 && stored.ffprobe_tryingdata >= conf().tracksatempt {
-            stored.ffprobe_tryingdata = 0;
-        }
-        stored.sid = sid;
-        stored.pir = pir;
-        stored.checkTime = now;
-        stored.updateTime = now;
-        true
-    });
-    if changed {
-        if !shard.save_now() {
-            return None;
-        }
-        shard.with_db(|rows| {
-            if rows
-                .get(&row.torrent.url)
-                .is_some_and(|t| t.updateTime == now)
-            {
-                fdb::set_shard(&target.key, time::now());
-            }
-        });
+async fn allow_request(settings: &TrackerSettings, host: &str, ct: &CancellationToken) -> bool {
+    if ct.is_cancelled() || forum::retry_at(host).is_some() {
+        return false;
     }
-    Some(changed)
+    if trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct)
+        .await
+        .is_err()
+        || ct.is_cancelled()
+        || forum::retry_at(host).is_some()
+    {
+        return false;
+    }
+    trackers::note_request(TRACKER_NAME);
+    true
+}
+
+/// Check the revision again under the shard lock. The archive may have
+/// completed another write while the HTTP request was in flight.
+fn update(key: &str, hash: &str, row: parser::ListedTopic) -> Option<bool> {
+    let shard = fdb::open_write(key)?;
+    let size = &row.torrent.sizeName;
+    let bytes = fdb::size_from_name(size);
+    shard
+        .update_metadata(TRACKER_NAME, &row.torrent.url, |stored| {
+            if parser::infohash(&stored.magnet).as_deref() != Some(hash) {
+                return false;
+            }
+            let from_topic = !row.torrent.magnet.is_empty();
+            let new_size =
+                bytes > 0 && (stored.size <= 0.0 || (!from_topic && size != &stored.sizeName));
+            let sid = row.seeders.unwrap_or(stored.sid);
+            let pir = row.leechers.unwrap_or(stored.pir);
+            if !new_size && (sid, pir) == (stored.sid, stored.pir) {
+                return false;
+            }
+            if new_size {
+                stored.sizeName.clone_from(size);
+                stored.size = bytes as f64;
+            }
+            if stored.sid == 0 && sid >= 2 && stored.ffprobe_tryingdata >= conf().tracksatempt {
+                stored.ffprobe_tryingdata = 0;
+            }
+            stored.sid = sid;
+            stored.pir = pir;
+            stored.checkTime = time::now();
+            true
+        })
+        .ok()
 }
 
 #[cfg(test)]
@@ -225,7 +271,7 @@ mod tests {
     fn the_budget_goes_to_the_newest_eligible_forums_first() {
         let now = Utc::now();
         let mut batch = Batch::default();
-        for number in 0..MAX_FORUMS + 2 {
+        for number in 0..MAX_REQUESTS + 2 {
             batch.forums.insert(
                 format!("test-{number}"),
                 Forum {
@@ -245,7 +291,7 @@ mod tests {
         );
         let pending = batch.pending(host);
         VISITS.lock().remove("test-0");
-        assert_eq!(pending.len(), MAX_FORUMS);
+        assert_eq!(pending.len(), MAX_REQUESTS);
         for (index, (cat, _)) in pending.iter().enumerate() {
             assert_eq!(cat, &format!("test-{}", index + 1));
         }

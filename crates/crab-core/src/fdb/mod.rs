@@ -16,6 +16,7 @@
 //! ```
 
 mod details;
+mod duplicates;
 pub mod first_seen;
 pub mod id_index;
 mod jsonstream;
@@ -24,6 +25,7 @@ pub mod pace;
 mod url_ids;
 
 pub use details::{all_voices, rus_voices, size_from_name, ukr_voices, update_full_details};
+pub use duplicates::dedupe_ids;
 pub use jsonstream::{read_gz_json, write_gz_json};
 pub use master::*;
 pub use url_ids::{register_id_extractor, torrent_id_from_url, IdExtractor};
@@ -203,6 +205,40 @@ impl FileDb {
         changed
     }
 
+    /// Commit a metadata-only change to one existing URL. A failed write must
+    /// leave both the cache and the sync cursor at the previous revision.
+    pub fn update_metadata(
+        &self,
+        tracker: &str,
+        url: &str,
+        update: impl FnOnce(&mut TorrentDetails) -> bool,
+    ) -> std::io::Result<bool> {
+        let _guard = id_index::write_guard(torrent_id_from_url(tracker, url));
+        let mut state = self.inner.lock();
+        let Some(row) = state
+            .db
+            .get_mut(url)
+            .filter(|row| row.trackerName.eq_ignore_ascii_case(tracker))
+        else {
+            return Ok(false);
+        };
+        let mut candidate = row.clone();
+        if !update(&mut candidate) {
+            return Ok(false);
+        }
+        let now = time::now();
+        candidate.updateTime = now;
+        let previous = std::mem::replace(row, candidate);
+        if let Err(error) = jsonstream::try_write_gz_json(&path_db(&self.key), &state.db) {
+            state.db.insert(url.to_owned(), previous);
+            return Err(error);
+        }
+        state.savechanges = false;
+        note_stats_change(&self.key);
+        set_shard(&self.key, now);
+        Ok(true)
+    }
+
     pub fn mark_changed(&self) {
         self.inner.lock().savechanges = true;
     }
@@ -251,10 +287,14 @@ impl FileDb {
     }
 
     pub(crate) fn upsert(&self, torrent: &TorrentDetails, merge: Option<MergeExisting>) -> bool {
+        let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
+        let _guard = id_index::write_guard(id);
         let mut migrate: Option<(TorrentDetails, String, bool)> = None;
         {
             let mut g = self.inner.lock();
-            add_or_update_core(&self.key, &mut g, torrent, &mut migrate, merge);
+            if !add_or_update_core(&self.key, &mut g, torrent, &mut migrate, merge) {
+                return false;
+            }
         }
         let mut final_key = self.key.clone();
         if let Some((t, new_key, now_empty)) = migrate {
@@ -268,7 +308,6 @@ impl FileDb {
         }
         // The same torrent (tracker + numeric id) may already sit in another bucket under an
         // older name: the newest row wins, the old copy goes (outside this shard's lock).
-        let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
         let previous =
             id_index::lookup(&torrent.trackerName, id).filter(|k| k.as_ref() != final_key);
         // Commit before deleting the old copy or acknowledging a partial feed row.
@@ -284,112 +323,62 @@ impl FileDb {
     }
 }
 
-/// Resolve duplicates the index scan found ([`id_index::build`]): for each `(tracker, id)` keep
-/// the row with the newest `updateTime` (a row with a magnet beats one without) and drop the
-/// other copies. Returns the number of rows removed.
-pub fn dedupe_ids(dups: &[id_index::Duplicate]) -> usize {
-    let mut removed = 0usize;
-    for d in dups {
-        // (bucket, url, has magnet, updateTime) of every copy
-        let mut copies: Vec<(Arc<str>, String, bool, chrono::DateTime<chrono::Utc>)> = Vec::new();
-        for key in &d.keys {
-            for (url, t) in open_read(key, false, false) {
-                if t.trackerName.eq_ignore_ascii_case(&d.tracker)
-                    && torrent_id_from_url(&d.tracker, &url) == d.id
-                {
-                    copies.push((key.clone(), url, !is_blank(&t.magnet), t.updateTime));
-                }
-            }
-        }
-        if copies.len() < 2 {
-            continue;
-        }
-        copies.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
-        let keep_key = copies[0].0.clone();
-        let mut per_key: std::collections::HashMap<Arc<str>, Vec<String>> =
-            std::collections::HashMap::new();
-        for (k, u, _, _) in copies.into_iter().skip(1) {
-            per_key.entry(k).or_default().push(u);
-        }
-        for (k, urls) in per_key {
-            removed += remove_urls(&k, &urls);
-        }
-        id_index::record(&d.tracker, d.id, &keep_key);
-    }
-    if removed > 0 {
-        save_changes_to_file();
-    }
-    removed
-}
-
-/// Drop the given urls from bucket `key`; the bucket is re-stamped (or persisted empty and
-/// dropped from masterDb) exactly like [`remove_by_id`], so sync clients follow.
-pub fn remove_urls(key: &str, urls: &[String]) -> usize {
-    if key.is_empty() || urls.is_empty() || !MASTER_DB.contains_key(key) {
-        return 0;
-    }
-    let Some(w) = open_write(key) else {
-        return 0;
-    };
-    let mut removed = 0usize;
-    let mut now_empty = false;
-    w.modify(|db| {
-        for u in urls {
-            if db.shift_remove(u).is_some() {
-                removed += 1;
-            }
-        }
-        now_empty = db.is_empty();
-        removed > 0
-    });
-    if removed > 0 {
-        if now_empty {
-            w.save_now();
-            remove_key_from_master_db(key);
-        } else {
-            set_shard(key, time::now());
-        }
-    }
-    removed
-}
-
-/// Drop every row of `tracker` with torrent id `id` from bucket `key` (another bucket now holds
-/// the torrent). The bucket is re-stamped so sync clients receive it and prune the same rows.
-pub fn remove_by_id(key: &str, tracker: &str, id: i32) -> usize {
+/// Remove a copy only after the remaining rows are committed, including an
+/// empty shard. Keep the original order and sync cursor on a failed write.
+fn remove_from_shard(key: &str, select: impl FnOnce(&ShardMap) -> Vec<String>) -> usize {
     if key.is_empty() || !MASTER_DB.contains_key(key) {
         return 0;
     }
-    let Some(w) = open_write(key) else {
+    let Some(shard) = open_write(key) else {
         return 0;
     };
-    let mut removed = 0usize;
-    let mut now_empty = false;
-    w.modify(|db| {
-        let urls: Vec<String> = db
-            .iter()
-            .filter(|(u, t)| {
-                t.trackerName.eq_ignore_ascii_case(tracker) && torrent_id_from_url(tracker, u) == id
-            })
-            .map(|(u, _)| u.clone())
-            .collect();
-        for u in &urls {
-            db.shift_remove(u);
-        }
-        removed = urls.len();
-        now_empty = db.is_empty();
-        removed > 0
-    });
-    if removed > 0 {
-        if now_empty {
-            // an empty shard is never written by the guard: persist it so the stale file
-            // does not resurrect the row on the next read
-            w.save_now();
-            remove_key_from_master_db(key);
-        } else {
-            set_shard(key, time::now());
-        }
+    let mut state = shard.inner.lock();
+    let urls = select(&state.db);
+    let removed: Vec<_> = urls
+        .iter()
+        .filter_map(|url| state.db.shift_remove_full(url))
+        .collect();
+    if removed.is_empty() {
+        return 0;
     }
-    removed
+
+    if let Err(error) = jsonstream::try_write_gz_json(&path_db(key), &state.db) {
+        for (index, url, row) in removed.into_iter().rev() {
+            state.db.shift_insert(index, url, row);
+        }
+        log::warn(cat::FDB, format!("Could not persist row removal: {error}"));
+        return 0;
+    }
+    state.savechanges = false;
+    if state.db.is_empty() {
+        remove_key_from_master_db(key);
+    } else {
+        note_stats_change(key);
+        set_shard(key, time::now());
+    }
+    removed.len()
+}
+
+/// Drop the given URLs and update the shard timestamp for sync clients.
+pub fn remove_urls(key: &str, urls: &[String]) -> usize {
+    if urls.is_empty() {
+        return 0;
+    }
+    remove_from_shard(key, |_| urls.to_vec())
+}
+
+/// Drop every row of `tracker` with torrent ID `id` after a move to another bucket.
+pub fn remove_by_id(key: &str, tracker: &str, id: i32) -> usize {
+    let _guard = id_index::write_guard(id);
+    remove_from_shard(key, |db| {
+        db.iter()
+            .filter(|(url, row)| {
+                row.trackerName.eq_ignore_ascii_case(tracker)
+                    && torrent_id_from_url(tracker, url) == id
+            })
+            .map(|(url, _)| url.clone())
+            .collect()
+    })
 }
 
 fn upt(
@@ -478,7 +467,7 @@ fn add_or_update_core(
     torrent: &TorrentDetails,
     migrate: &mut Option<(TorrentDetails, String, bool)>,
     merge: Option<MergeExisting>,
-) {
+) -> bool {
     let mut found_by_id = false;
     let mut existing: Option<TorrentDetails> = st.db.get(&torrent.url).cloned();
 
@@ -550,6 +539,16 @@ fn add_or_update_core(
         if !is_blank(&torrent.magnet) && torrent.magnet != t.magnet {
             let old = magnet_infohash(&t.magnet);
             rehashed = old.is_some() && old != magnet_infohash(&torrent.magnet);
+            // A replacement in the same topic invalidates the old size even
+            // when the new Atom row supplies no size of its own.
+            if t.trackerName.eq_ignore_ascii_case("rutracker")
+                && is_blank(&torrent.sizeName)
+                && crate::util::magnet_xt_hash(&torrent.magnet)
+                    != crate::util::magnet_xt_hash(&t.magnet)
+            {
+                t.sizeName.clear();
+                t.size = 0.0;
+            }
             t.ffprobe_tryingdata = 0;
             t.ffprobe = None;
             t.magnet = torrent.magnet.clone();
@@ -661,7 +660,7 @@ fn add_or_update_core(
                 st.savechanges = true;
                 let now_empty = st.db.is_empty();
                 *migrate = Some((t, new_key, now_empty));
-                return;
+                return true;
             }
         }
 
@@ -673,7 +672,8 @@ fn add_or_update_core(
         }
     } else {
         if is_blank(&torrent.magnet) || torrent.types.is_empty() {
-            return;
+            // A rejected destination cannot replace the indexed source row.
+            return false;
         }
 
         let mut name = if !torrent.name.is_empty() {
@@ -742,6 +742,7 @@ fn add_or_update_core(
         drop_bare_lostfilm(st, &t);
         st.db.entry(t.url.clone()).or_insert(t);
     }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -925,18 +926,12 @@ pub fn upsert_partial_with<R>(
 ) -> Option<R> {
     let key = key_db(&torrent.name, &torrent.originalname);
     let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
+    let _guard = id_index::write_guard(id);
     if let Some(previous) = id_index::lookup(&torrent.trackerName, id).filter(|k| **k != key) {
         let shard = open_write(&previous)?;
-        shard.with_db(|rows| {
-            if let Some(stored) = rows.get(&torrent.url).or_else(|| {
-                rows.values().find(|r| {
-                    r.trackerName == torrent.trackerName
-                        && torrent_id_from_url(&r.trackerName, &r.url) == id
-                })
-            }) {
-                merge(&mut torrent, stored);
-            }
-        });
+        if let Some(stored) = shard.with_db(|rows| by_url_or_id(rows, &torrent)) {
+            merge(&mut torrent, &stored);
+        }
     }
     let shard = open_write(&key)?;
     if !shard.upsert(&torrent, Some(merge)) {

@@ -114,7 +114,16 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
 pub fn embedded_magnet(block: &str) -> Option<String> {
     let href = crate::rx::group_i(block, r#"((?:magnet:\?)[^"'<>\s]+)"#, 1);
     let href = html_decode(&href);
-    let url = url::Url::parse(&href).ok()?;
+    let hash = magnet_xt_hash(&href)?;
+    Some(format!("magnet:?xt=urn:btih:{hash}"))
+}
+
+/// Only a complete xt parameter identifies a revision. Text in dn or tr is not a hash.
+pub fn magnet_xt_hash(magnet: &str) -> Option<String> {
+    let url = url::Url::parse(magnet).ok()?;
+    if url.scheme() != "magnet" {
+        return None;
+    }
     url.query_pairs().find_map(|(name, value)| {
         if name != "xt" || !value.to_ascii_lowercase().starts_with("urn:btih:") {
             return None;
@@ -123,8 +132,7 @@ pub fn embedded_magnet(block: &str) -> Option<String> {
         if !matches!(token.len(), 32 | 40) || !token.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return None;
         }
-        let hash = magnet_infohash(&value)?;
-        Some(format!("magnet:?xt=urn:btih:{hash}"))
+        magnet_infohash(&value)
     })
 }
 

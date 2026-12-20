@@ -37,24 +37,22 @@ pub fn size_from_name(size_name: &str) -> i64 {
         return 0;
     }
     let size_name = size_name.replace("&nbsp;", " ").replace('\u{a0}', " ");
-    let g = rx::groups_i(&size_name, r"([0-9\.,]+)\s*(Mb|МБ|GB|ГБ|TB|ТБ)");
-    if g[2].is_empty() {
-        return 0;
-    }
-    let Ok(mut size) = g[1].replace(',', ".").parse::<f64>() else {
+    let g = rx::groups_i(
+        &size_name,
+        r"([0-9.,]+)\s*(MB|МБ|GB|ГБ|TB|ТБ|(?:KB|КБ|B|Б)\b)",
+    );
+    let Ok(size) = g[1].replace(',', ".").parse::<f64>() else {
         return 0;
     };
-    if size == 0.0 {
-        return 0;
-    }
-    let unit = g[2].to_lowercase();
-    if unit == "gb" || unit == "гб" {
-        size *= 1024.0;
-    }
-    if unit == "tb" || unit == "тб" {
-        size *= 1_048_576.0;
-    }
-    (size * 1_048_576.0) as i64
+    let bytes_per_unit: i64 = match g[2].to_lowercase().as_str() {
+        "b" | "б" => 1,
+        "kb" | "кб" => 1024,
+        "mb" | "мб" => 1024 * 1024,
+        "gb" | "гб" => 1024 * 1024 * 1024,
+        "tb" | "тб" => 1024 * 1024 * 1024 * 1024,
+        _ => return 0,
+    };
+    (size * bytes_per_unit as f64) as i64
 }
 
 const DUB_RE: &str = "( |x)(d|dub|дб|дуб|дубляж)(,| )";
@@ -224,6 +222,15 @@ mod tests {
         assert_eq!(size_from_name("1,5 ТБ"), 1649267441664);
         assert_eq!(size_from_name(""), 0);
         assert_eq!(size_from_name("нет"), 0);
+    }
+
+    #[test]
+    fn small_attachment_sizes_survive_the_filedb_update() {
+        assert_eq!(size_from_name(&crate::util::format_bytes(12)), 12);
+        assert_eq!(size_from_name(&crate::util::format_bytes(2048)), 2048);
+        assert_eq!(size_from_name("1,5&nbsp;КБ"), 1536);
+        assert_eq!(size_from_name("42 Б"), 42);
+        assert_eq!(size_from_name("1080 BDRip"), 0);
     }
 
     #[test]

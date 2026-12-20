@@ -4,7 +4,7 @@
 
 use std::fmt::Display;
 use std::future::Future;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use parking_lot::Mutex;
@@ -58,19 +58,55 @@ where
     R: Into<PageRead>,
     E: Display,
 {
+    parse_categories_with_cursor(tracker, lock, page, categories, success_suffix, None, read).await
+}
+
+/// Opt in to a time-limited rotation on page zero. Other pages and the archive
+/// never consume or move the scheduled run's cursor.
+pub async fn parse_categories_with_cursor<F, Fut, E, R>(
+    tracker: &'static str,
+    lock: &ParseLock,
+    page: i32,
+    categories: impl IntoIterator<Item = &'static str>,
+    success_suffix: &str,
+    schedule: Option<(cycle::ForumCursor, Duration)>,
+    read: F,
+) -> (StatusCode, String)
+where
+    F: Fn(String, i32, CancellationToken) -> Fut,
+    Fut: Future<Output = Result<R, E>>,
+    R: Into<PageRead>,
+    E: Display,
+{
     let mut status = StatusCode::OK;
     let body = trackers::run_parse(tracker, lock, || async {
         let start = Instant::now();
         let ct = trackers::app_stopping();
-        let categories: Vec<_> = categories.into_iter().collect();
+        let mut categories: Vec<_> = categories.into_iter().collect();
+        let rotation = schedule.filter(|_| page == 0).map(|(cursor, budget)| {
+            cursor.resume(&mut categories);
+            (cursor, tokio::time::Instant::now() + budget)
+        });
         let mut lines = String::new();
         let mut succeeded = 0;
         parser_log::write(tracker, format!("Starting parse page={page}"));
-        for cat in &categories {
-            match read((*cat).to_owned(), page, ct.clone())
-                .await
-                .map(Into::into)
-            {
+        for (index, &cat) in categories.iter().enumerate() {
+            let request = read(cat.to_owned(), page, ct.clone());
+            let result = if let Some((_, deadline)) = &rotation {
+                let Ok(result) = tokio::time::timeout_at(*deadline, request).await else {
+                    let line = format!(
+                        "Parse paused: time budget reached after {index}/{} categories, next forum={cat}",
+                        categories.len()
+                    );
+                    parser_log::write(tracker, &line);
+                    lines.push_str(&format!("{line}\n"));
+                    return lines;
+                };
+                result
+            } else {
+                request.await
+            };
+            match result.map(Into::into) {
                 Ok(PageRead::Success) => {
                     succeeded += 1;
                     lines.push_str(&format!("{cat} - {page}{success_suffix}\n"));
@@ -89,6 +125,17 @@ where
                     let line = format!("{cat} - {page} / {error}");
                     parser_log::write(tracker, &line);
                     lines.push_str(&format!("{line}\n"));
+                    break;
+                }
+            }
+            // Commit before awaiting another page. A cancelled request or a
+            // source pause leaves the interrupted category first for next time.
+            if let Some((cursor, _)) = &rotation {
+                let next = categories[(index + 1) % categories.len()];
+                if let Err(error) = cursor.advance(next) {
+                    status = StatusCode::INTERNAL_SERVER_ERROR;
+                    parser_log::write(tracker, format!("Saving forum cursor failed: {error}"));
+                    lines.push_str("error: could not save forum cursor\n");
                     break;
                 }
             }

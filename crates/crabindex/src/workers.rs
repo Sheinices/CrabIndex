@@ -29,6 +29,28 @@ pub fn spawn_fastdb_refresh(ct: CancellationToken) {
     });
 }
 
+fn rebuild_id_index() {
+    let started = std::time::Instant::now();
+    let mut sizes = crab_trackers_b::rutracker::SizeBackfill::default();
+    let (n, duplicates) = crab_core::fdb::id_index::build_with(|id, row| sizes.observe(id, row));
+    log::info(
+        cat::FDB,
+        format!(
+            "id index: {n} rows in {:.0}s, duplicate ids {}",
+            started.elapsed().as_secs_f64(),
+            duplicates.len()
+        ),
+    );
+    if !duplicates.is_empty() {
+        let removed = crab_core::fdb::dedupe_ids(&duplicates);
+        log::info(
+            cat::FDB,
+            format!("id index: removed {removed} duplicate rows"),
+        );
+    }
+    sizes.publish(&duplicates);
+}
+
 /// Global (tracker, id) → bucket index: first scan 30 s after start, then rebuilt daily to
 /// drop entries of rows that migrations removed.
 pub fn spawn_id_index(ct: CancellationToken) {
@@ -38,28 +60,8 @@ pub fn spawn_id_index(ct: CancellationToken) {
             _ = tokio::time::sleep(Duration::from_secs(30)) => {}
         }
         loop {
-            let started = std::time::Instant::now();
-            let (n, dups) = tokio::task::spawn_blocking(crab_core::fdb::id_index::build)
-                .await
-                .unwrap_or((0, Vec::new()));
-            log::info(
-                cat::FDB,
-                format!(
-                    "id index: {n} rows in {:.0}s, duplicate ids {}",
-                    started.elapsed().as_secs_f64(),
-                    dups.len()
-                ),
-            );
-            if !dups.is_empty() {
-                // copies written while the index was not ready yet: newest row wins
-                let removed =
-                    tokio::task::spawn_blocking(move || crab_core::fdb::dedupe_ids(&dups))
-                        .await
-                        .unwrap_or(0);
-                log::info(
-                    cat::FDB,
-                    format!("id index: removed {removed} duplicate rows"),
-                );
+            if let Err(error) = tokio::task::spawn_blocking(rebuild_id_index).await {
+                log::error(cat::FDB, format!("id index maintenance failed: {error}"));
             }
             tokio::select! {
                 _ = ct.cancelled() => break,

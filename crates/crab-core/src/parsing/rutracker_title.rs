@@ -346,12 +346,26 @@ fn parse_serial_title(title: &str) -> Names {
 }
 
 fn parse_non_standard_title(title: &str) -> Names {
-    let name = rx::group(title, r"^([^/\(\[]+) ", 1);
-    let relased = rx::group(title, r" \[([0-9]{4})(,|-) ", 1)
+    // Keep slashes inside a sports season (2025/26), just as parse_generic does.
+    let head = rx::replace_i(title, r"(?:\s+/|/\s+|/(?:сезон|серии)|[\[(|]).*$", "");
+    let mut name = head.trim().to_owned();
+    let relased = rx::group(title, r"\[\s*([0-9]{4})\b", 1)
         .parse()
         .unwrap_or(0);
-    let skip = rx::is_match_i(&name, "(Сезон|Серии)");
-    (Some(name), None, relased, skip)
+    if rx::is_match_i(&name, r"\b(?:сезон\w*|серии)\b") {
+        // In "3 сезон: 14 выпуск" the number after the colon is the episode.
+        // Strip the entire suffix before the generic "Сезон: 14" rule can run.
+        let stem = rx::replace_i(
+            &name,
+            r"(?:^|\s)(?:\d+\s+сезон\s*:\s*\d+\s+(?:выпуск|серия|эпизод)|серии\s*:?\s*\d+)\b.*$",
+            "",
+        );
+        name = strip_season(stem.trim_end_matches([' ', '.', ',', ':', '-', '–']));
+        if name.is_empty() {
+            return (None, None, 0, true);
+        }
+    }
+    (Some(name), None, relased, false)
 }
 
 #[cfg(test)]
