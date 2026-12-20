@@ -44,6 +44,8 @@ pub struct TorrentRow {
     pub size: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sizeName: Option<String>,
+    /// Same date as the Jackett `PublishDate`: when this infohash was first seen, or the
+    /// topic date for rows not stamped yet.
     #[serde(with = "time::net")]
     pub createTime: DateTime<Utc>,
     #[serde(with = "time::net")]
@@ -208,7 +210,9 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
                 .partial_cmp(&a.size)
                 .unwrap_or(std::cmp::Ordering::Equal)
         }),
-        "create" => rows.sort_by(|a, b| b.createTime.cmp(&a.createTime)),
+        "create" => {
+            rows.sort_by_key(|t| std::cmp::Reverse(t.first_seen_or_created()));
+        }
         "update" => rows.sort_by(|a, b| b.updateTime.cmp(&a.updateTime)),
         _ => {}
     }
@@ -255,7 +259,7 @@ pub async fn query_torrents(p: TorrentsQuery) -> Vec<TorrentRow> {
             title: opt(&i.title),
             size: i.size as i64,
             sizeName: opt(&i.sizeName),
-            createTime: i.createTime,
+            createTime: i.first_seen_or_created(),
             updateTime: i.updateTime,
             sid: i.sid,
             pir: i.pir,
@@ -342,8 +346,9 @@ pub fn query_qualitys_map(
                 }
                 md.types.extend(t.types.iter().cloned());
                 md.qualitys.insert(t.quality);
-                if md.createTime > t.createTime {
-                    md.createTime = t.createTime;
+                let created = t.first_seen_or_created();
+                if md.createTime > created {
+                    md.createTime = created;
                 }
                 if t.updateTime > md.updateTime {
                     md.updateTime = t.updateTime;
@@ -356,7 +361,7 @@ pub fn query_qualitys_map(
                         qualitys: IndexSet::from([t.quality]),
                         types: t.types.iter().cloned().collect(),
                         languages: langs.unwrap_or_default(),
-                        createTime: t.createTime,
+                        createTime: t.first_seen_or_created(),
                         updateTime: t.updateTime,
                     },
                 );

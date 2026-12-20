@@ -282,6 +282,11 @@ pub struct TorrentDetails {
     pub updateTime: DateTime<Utc>,
     #[serde(with = "time::net")]
     pub checkTime: DateTime<Utc>,
+    /// When the magnet's infohash was first seen - a copy of the answer of
+    /// [`crate::fdb::first_seen`], "no date" until stamped. Unlike `createTime` (the topic
+    /// date) it moves when the tracker replaces the torrent.
+    #[serde(with = "time::net", skip_serializing_if = "time::is_min")]
+    pub firstSeen: DateTime<Utc>,
     #[serde(
         deserialize_with = "de::string",
         skip_serializing_if = "String::is_empty"
@@ -352,6 +357,7 @@ impl Default for TorrentDetails {
             createTime: now,
             updateTime: now,
             checkTime: now,
+            firstSeen: time::min(),
             magnet: String::new(),
             name: String::new(),
             originalname: String::new(),
@@ -384,6 +390,15 @@ impl TorrentDetails {
             url: url.into(),
             title: title.into(),
             ..Default::default()
+        }
+    }
+
+    /// Age of the torrent itself: `firstSeen`, or the topic date for a row not stamped yet.
+    pub fn first_seen_or_created(&self) -> DateTime<Utc> {
+        if time::is_min(&self.firstSeen) {
+            self.createTime
+        } else {
+            self.firstSeen
         }
     }
 

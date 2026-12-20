@@ -16,6 +16,7 @@
 //! ```
 
 mod details;
+pub mod first_seen;
 pub mod id_index;
 mod jsonstream;
 mod master;
@@ -39,7 +40,7 @@ use std::sync::Arc;
 
 use crate::log::{self, cat};
 use crate::models::TorrentDetails;
-use crate::util::{is_blank, search_name, search_name_or_empty};
+use crate::util::{is_blank, magnet_infohash, search_name, search_name_or_empty};
 use crate::{conf, time};
 
 /// Shard contents: url → row (insertion ordered).
@@ -408,6 +409,40 @@ fn upt(
     }
 }
 
+/// Copy the infohash's first-seen time from the store into `t`, recording `candidate` when the
+/// hash is new to the store (`fresh`: the row or its hash is new, so "no date" means now). A
+/// time that arrives with the same magnet (sync, bucket migration) is the candidate instead.
+fn stamp_first_seen(
+    t: &mut TorrentDetails,
+    incoming: &TorrentDetails,
+    candidate: DateTime<Utc>,
+    fresh: bool,
+    st: &mut ShardState,
+) {
+    let carried = !time::is_min(&incoming.firstSeen)
+        && magnet_infohash(&incoming.magnet) == magnet_infohash(&t.magnet);
+    let candidate = if carried {
+        incoming.firstSeen
+    } else {
+        candidate
+    };
+    let seen = if time::is_min(&candidate) && !fresh {
+        None
+    } else {
+        first_seen::resolve(&t.magnet, candidate)
+    };
+    let seen = match seen {
+        Some(seen) => seen,
+        // the old hash's time must not outlive it
+        None if fresh => time::min(),
+        None => return,
+    };
+    if seen != t.firstSeen {
+        t.firstSeen = seen;
+        st.savechanges = true;
+    }
+}
+
 fn is_lostfilm(t: &str) -> bool {
     t.eq_ignore_ascii_case("lostfilm")
 }
@@ -504,16 +539,31 @@ fn add_or_update_core(
             upt(&mut t, st, &mut update_full, true, true);
         }
 
-        if !time::is_min(&torrent.createTime) && torrent.createTime > t.createTime {
+        // the tracker itself reports a newer date (it does stamp re-uploads)
+        let redated = !time::is_min(&torrent.createTime) && torrent.createTime > t.createTime;
+        if redated {
             t.createTime = torrent.createTime;
             upt(&mut t, st, &mut update_full, false, false);
         }
 
+        let mut rehashed = false;
         if !is_blank(&torrent.magnet) && torrent.magnet != t.magnet {
+            let old = magnet_infohash(&t.magnet);
+            rehashed = old.is_some() && old != magnet_infohash(&torrent.magnet);
             t.ffprobe_tryingdata = 0;
             t.ffprobe = None;
             t.magnet = torrent.magnet.clone();
             upt(&mut t, st, &mut update_full, false, true);
+        }
+
+        if rehashed || time::is_min(&t.firstSeen) {
+            let candidate = if rehashed && !redated {
+                time::now()
+            } else {
+                // a new hash the tracker dated itself, or a row older than the store
+                t.createTime
+            };
+            stamp_first_seen(&mut t, torrent, candidate, rehashed, st);
         }
 
         if torrent.sid != t.sid {
@@ -664,6 +714,9 @@ fn add_or_update_core(
             ffprobe: torrent.ffprobe.clone(),
             ..Default::default()
         };
+
+        let candidate = t.createTime;
+        stamp_first_seen(&mut t, torrent, candidate, true, st);
 
         t._sn = search_name_or_empty(&t.name);
         if is_blank(&t._sn) && !is_blank(&t.title) {

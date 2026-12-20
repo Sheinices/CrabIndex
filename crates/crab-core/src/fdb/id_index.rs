@@ -113,9 +113,14 @@ pub fn build() -> (usize, Vec<Duplicate>) {
     // slot → (tracker, id, buckets) for ids seen in more than one bucket
     let dups: DashMap<u64, (String, i32, Vec<u32>)> = DashMap::new();
     let mut n = 0usize;
+    // rows that predate the first-seen store are imported by the first scan
+    let mut seeder = (!super::first_seen::seeded()).then(super::first_seen::Seeder::default);
     for (key, _) in super::master_db_snapshot() {
         let idx = intern(&key);
         for (url, t) in super::open_read(&key, false, false) {
+            if let Some(seeder) = seeder.as_mut() {
+                seeder.add(&t.magnet, &t.createTime);
+            }
             if t.trackerName.is_empty() {
                 continue;
             }
@@ -135,6 +140,9 @@ pub fn build() -> (usize, Vec<Duplicate>) {
                 }
             }
         }
+    }
+    if let Some(seeder) = seeder {
+        seeder.finish();
     }
     // swap in: entries recorded while scanning win over the scan (they are newer); when the
     // scan saw the same id elsewhere, that older copy is a duplicate too

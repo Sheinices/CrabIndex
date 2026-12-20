@@ -1709,6 +1709,9 @@ components:
         createTime:
           type: string
           format: date-time
+          description: |
+            Earliest first-seen date among the release's torrents (topic date for rows not
+            stamped yet).
         updateTime:
           type: string
           format: date-time
@@ -1733,6 +1736,11 @@ components:
           nullable: true
         createTime:
           type: string
+          description: |
+            When this infohash was first seen, so it moves when the tracker replaces the
+            torrent (e.g. a new episode) even if the topic date stays. Falls back to the
+            topic date for rows not stamped yet. Same value as `PublishDate` in the Jackett
+            API.
         updateTime:
           type: string
         sid:
