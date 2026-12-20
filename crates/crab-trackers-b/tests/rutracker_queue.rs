@@ -40,7 +40,7 @@ struct Source {
     limit_topic: AtomicBool,
     feed_reads: AtomicUsize,
     limit_feed: AtomicBool,
-    renamed: AtomicBool,
+    feed_override: Mutex<Option<String>>,
 }
 
 #[async_trait::async_trait]
@@ -145,11 +145,15 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
                     source.feed_reads.fetch_add(1, SeqCst);
                     if source.limit_feed.load(SeqCst) {
                         (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER, "120")]).into_response()
-                    } else if source.renamed.load(SeqCst) {
-                        FEED.replace("Сериал / Series", "Другое / Changed")
-                            .into_response()
                     } else {
-                        FEED.into_response()
+                        source
+                            .feed_override
+                            .lock()
+                            .unwrap()
+                            .as_deref()
+                            .unwrap_or(FEED)
+                            .to_owned()
+                            .into_response()
                     }
                 }
             }),
@@ -235,13 +239,30 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     assert!(!time::is_min(&replay.createTime));
     assert_eq!(replay.magnet, MAGNET);
 
+    // The archive has already recorded this ID even though the startup scan is
+    // still pending. Atom must move it exactly once and keep its metadata.
+    assert!(!fdb::id_index::is_ready());
+    source.paused.store(true, SeqCst);
+    *source.feed_override.lock().unwrap() =
+        Some(FEED.replace("Сериал / Series", "Новое / Renamed"));
+    assert_eq!(client.get(&hourly).send().await.unwrap().status(), 200);
+    let cold_key = fdb::key_db("Новое", "Renamed");
+    let cold = &fdb::open_read(&cold_key, false, false)[url];
+    assert_eq!((cold.sid, cold.pir, cold.size), (9, 4, 9_663_676_416.0));
+    assert!(!fdb::master_db().contains_key(key));
+    assert_eq!(fdb::master_db().len(), 1);
+    *source.feed_override.lock().unwrap() = None;
+    assert_eq!(client.get(&hourly).send().await.unwrap().status(), 200);
+    assert!(!fdb::master_db().contains_key(&cold_key));
+
     // Do not acknowledge a rename or delete the old copy when the destination cannot be saved.
-    fdb::id_index::build();
+    assert!(fdb::id_index::build().1.is_empty());
     let new_key = fdb::key_for_torrent("Другое", "Changed");
     let destination = fdb::open_write(&new_key).unwrap();
     let path = fdb::path_for_key(&new_key);
     std::fs::create_dir_all(&path).unwrap();
-    source.renamed.store(true, SeqCst);
+    let renamed_feed = FEED.replace("Сериал / Series", "Другое / Changed");
+    *source.feed_override.lock().unwrap() = Some(renamed_feed.clone());
     assert_eq!(client.get(&hourly).send().await.unwrap().status(), 502);
     assert!(fdb::open_read(key, false, false).contains_key(url));
     std::fs::remove_dir(&path).unwrap();
@@ -254,11 +275,30 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
         (9, 4, "9 GB")
     );
 
+    // A changed BTIH must invalidate the old size in the same bucket and
+    // across a rename, even when HTML is not available for a fresh listing.
+    let replacement =
+        renamed_feed.replace("00112233445566778899AABBCCDDEEFF00112233", &"b".repeat(40));
+    *source.feed_override.lock().unwrap() = Some(replacement);
+    assert_eq!(client.get(&hourly).send().await.unwrap().status(), 200);
+    let changed = &fdb::open_read(&new_key, false, false)[url];
+    assert_eq!((changed.sid, changed.pir, changed.size), (0, 0, 0.0));
+    assert!(changed.sizeName.is_empty());
+    assert!(changed.magnet.contains(&"b".repeat(40)));
+
+    *source.feed_override.lock().unwrap() = None;
+    assert_eq!(client.get(&hourly).send().await.unwrap().status(), 200);
+    let reverted = &fdb::open_read(key, false, false)[url];
+    assert_eq!((reverted.sid, reverted.pir, reverted.size), (0, 0, 0.0));
+    assert!(!fdb::master_db().contains_key(&new_key));
+    source.paused.store(false, SeqCst);
+
+    let feed_reads = source.feed_reads.load(SeqCst);
     source.limit_feed.store(true, SeqCst);
     for _ in 0..2 {
         assert_eq!(client.get(&hourly).send().await.unwrap().status(), 503);
     }
-    assert_eq!(source.feed_reads.load(SeqCst), 5);
+    assert_eq!(source.feed_reads.load(SeqCst), feed_reads + 1);
 
     // A host pause on one page must leave the other forum a turn after the pause.
     let start = source.listings.lock().unwrap().len();

@@ -20,6 +20,7 @@ use axum::Router;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Deserialize;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crab_core::models::TaskMap;
@@ -33,6 +34,9 @@ use crate::common::{self, cached_row, q_int, same_trimmed, Counts};
 use parser::TRACKER_NAME as TRACKER;
 
 const TASK_PARSE_PATH: &str = "Data/temp/anibelka_taskParse.json";
+const CURSOR_PATH: &str = "Data/temp/anibelka_parseCursor.json";
+// Let the handler return before the 900 s cron timeout.
+const FRESH_BUDGET: Duration = Duration::from_secs(14 * 60);
 
 static TASK_PARSE: Lazy<Mutex<TaskMap>> =
     Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
@@ -57,12 +61,14 @@ pub async fn parse(page: i32) -> String {
 }
 
 async fn parse_response(page: i32) -> (StatusCode, String) {
-    flat::parse_categories(
+    let cursor = cycle::ForumCursor::new(CURSOR_PATH, &[conf().Anibelka.rq_host()]);
+    flat::parse_categories_with_cursor(
         TRACKER,
         &PARSE_LOCK,
         page,
         categories::ids(),
         "",
+        Some((cursor, FRESH_BUDGET)),
         parse_page,
     )
     .await

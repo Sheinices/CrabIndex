@@ -288,35 +288,30 @@ pub(super) fn read_topic_details(t: &mut TorrentDetails, html: &str) -> Result<(
         t.createTime = ct;
     }
     if t.sizeName.is_empty() {
-        let size = rx::group_i(
-            full_news,
-            r#"(?:\btor-size\b[^>]*>|(?:Размер|Size):\s*(?:</?[^>]+>\s*)*)([\d.,]+(?:\s|&nbsp;)*(?:[GMT]B|[МГТ]Б))\b"#,
-            1,
-        );
-        t.sizeName = cell_text(&size);
+        t.sizeName = topic_size(full_news);
     }
     t.magnet = magnet;
     Ok(())
 }
 
-pub(super) fn infohash(magnet: &str) -> Option<String> {
-    let url = url::Url::parse(magnet).ok()?;
-    if url.scheme() != "magnet" {
-        return None;
+// Prefer the actual torrent field to a size mentioned in the description.
+fn topic_size(html: &str) -> String {
+    for prefix in [
+        r#"\b(?:class|id)\s*=\s*["'][^"']*\btor-size\b[^"']*["'][^>]*>"#,
+        r"(?:Размер(?: торрента)?|Size):",
+    ] {
+        let pattern = format!(
+            r"{prefix}(?:\s|&nbsp;|</?[^>]+>)*(\d+(?:[.,]\d+)?(?:\s|&nbsp;|&#160;)*(?:[KMGT]?B|[КМГТ]?Б))\b"
+        );
+        let size = cell_text(&rx::group_i(html, &pattern, 1));
+        if crab_core::fdb::size_from_name(&size) > 0 {
+            return size;
+        }
     }
-    url.query_pairs()
-        .filter(|(name, _)| name == "xt")
-        .find_map(|(_, xt)| {
-            let (prefix, token) = xt.rsplit_once(':')?;
-            if !prefix.eq_ignore_ascii_case("urn:btih")
-                || !matches!(token.len(), 32 | 40)
-                || !token.bytes().all(|c| c.is_ascii_alphanumeric())
-            {
-                return None;
-            }
-            util::magnet_infohash(&xt)
-        })
+    String::new()
 }
+
+pub(super) use crab_core::util::magnet_xt_hash as infohash;
 
 /// Skip the topic GET when listing title and size match a row that already has a magnet
 /// written at or after the listing timestamp. A title-only check froze magnets when the

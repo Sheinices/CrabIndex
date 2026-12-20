@@ -9,6 +9,8 @@ mod forum;
 mod metadata;
 pub mod parser;
 
+pub use metadata::SizeBackfill;
+
 use async_trait::async_trait;
 use axum::extract::Query;
 use axum::http::StatusCode;
@@ -118,9 +120,9 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
             *result_status = StatusCode::BAD_REQUEST;
             return "unknown category or invalid page".into();
         }
-        let mut cursor = feed
+        let cursor = feed
             .filter(|_| filter.is_none() && max_topics <= 0)
-            .map(|base| feed::Cursor::resume(base, &settings.host, &mut cats));
+            .map(|base| feed::resume(base, &settings.host, &mut cats));
         let ct = trackers::app_stopping();
         let mut pages_ok = 0;
         let total = cats.len();
@@ -176,7 +178,7 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
             // Commit before the next await. Retry a failed connection first next
             // time, but don't let a single broken feed block every later run.
             let retry_first = unavailable && index > 0;
-            if let Some(cursor) = cursor.as_mut().filter(|_| !retry_first) {
+            if let Some(cursor) = cursor.as_ref().filter(|_| !retry_first) {
                 let next = cats[(index + 1) % total];
                 if let Err(error) = cursor.advance(next) {
                     if *result_status != StatusCode::INTERNAL_SERVER_ERROR {
@@ -193,8 +195,13 @@ async fn parse_response(page: i32, cat: Option<String>, max_topics: i32) -> (Sta
         if pages_ok < planned && result_status.is_success() {
             *result_status = StatusCode::BAD_GATEWAY;
         }
-        if !unavailable && *result_status != StatusCode::SERVICE_UNAVAILABLE && !ct.is_cancelled() {
-            metadata.refresh(settings, &ct).await;
+        if feed.is_some() {
+            // A later Atom failure must not discard retries for earlier forums
+            // already committed to FileDB. Avoid more requests during a pause.
+            let allow_html = !unavailable && *result_status != StatusCode::SERVICE_UNAVAILABLE;
+            metadata
+                .refresh(settings, &ct, cursor.is_some(), allow_html)
+                .await;
         }
         let state = if planned < total { "paused" } else { "finished" };
         parser_log::write(
@@ -650,10 +657,10 @@ async fn parse_page(
         torrents,
         crab_core::fdb::by_url_or_id,
         |mut row, cached| async move {
-            if let Some(stored) = cached.as_ref() {
-                row.restore_missing_fields(stored);
-            }
             if parser::should_skip_topic_fetch(cached.as_ref(), &row.torrent) {
+                if let Some(stored) = &cached {
+                    row.restore_missing_fields(stored);
+                }
                 cached_topics.fetch_add(1, Ordering::Relaxed);
                 return Some(row);
             }
@@ -699,6 +706,11 @@ async fn parse_page(
                                     topic_issue(&t.url, "missing publication date")
                                 });
                                 return None;
+                            }
+                            if let Some(stored) = &cached {
+                                if parser::infohash(&stored.magnet) == parser::infohash(&t.magnet) {
+                                    row.restore_missing_fields(stored);
+                                }
                             }
                             return Some(row);
                         }

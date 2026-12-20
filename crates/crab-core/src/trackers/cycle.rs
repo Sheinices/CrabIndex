@@ -81,6 +81,45 @@ pub fn compute_fingerprint(keys: &[String]) -> String {
     hex::encode(h.finalize())
 }
 
+/// Position of the next forum in a scheduled listing run, independent of ParseAll.
+/// Store only a fingerprint of the source, since its URL can contain credentials.
+pub struct ForumCursor {
+    path: String,
+    source: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ForumPosition {
+    source: String,
+    next_forum: String,
+}
+
+impl ForumCursor {
+    pub fn new(path: &str, sources: &[String]) -> Self {
+        Self {
+            path: path.to_owned(),
+            source: compute_fingerprint(sources),
+        }
+    }
+
+    pub fn resume(&self, forums: &mut [&str]) {
+        let start = super::read_json_file::<ForumPosition>(&self.path)
+            .filter(|saved| saved.source == self.source)
+            .and_then(|saved| forums.iter().position(|&id| id == saved.next_forum))
+            .unwrap_or(0);
+        forums.rotate_left(start);
+    }
+
+    pub fn advance(&self, next: &str) -> std::io::Result<()> {
+        let position = ForumPosition {
+            source: self.source.clone(),
+            next_forum: next.to_owned(),
+        };
+        write_json_atomic(&self.path, &position)
+    }
+}
+
 pub fn load_state(path: &str) -> Option<ParseAllCycleState> {
     super::read_json_file(path)
 }

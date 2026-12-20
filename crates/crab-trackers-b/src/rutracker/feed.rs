@@ -11,7 +11,7 @@ use crab_core::{fdb, net, time, trackers};
 use indexmap::IndexMap;
 use parking_lot::Mutex;
 use reqwest::header::{ACCEPT, RETRY_AFTER};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::{categories, metadata, parser, PageOutcome, TRACKER_NAME};
@@ -24,33 +24,10 @@ static RETRY: Mutex<Option<(String, DateTime<Utc>)>> = Mutex::new(None);
 // Leave five minutes for metadata and ten for the archive before the next cron tick.
 pub(super) const HOURLY_BUDGET: std::time::Duration = std::time::Duration::from_secs(45 * 60);
 
-/// One full rotation at most per invocation. A stable forum ID survives changes
-/// to the map, and the source fingerprint keeps private feed URLs out of the file.
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Cursor {
-    source: String,
-    next_forum: String,
-}
-
-impl Cursor {
-    pub fn resume(base: &str, host: &str, forums: &mut [&str]) -> Self {
-        let source = cycle::compute_fingerprint(&[base.to_owned(), host.to_owned()]);
-        let start = trackers::read_json_file::<Self>(CURSOR_PATH)
-            .filter(|saved| saved.source == source)
-            .and_then(|saved| forums.iter().position(|&id| id == saved.next_forum))
-            .unwrap_or(0);
-        forums.rotate_left(start);
-        Self {
-            source,
-            next_forum: forums[0].to_owned(),
-        }
-    }
-
-    pub fn advance(&mut self, next: &str) -> std::io::Result<()> {
-        next.clone_into(&mut self.next_forum);
-        cycle::write_json_atomic(CURSOR_PATH, self)
-    }
+pub(super) fn resume(base: &str, host: &str, forums: &mut [&str]) -> cycle::ForumCursor {
+    let cursor = cycle::ForumCursor::new(CURSOR_PATH, &[base.to_owned(), host.to_owned()]);
+    cursor.resume(forums);
+    cursor
 }
 
 pub(super) fn base(settings: &TrackerSettings) -> Option<&str> {
@@ -162,14 +139,30 @@ fn parse(xml: &str, cat: &str, host: &str) -> anyhow::Result<parser::Listing> {
 }
 
 fn merge(row: &mut TorrentDetails, stored: &TorrentDetails) {
-    row.sid = stored.sid;
-    row.pir = stored.pir;
-    row.sizeName.clone_from(&stored.sizeName);
+    let Some(hash) = parser::infohash(&row.magnet) else {
+        return;
+    };
+    if parser::infohash(&stored.magnet).as_ref() != Some(&hash) {
+        return;
+    }
+    // A rename can merge twice: first with the old bucket, then with an
+    // existing partial row in the new one. Do not lose the recovered fields.
+    if stored.size > 0.0 || (row.sizeName.is_empty() && (stored.sid > 0 || stored.pir > 0)) {
+        row.sid = stored.sid;
+        row.pir = stored.pir;
+    }
+    if stored.size > 0.0 && fdb::size_from_name(&stored.sizeName) <= 0 {
+        // New FileDB rows derive their byte count from the display label.
+        // A legacy import may have only the numeric value.
+        row.sizeName = format!("{} B", stored.size as i64);
+    } else if row.sizeName.is_empty() || stored.size > 0.0 {
+        row.sizeName.clone_from(&stored.sizeName);
+    }
     if !time::is_min(&stored.createTime) {
         row.createTime = stored.createTime;
     }
-    if parser::infohash(&row.magnet) == parser::infohash(&stored.magnet) {
-        row.magnet.clone_from(&stored.magnet);
+    row.magnet.clone_from(&stored.magnet);
+    if stored.ffprobe.is_some() {
         row.ffprobe.clone_from(&stored.ffprobe);
     }
 }
@@ -371,5 +364,21 @@ mod tests {
             retry_time(Some("Wed, 18 Nov 2026 12:02:00 GMT"), now),
             later
         );
+    }
+
+    #[test]
+    fn atom_rename_preserves_the_numeric_size_without_a_label() {
+        let mut row = TorrentDetails {
+            magnet: format!("magnet:?xt=urn:btih:{HASH}"),
+            ..Default::default()
+        };
+        let partial = row.clone();
+        let mut previous = row.clone();
+        previous.size = 10_000_001.0;
+        previous.sid = 9;
+        merge(&mut row, &previous);
+        merge(&mut row, &partial);
+        fdb::update_full_details(&mut row);
+        assert_eq!((row.size, row.sid), (10_000_001.0, 9));
     }
 }

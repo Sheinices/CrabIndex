@@ -818,6 +818,69 @@ async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
     assert!(pause.until > chrono::Utc::now() + chrono::Duration::minutes(14));
 }
 
+#[tokio::test]
+async fn anibelka_rotates_slow_fresh_sections_before_the_cron_timeout() {
+    let _dir = TestDir::enter().await;
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let source = Router::new()
+        .route(
+            "/viewforum.php",
+            get(|Query(q): Query<HashMap<String, usize>>| async move {
+                let mut html = String::new();
+                for position in 1..=15 {
+                    let id = q["f"] * 100 + position;
+                    html.push_str(&format!(
+                        r#"<a href="./viewtopic.php?t={id}" class="topictitle">[TV] Title {id} [2026]</a>"#
+                    ));
+                }
+                html
+            }),
+        )
+        .route(
+            "/viewtopic.php",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                // Four full sections fit. The fifth advances the virtual clock
+                // beyond 14 minutes while its next topic is still in flight.
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(13)).await;
+                tokio::time::resume();
+                format!(
+                    r#"<a href="./download/file.php?id={}" tooltip="Скачать торрент">file</a>"#,
+                    q["t"]
+                )
+            }),
+        )
+        .route(
+            "/download/file.php",
+            get({
+                let downloads = downloads.clone();
+                move || async move {
+                    downloads.fetch_add(1, SeqCst);
+                    TORRENT
+                }
+            }),
+        );
+    let mut config = AppOptions::default();
+    config.Anibelka.alias = Some(serve(source).await);
+    config.Anibelka.reqMinute = -1;
+    set_current(config);
+    let api = crab_trackers_d::anibelka::router();
+
+    for (first, next) in [("32", "37"), ("37", "36")] {
+        let start = tokio::time::Instant::now();
+        let (status, body) = cron(&api, "anibelka/parse").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(start.elapsed() < Duration::from_secs(900));
+        assert!(body.starts_with(&format!("{first} - 0\n")), "{body}");
+        assert!(
+            body.ends_with(&format!("after 4/5 categories, next forum={next}\n")),
+            "{body}"
+        );
+    }
+    // Topics saved before interruption are reusable, including in section 37.
+    assert_eq!(downloads.load(SeqCst), 75);
+}
+
 const ATOM_CURSOR: &str = "Data/temp/rutracker_atomCursor.json";
 
 async fn rutracker_feed(source: Router) -> Router {
