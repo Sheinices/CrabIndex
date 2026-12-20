@@ -157,7 +157,7 @@ fn parse(xml: &str, cat: &str, host: &str) -> anyhow::Result<parser::Listing> {
     Ok(parser::Listing {
         torrents: topics.into_values().collect(),
         unreadable,
-        first_issue: None,
+        ..Default::default()
     })
 }
 
@@ -325,6 +325,24 @@ mod tests {
         assert!(parse(&empty.replace("feed>", "html>"), "842", HOST).is_err());
         assert!(parse(empty.trim_end_matches("</feed>"), "842", HOST).is_err());
         assert!(parse("<html>unavailable</html>", "842", HOST).is_err());
+    }
+
+    #[test]
+    fn documentary_episode_is_indexed_alongside_other_releases() {
+        let title =
+            "[Обновлено] Наука. Горизонты. 3 сезон: 14 выпуск. Выпуск от 19.12.2026. [2026, HDTV]";
+        let episode = entry(title, 18, HASH).replace(":/t/42", ":/t/6955084");
+        let other = entry("Дороги [2025, HD]", 17, HASH);
+        let feed = xml(&(episode + &other)).replace(":/f/842", ":/f/314");
+        let list = parse(&feed, "314", HOST).unwrap();
+        assert_eq!(list.unreadable, 0);
+        assert_eq!(list.torrents.len(), 2);
+        let row = &list.torrents[0];
+        assert_eq!(row.url, format!("{HOST}/forum/viewtopic.php?t=6955084"));
+        assert_eq!(row.name, "Наука. Горизонты");
+        assert_eq!(row.relased, 2026);
+        assert_eq!(row.types, ["docuserial", "documovie"]);
+        assert_eq!(parser::infohash(&row.magnet).as_deref(), Some(HASH));
     }
 
     #[test]

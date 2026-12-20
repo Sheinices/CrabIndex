@@ -20,6 +20,11 @@ const TRACKER: &str = "rutracker";
 const MAGNET: &str = "magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233";
 const LISTING: &str = r#"<div class="torTopic"><a id="tt-42" href="viewtopic.php?t=42">Сериал / Series / Сезон: 1 (Director) [2026, WEB-DL]</a>
 <p>2026-11-02 13:45</p><span class="seedmed"><b>9</b></span><span class="leechmed"><b>4</b></span><a class="dl-stub">9 GB</a></div>"#;
+const EMPTY_CELL: &str = r#"<tr><td><div class="torTopic">
+    <span class="tor-icon tor-approved">√</span>
+    <a id="tt-5054836" href="viewtopic.php?t=5054836">Old match [2015, HDTV]</a>
+    </div></td><td class="vf-col-tor tCenter med nowrap">
+    </td><td class="vf-col-last-post"><p>2015-11-02 13:45</p></td></tr>"#;
 const FEED: &str = r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>tag:rto.feed,2000:/f/842</id>
 <entry><id>tag:rto.feed,2026-12-01:/t/42</id><updated>2026-12-01T08:30:00Z</updated>
 <title>[Обновлено] Сериал / Series / Сезон: 1 (Director) [2026, WEB-DL]</title>
@@ -102,12 +107,13 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                     if cat == "842" {
+                        let listing = format!("{EMPTY_CELL}{LISTING}");
                         if source.limit_topic.load(SeqCst) {
-                            return LISTING.replace("9 GB", "12 GB").into_response();
+                            return listing.replace("9 GB", "12 GB").into_response();
                         }
-                        LISTING.into_response()
+                        listing.into_response()
                     } else {
-                        "Страница <b>1</b> из <b>1</b>".into_response()
+                        EMPTY_CELL.into_response()
                     }
                 }
             }),
@@ -185,6 +191,9 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     rutracker::parse_all_task(None, 1);
     wait_for_archive().await;
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 1);
+    // Both the mixed listing and the page of old posts must skip empty cells.
+    assert_eq!(source.topic_reads.load(SeqCst), 4);
+    assert_eq!(slots()["1950"][0].parseAllFailCount, 0);
     let before = source.listings.lock().unwrap().len();
     let failures = parse_status::snapshot()[TRACKER].consecutive_failures;
     source.paused.store(true, SeqCst);

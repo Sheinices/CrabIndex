@@ -469,6 +469,57 @@ fn non_standard_parses_name_and_year() {
 }
 
 #[test]
+fn non_standard_season_titles_from_the_tv_forum_are_kept() {
+    let rows = parser::parse_torrents_from_page(&support::read("Rutracker/forum_24.html"), "24");
+    for (topic, name, year) in [
+        ("4197181", "Даешь молодежь!", 2011),
+        ("1690384", "Даешь молодежь!", 2009),
+        ("6904640", "Звезды", 2026),
+        ("6807400", "Титаны. Битва сезонов", 2026),
+    ] {
+        let url_suffix = format!("?t={topic}");
+        let row = rows
+            .iter()
+            .find(|row| row.url.ends_with(&url_suffix))
+            .unwrap();
+        assert_eq!(row.name, name, "topic {topic}");
+        assert_eq!(row.relased, year, "topic {topic}");
+        assert_eq!(row.types, ["tvshow"]);
+    }
+}
+
+#[test]
+fn non_standard_season_and_episode_titles_survive_the_listing() {
+    let cases = [
+        (
+            "314",
+            "Наука. Горизонты. 3 сезон: 14 выпуск от 19.12.2026. [2026, HDTV]",
+            "Наука. Горизонты",
+        ),
+        ("314", "История. Сезон 3 / Серии: 1-3 [2026, HD]", "История"),
+        ("24", "Горизонты. Серии: 1-4 из 4 [2026, HD]", "Горизонты"),
+        ("24", "Брачный сезон [2026, HD]", "Брачный сезон"),
+        ("1392", "Сезон охоты / Финал [2026, HD]", "Сезон охоты"),
+        (
+            "1392",
+            "Кубок 2025/26. Финал [2026, HD]",
+            "Кубок 2025/26. Финал",
+        ),
+        ("314", "История. Сезон 3[2026, HD]", "История"),
+    ];
+    for (cat, title, name) in cases {
+        let t = single(title, cat);
+        assert_eq!(t.name, name, "{title}");
+        assert_eq!(t.title, title);
+        assert_eq!(t.relased, 2026);
+        assert_eq!(t.types, categories::get(cat).unwrap().types);
+    }
+    for title in ["Сезон 3 [2026, HD]", "Серии: 1-3 [2026, HD]"] {
+        assert!(parser::parse_torrents_from_page(&forum_row(title), "314").is_empty());
+    }
+}
+
+#[test]
 fn sport_parses_as_sport_with_year_in_brackets() {
     let cases = [
         (

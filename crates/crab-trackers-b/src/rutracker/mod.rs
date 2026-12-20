@@ -729,11 +729,23 @@ async fn parse_page(
             TRACKER_NAME,
             format!(
                 "Category {cat}, page {page}: {processed}/{expected} topics processed, \
-                 {} unreadable rows, {} topics not saved, cached={} topicRequests={}, first issue: {reason}",
+                 {} unreadable rows, {} topics not saved, cached={} topicRequests={} \
+                 emptyTorrentCells={}, first issue: {reason}",
                 list.unreadable,
                 parsed - processed,
                 cached_topics.load(Ordering::Relaxed),
-                topic_requests.load(Ordering::Relaxed)
+                topic_requests.load(Ordering::Relaxed),
+                list.empty_torrents,
+            ),
+        );
+    } else if list.empty_torrents > 0 {
+        parser_log::write(
+            TRACKER_NAME,
+            format!(
+                "Category {cat}, page {page}: {processed} topics processed, \
+                 emptyTorrentCells={} topicRequests={}",
+                list.empty_torrents,
+                topic_requests.load(Ordering::Relaxed),
             ),
         );
     }

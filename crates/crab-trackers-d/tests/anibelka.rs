@@ -110,6 +110,46 @@ fn category_tag_reads_prefix() {
 }
 
 #[test]
+fn consecutive_tags_keep_the_first_category_and_the_title() {
+    for prefix in ["[uni][sep]", "[uni] [!]", "[uni][+][sep]"] {
+        let title = format!("{prefix} Путь домой / Дорога домой / Home [TV+OVA][2007-2013, драма]");
+        let html = format!(r#"<a href="./viewtopic.php?t=2083" class="topictitle">{title}</a>"#);
+        let items = parser::parse_listing_html(&html);
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(parser::category_tag(&item.title), "uni");
+        let info = AnibelkaTopicInfo {
+            torrent_id: "73".into(),
+            ..Default::default()
+        };
+        let magnet = "magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233";
+        let row = parser::build_torrent(HOST, item, &info, magnet).unwrap().t;
+        assert_eq!(row.title, title);
+        assert_eq!(row.name, "Путь домой");
+        assert_eq!(row.originalname, "Home");
+        assert_eq!(row.relased, 2007);
+        assert_eq!(row.url, format!("{HOST}/viewtopic.php?t=2083"));
+    }
+}
+
+#[test]
+fn tags_without_a_title_cannot_create_a_record() {
+    for title in ["[uni][sep]", "[uni] [TV][2026, драма]", "[uni][broken"] {
+        let item = AnibelkaListingItem {
+            topic_id: "42".into(),
+            title: title.into(),
+        };
+        assert!(parser::build_torrent(
+            HOST,
+            &item,
+            &AnibelkaTopicInfo::default(),
+            "magnet:?xt=urn:btih:00112233445566778899aabbccddeeff00112233",
+        )
+        .is_none());
+    }
+}
+
+#[test]
 fn parse_ru_date_moscow_to_utc() {
     assert_eq!(
         parser::parse_ru_date("23 июл 2026, 08:56"),

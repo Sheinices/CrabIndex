@@ -77,6 +77,8 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
 #[derive(Default)]
 pub(super) struct Listing<T = TorrentDetails> {
     pub torrents: Vec<T>,
+    /// Old posts that still have a torrent status icon but an explicitly empty cell.
+    pub empty_torrents: usize,
     pub unreadable: usize,
     pub first_issue: Option<String>,
 }
@@ -121,7 +123,10 @@ pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing<ListedTopic
                 .get_or_insert_with(|| format!("row {number} has no valid topic ID or title"));
             continue;
         };
-        if is_discussion(row) {
+        if has_empty_torrent_cell(row) {
+            if row.contains("tor-icon") {
+                listing.empty_torrents += 1;
+            }
             continue;
         }
         let size = listing_size(row);
@@ -155,18 +160,16 @@ pub(super) fn parse_listing(html: &str, cat: &str) -> Option<Listing<ListedTopic
     Some(listing)
 }
 
-/// Discussion topics have a normal topic link and an explicitly empty torrent cell.
-fn is_discussion(row: &str) -> bool {
-    !row.contains("dl-stub")
-        && !row.contains("dl.php?")
-        && (!row.contains("tor-icon")
-            || rx::is_match_i(row, r"\btor-(?:closed|dup|copyright|deleted)\b"))
-        && !row.contains("seedmed")
-        && !row.contains("leechmed")
-        && rx::is_match_i(
-            row,
-            r#"<td\b[^>]*\bclass\s*=\s*["'][^"']*\bvf-col-tor\b[^"']*["'][^>]*>(?:\s|&nbsp;|&#160;|<br\s*/?>)*</td>"#,
-        )
+/// Both discussions and old posts can have an empty download column. Even
+/// tor-approved can outlive the file. A missing or damaged cell proves nothing.
+fn has_empty_torrent_cell(row: &str) -> bool {
+    rx::is_match_i(
+        row,
+        r#"<td\b[^>]*\sclass\s*=\s*["'](?:[^"']*\s)?vf-col-tor(?:\s[^"']*)?["'][^>]*>(?:\s|&nbsp;|&#160;|<br\s*/?>)*</td>"#,
+    ) && !rx::is_match_i(
+        row,
+        r"\b(?:dl-stub|seedmed|leechmed|magnet-link|tor-hash|tor-size)\b|dl\.php\?|magnet:\?",
+    )
 }
 
 pub(super) fn torrent_from_title(
@@ -429,6 +432,50 @@ mod tests {
         assert_eq!(topic_row_count(html), 50);
         assert_eq!(list.unreadable, 0);
         assert!(!list.torrents.is_empty());
+    }
+
+    #[test]
+    fn archived_posts_can_keep_a_status_icon_after_the_torrent_is_gone() {
+        let mut html = String::new();
+        for id in 1..=50 {
+            let status = if id == 50 { "doubtful" } else { "approved" };
+            html.push_str(&format!(
+                r#"<tr><td><div class="torTopic">
+                    <span class="tor-icon tor-{status}">√</span>
+                    <a id="tt-{id}" href="viewtopic.php?t={id}">Match {id} [2015, HDTV]</a>
+                    <span class="t-icon-attach"></span>
+                    </div></td><td class="vf-col-tor tCenter med nowrap">
+                    </td><td class="vf-col-last-post"><p>2015-11-02 13:45</p></td></tr>"#
+            ));
+        }
+
+        assert_eq!(topic_row_count(&html), 50);
+        let list = parse_listing(&html, "1998").unwrap();
+        assert_eq!(list.unreadable, 0);
+        assert_eq!(list.empty_torrents, 50);
+        assert!(list.torrents.is_empty());
+    }
+
+    #[test]
+    fn sparse_or_damaged_torrent_fields_still_need_a_topic_read() {
+        let title = r#"<tr><td><div class="torTopic"><span class="tor-icon tor-approved">√</span>
+            <a id="tt-42" href="viewtopic.php?t=42">Final [2026, HDTV]</a></div></td>"#;
+        let empty = r#"<td class="vf-col-tor">&nbsp;</td>"#;
+        for fields in [
+            String::new(),
+            r#"<td class="vf-col-tor">?"#.to_owned(),
+            r#"<td class="vf-col-tor">?</td>"#.to_owned(),
+            format!(r#"{empty}<a class="dl-stub">?</a>"#),
+            format!(r#"{empty}<a href="dl.php?t=42">Download</a>"#),
+            format!(r#"{empty}<span class="seedmed"><b>0</b></span>"#),
+            format!(r#"{empty}<span class="leechmed"><b>0</b></span>"#),
+            format!(r#"{empty}<a class="magnet-link">Magnet</a>"#),
+        ] {
+            let html = format!("{title}{fields}</tr>");
+            let list = parse_listing(&html, "751").unwrap();
+            assert_eq!(list.torrents.len(), 1, "{fields}");
+            assert_eq!(list.unreadable, 0);
+        }
     }
 
     #[test]

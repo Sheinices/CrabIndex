@@ -200,6 +200,10 @@ async fn save_topic(
 ) -> anyhow::Result<()> {
     let (name, original, _) = parser::parse_title(&item.title);
     if util::is_blank(&name) {
+        parser_log::write(
+            TRACKER,
+            format!("Missing title for topic {}", item.topic_id),
+        );
         counts.failed += 1;
         return Ok(());
     }

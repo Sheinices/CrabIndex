@@ -720,7 +720,7 @@ async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
                         return "General Error SQL ERROR [ mysqli ] private-database".into_response();
                     }
                     r#"<a href="./viewtopic.php?t=10" class="topictitle">[TV] Тест / Test [2026]</a>
-                       <a href="./viewtopic.php?t=11" class="topictitle">[TV] Другой / Another [2026]</a>"#
+                       <a href="./viewtopic.php?t=11" class="topictitle">[uni][sep] Другой / Another [2026]</a>"#
                         .into_response()
                 }
             }),
@@ -795,6 +795,14 @@ async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
     assert_eq!(cron(&api, latest).await.0, 200);
     assert_eq!(downloads.load(SeqCst), 3);
     assert_eq!(cycle::read_cycle_progress("anibelka").1, 1);
+    let key = crab_core::fdb::key_db("Другой", "Another");
+    let stored = crab_core::fdb::open_read(&key, false, false);
+    let second = &stored[&format!("{upstream}/viewtopic.php?t=11")];
+    assert_eq!(second.name, "Другой");
+    assert_eq!(second.originalname, "Another");
+    assert_eq!(second.relased, 2026);
+    assert_eq!(second.size, 12.0);
+    assert!(crab_core::util::magnet_infohash(&second.magnet).is_some());
     assert!(crab_trackers_d::anibelka::last_refusal(&upstream).is_none());
 
     // If the second forum fails with HTTP 200, even the first forum's smaller
