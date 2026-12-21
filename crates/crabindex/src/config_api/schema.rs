@@ -342,7 +342,7 @@ pub fn get() -> Value {
             field("flaresolverr.backoffMinutes", "int", "Первая пауза (мин)", None, min(1)),
             field("flaresolverr.backoffMaxMinutes", "int", "Максимальная пауза (мин)", None, min(1)),
         ]),
-        group("cffetch", "cffetch", Some("Быстрый путь после CF: ghcr.io/jacred-fdb/cffetch на :8192, тот же SOCKS что у FlareSolverr"), vec![
+        group("cffetch", "cffetch", Some("Дополнительный сервис на порту 8192. Если он недоступен, отключите его и оставьте FlareSolverr."), vec![
             fd("cffetch.enable", "bool", "Включить", Some("После solve ходить без page.goto")),
             fd("cffetch.url", "string", "URL", Some("http://127.0.0.1:8192/fetch")),
             fd("cffetch.impersonate", "string", "Impersonate", Some("chrome136, не старше Chromium FlareSolverr")),

@@ -112,18 +112,20 @@ mkdir -p config data && sudo chown -R 1000:1000 config data
 
 | Сервис | Образ | Сеть | Назначение |
 | --- | --- | --- | --- |
-| `crabindex` | собирается из `Dockerfile` | bridge, порт `9117` | Сервер |
+| `crabindex` | `ghcr.io/sheinices/crabindex:latest` | bridge, порт `9117` | Сервер |
 | `warp` | `caomingjun/warp` | bridge, `127.0.0.1:20001` → SOCKS5 | Выход в интернет через Cloudflare WARP |
 | `flaresolverr` | `ghcr.io/flaresolverr/flaresolverr` | host, `8191` | Решение challenge для обычных запросов |
 | `flaresolverr-crawl` | `ghcr.io/flaresolverr/flaresolverr` | host, `8193` | Отдельный браузер для фоновых обходов |
-| `cffetch` | `ghcr.io/jacred-fdb/cffetch` | host, `8192` | Быстрое скачивание с TLS Chrome |
+| `cffetch` | `ghcr.io/sheinices/crabindex-cffetch:latest` | bridge, `127.0.0.1:8192` | Дополнительный сервис загрузки страниц |
+
+Запустите стек из каталога релиза или репозитория. Если образ cffetch недоступен, Compose сможет собрать его из `./tools/cffetch`. Для принудительной пересборки используйте `docker compose build cffetch`.
 
 ```bash
 cp docker-compose.example.yml docker-compose.yml
-docker compose up -d --build
+docker compose up -d
 ```
 
-FlareSolverr и cffetch работают в `network_mode: host`, чтобы выходить через один и тот же SOCKS WARP: `cf_clearance` привязана к IP. Поэтому для CrabIndex в bridge-сети они доступны через `host.docker.internal`:
+В примере `CRABINDEX_COMPOSE_SERVICES=1` задаёт адреса FlareSolverr и cffetch при первом создании `init.yaml` из шаблона. Существующие файлы остаются без изменений. После обновления старого стека проверьте адреса и очистите `cffetch.proxy`. Для отдельного браузера фоновых обходов можно задать `crawlUrl`.
 
 ```yaml
 # /app/config/init.yaml
@@ -134,14 +136,14 @@ flaresolverr:
 
 cffetch:
   enable: true
-  url: http://host.docker.internal:8192/fetch
-  proxy: socks5://127.0.0.1:20001
+  url: http://cffetch:8192/fetch
+  proxy: ""
 ```
 
 Сервису `crabindex` нужна строка `extra_hosts: ["host.docker.internal:host-gateway"]` (в примере она есть).
 
 :::note[Примечание]
-`cffetch.proxy` из конфигурации CrabIndex передаётся в запросы к cffetch. Сам контейнер cffetch в примере уже настроен на тот же SOCKS переменной `CFFETCH_PROXY`.
+Контейнер cffetch обращается к WARP по имени сервиса `warp`. Значение `cffetch.proxy` в конфигурации CrabIndex имеет приоритет над `CFFETCH_PROXY` контейнера.
 :::
 
 Том `warp-data` сохраняет регистрацию WARP между перезапусками. Без него WARP каждый раз получает новый IP, и проверки Cloudflare случаются чаще. Подробнее - [FlareSolverr и cffetch](../configuration/flaresolverr.md).

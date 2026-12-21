@@ -20,7 +20,8 @@
 #
 # Environment: INSTALL_DIR (default /opt/crabindex), SERVICE_USER (default crabindex),
 # CRABINDEX_LANG (ru|en, interface language when --lang is not given),
-# CRABINDEX_DB (sync|parse, database source when --db is not given).
+# CRABINDEX_DB (sync|parse, database source when --db is not given),
+# CFFETCH_IMAGE (optional prebuilt image instead of a local build).
 set -euo pipefail
 
 INSTALL_DIR="${INSTALL_DIR:-/opt/crabindex}"
@@ -72,7 +73,8 @@ FLARESOLVERR_IMAGE="${FLARESOLVERR_IMAGE:-ghcr.io/flaresolverr/flaresolverr:late
 # Empty = picked from the server's cores and memory (see set_flaresolverr_limits).
 FLARESOLVERR_CPUS="${FLARESOLVERR_CPUS:-}"
 FLARESOLVERR_MEMORY="${FLARESOLVERR_MEMORY:-}"
-CFFETCH_IMAGE="${CFFETCH_IMAGE:-ghcr.io/jacred-fdb/cffetch:latest}"
+# Empty selects the cffetch image matching the CrabIndex bundle.
+CFFETCH_IMAGE="${CFFETCH_IMAGE:-}"
 CFFETCH_CPUS="${CFFETCH_CPUS:-0.5}"
 CFFETCH_MEMORY="${CFFETCH_MEMORY:-256m}"
 MANAGED_LABEL="crabindex.managed=1"
@@ -196,6 +198,8 @@ are picked from the server: FLARESOLVERR_MEMORY - 1536m (up to 6 GB of memory), 
 4g (more); FLARESOLVERR_CPUS - 1 (up to 2 cores), 1.5 (3-5 cores), 2 (6+ cores). The environment
 variables FLARESOLVERR_CPUS, FLARESOLVERR_MEMORY, CFFETCH_CPUS (0.5), CFFETCH_MEMORY (256m)
 set the limits explicitly. At least 2 cores and 4 GB of memory are recommended.
+The installer uses the matching CrabIndex cffetch image or builds it from the
+release bundle. Set CFFETCH_IMAGE to use a specific prebuilt image.
 EOF
     return
   fi
@@ -244,6 +248,8 @@ FlareSolverr запускает настоящий браузер Chrome и тр
 4g (больше); FLARESOLVERR_CPUS - 1 (до 2 ядер), 1.5 (3-5 ядер), 2 (6+ ядер). Переменные
 окружения FLARESOLVERR_CPUS, FLARESOLVERR_MEMORY, CFFETCH_CPUS (0.5), CFFETCH_MEMORY (256m)
 задают лимиты явно. Рекомендуется от 2 ядер и 4 ГБ памяти.
+Установщик использует образ cffetch той же версии, что и CrabIndex, или собирает его
+из файлов релиза. В переменной CFFETCH_IMAGE можно указать свой готовый образ.
 EOF
 }
 
@@ -931,6 +937,8 @@ build_from_source() { # sets BUNDLE to a freshly assembled bundle directory
   cp "$src/target/release/crabindex" "$out/"
   cp -a "$src/wwwroot" "$out/wwwroot"
   cp "$src/Data/example.yaml" "$src/Data/example.conf" "$src/Data/crontab" "$src/Data/run-job.sh" "$out/Data/"
+  bash "$src/scripts/package-cffetch.sh" "$out"
+  FROM_SOURCE=1
   BUNDLE="$out"
 }
 
@@ -1357,19 +1365,27 @@ decide_flaresolverr() {
   if confirm "$(t 'Установить FlareSolverr?' 'Install FlareSolverr?')"; then WITH_FLARESOLVERR=1; else WITH_FLARESOLVERR=0; fi
 }
 
-# Points init.yaml at the local containers (1) or turns the bypass off (0).
-configure_cf_bypass() { # configure_cf_bypass <1|0>
+# Enable only services whose local endpoints answered. The browser works on its own.
+configure_cf_bypass() { # configure_cf_bypass <browser-ready> [cffetch-ready]
   local cfg="$INSTALL_DIR/init.yaml"
-  [[ -f "$cfg" && "${CONFIG_IS_JSON:-0}" -eq 0 ]] || return 0
+  if [[ "${CONFIG_IS_JSON:-0}" -eq 1 ]]; then
+    warn "$(t 'Конфигурация init.conf сохранена без изменений. Проверьте flaresolverr.enable и cffetch.enable вручную.' \
+      'Kept init.conf unchanged. Check flaresolverr.enable and cffetch.enable manually.')"
+    return 0
+  fi
+  [[ -f "$cfg" ]] || return 0
   if [[ "$1" -eq 1 ]]; then
     yaml_section_set flaresolverr enable true "$cfg"
     yaml_section_set flaresolverr url "http://127.0.0.1:8191/v1" "$cfg"
     yaml_section_set flaresolverr crawlUrl '""' "$cfg"
+  else
+    yaml_section_set flaresolverr enable false "$cfg"
+  fi
+  if [[ "$1" -eq 1 && "${2:-0}" -eq 1 ]]; then
     yaml_section_set cffetch enable true "$cfg"
     yaml_section_set cffetch url "http://127.0.0.1:8192/fetch" "$cfg"
     yaml_section_set cffetch proxy '""' "$cfg"
   else
-    yaml_section_set flaresolverr enable false "$cfg"
     yaml_section_set cffetch enable false "$cfg"
   fi
   chown "$SERVICE_USER:$SERVICE_USER" "$cfg"
@@ -1391,18 +1407,117 @@ ensure_docker() {
   docker info >/dev/null 2>&1 || { warn "$(t 'Docker установлен, но не запущен (systemctl status docker)' 'Docker is installed but not running (systemctl status docker)')"; return 1; }
 }
 
-run_managed_container() { # run_managed_container <name> <docker run args...>
-  local name="$1" existing
-  shift
-  if existing="$(docker ps -a --filter "name=^/${name}\$" -q)" && [[ -n "$existing" ]]; then
-    if ! managed_container_exists "$name"; then
-      warn "$(t "контейнер $name уже есть и создан не установщиком - оставлен как есть" "container $name already exists and was not created by the installer - left as is")"
+cffetch_image() {
+  local dir="$BUNDLE_ROOT/tools/cffetch" version=latest owner image local_image
+  if [[ -f "$dir/VERSION" ]]; then
+    version="$(<"$dir/VERSION")"
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      warn "$(t 'Неверная версия cffetch в комплекте' 'Invalid cffetch version in the bundle')" >&2
+      return 1
+    fi
+  fi
+  owner="$(printf '%s' "${RELEASE_REPO%%/*}" | tr '[:upper:]' '[:lower:]')"
+  image="ghcr.io/$owner/crabindex-cffetch:$version"
+  local_image="crabindex-cffetch:$version"
+
+  # Source installs must pick up local changes, even when the version has not changed.
+  if [[ "$FROM_SOURCE" -eq 0 ]]; then
+    if docker image inspect "$image" >/dev/null 2>&1; then
+      printf '%s\n' "$image"
       return 0
     fi
-    docker rm -f "$name" >/dev/null
+    if [[ "$version" != latest ]] && docker image inspect "$local_image" >/dev/null 2>&1; then
+      printf '%s\n' "$local_image"
+      return 0
+    fi
+    if docker pull "$image" >&2; then
+      printf '%s\n' "$image"
+      return 0
+    fi
   fi
-  docker run -d --name "$name" --restart unless-stopped --label "$MANAGED_LABEL" "$@" >/dev/null ||
-    warn "$(t "не удалось запустить контейнер $name (docker logs $name)" "failed to start container $name (docker logs $name)")"
+
+  [[ -f "$dir/Dockerfile" && "$version" != latest ]] || return 1
+  info "$(t 'Сборка cffetch из файлов CrabIndex' 'Building cffetch from the CrabIndex bundle')" >&2
+  docker build -t "$local_image" "$dir" >&2 || return 1
+  printf '%s\n' "$local_image"
+}
+
+container_ready() { # container_ready <name> <container-id> [attempts]
+  local name="$1" id="$2" attempts="${3:-1}"
+  [[ -n "$id" ]] || return 1
+  while ((attempts > 0)); do
+    [[ "$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" == true ]] || return 1
+    if [[ "$name" == flaresolverr ]]; then
+      if curl --noproxy '*' -fsS -m 3 http://127.0.0.1:8191/ 2>/dev/null | grep -i 'FlareSolverr' >/dev/null; then
+        return 0
+      fi
+    elif curl --noproxy '*' -fsS -m 3 http://127.0.0.1:8192/health 2>/dev/null |
+      grep -E '"ok"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]' >/dev/null; then
+      return 0
+    fi
+    attempts=$((attempts - 1))
+    if ((attempts > 0)); then
+      sleep 2
+    fi
+  done
+  return 1
+}
+
+run_managed_container() { # run_managed_container <name> <image> <docker create args...>
+  local name="$1" image="$2" existing candidate running=false attempts=10
+  shift 2
+  if ! existing="$(docker ps -a --filter "name=^/${name}\$" -q)"; then
+    warn "$(t "Не удалось проверить контейнер $name" "Could not check container $name")"
+    return 1
+  fi
+  if [[ -n "$existing" ]] && ! managed_container_exists "$name"; then
+    warn "$(t "Контейнер $name создан не установщиком и оставлен без изменений" "Left externally managed container $name unchanged")"
+    container_ready "$name" "$existing"
+    return
+  fi
+  if [[ "$name" == cffetch && -z "$image" ]]; then
+    if ! image="$(cffetch_image)"; then
+      warn "$(t 'Образ cffetch недоступен. Можно указать готовый образ в CFFETCH_IMAGE.' \
+        'Could not obtain cffetch. You can specify a prebuilt image in CFFETCH_IMAGE.')"
+      container_ready "$name" "$existing"
+      return
+    fi
+  fi
+
+  # Docker resolves the image at create time. Keep any existing service running
+  # throughout the pull/build and retain it until the replacement passes its probe.
+  if ! candidate="$(docker create --restart unless-stopped --label "$MANAGED_LABEL" "$@" "$image")"; then
+    warn "$(t "Не удалось создать контейнер $name из $image" "Could not create container $name from $image")"
+    container_ready "$name" "$existing"
+    return
+  fi
+  if [[ -n "$existing" ]]; then
+    if ! running="$(docker inspect --format '{{.State.Running}}' "$existing")" ||
+      ! docker rename "$existing" "$name-previous-$existing"; then
+      docker rm "$candidate" >/dev/null || true
+      container_ready "$name" "$existing"
+      return
+    fi
+  fi
+
+  [[ "$name" != flaresolverr ]] || attempts=60
+  if { [[ "$running" != true ]] || docker stop "$existing" >/dev/null; } &&
+    docker rename "$candidate" "$name" &&
+    docker start "$candidate" >/dev/null &&
+    container_ready "$name" "$candidate" "$attempts"; then
+    if [[ -n "$existing" ]]; then
+      docker rm "$existing" >/dev/null || true
+    fi
+    return 0
+  fi
+
+  warn "$(t "Контейнер $name не прошёл проверку запуска" "Container $name failed its startup check")"
+  docker rm -f "$candidate" >/dev/null || return 1
+  [[ -n "$existing" ]] || return 1
+  docker rename "$existing" "$name" || return 1
+  [[ "$running" == true ]] || return 1
+  info "$(t "Возврат к предыдущему контейнеру $name" "Restoring previous container $name")"
+  docker start "$existing" >/dev/null && container_ready "$name" "$existing" "$attempts"
 }
 
 install_flaresolverr() {
@@ -1416,25 +1531,25 @@ install_flaresolverr() {
   fi
   # Only on 127.0.0.1: the browser API must never be reachable from outside.
   # shm-size: Chrome crashes or hangs on start with Docker's default 64 MB /dev/shm.
-  run_managed_container flaresolverr -p 127.0.0.1:8191:8191 \
+  if ! run_managed_container flaresolverr "$FLARESOLVERR_IMAGE" -p 127.0.0.1:8191:8191 \
     -e LOG_LEVEL=info -e DISABLE_MEDIA=true -e TZ="${TZ:-UTC}" \
-    --cpus "$FLARESOLVERR_CPUS" --memory "$FLARESOLVERR_MEMORY" --shm-size 512m \
-    "$FLARESOLVERR_IMAGE"
-  # cffetch binds 127.0.0.1 inside the container, so it runs on the host network.
-  run_managed_container cffetch --network host \
-    --cpus "$CFFETCH_CPUS" --memory "$CFFETCH_MEMORY" \
-    "$CFFETCH_IMAGE"
-  local tries=60
-  while ((tries-- > 0)); do
-    curl -fsS -m 3 http://127.0.0.1:8191/ >/dev/null 2>&1 && break
-    sleep 2
-  done
-  if curl -fsS -m 3 http://127.0.0.1:8191/ >/dev/null 2>&1; then
-    info "$(t 'FlareSolverr запущен (127.0.0.1:8191), cffetch - 127.0.0.1:8192' 'FlareSolverr is running (127.0.0.1:8191), cffetch - 127.0.0.1:8192')"
-  else
-    warn "$(t 'FlareSolverr не ответил за 2 минуты: docker logs flaresolverr' 'FlareSolverr did not respond within 2 minutes: docker logs flaresolverr')"
+    --cpus "$FLARESOLVERR_CPUS" --memory "$FLARESOLVERR_MEMORY" --shm-size 512m; then
+    warn "$(t 'FlareSolverr недоступен на 127.0.0.1:8191. Установка CrabIndex продолжится без него.' \
+      'FlareSolverr is unavailable at 127.0.0.1:8191. Continuing without it.')"
+    configure_cf_bypass 0
+    return 0
   fi
-  configure_cf_bypass 1
+  info "$(t 'FlareSolverr доступен на 127.0.0.1:8191' 'FlareSolverr is ready at 127.0.0.1:8191')"
+  # cffetch binds 127.0.0.1 inside the container, so it runs on the host network.
+  if run_managed_container cffetch "$CFFETCH_IMAGE" --network host \
+    --cpus "$CFFETCH_CPUS" --memory "$CFFETCH_MEMORY"; then
+    info "$(t 'cffetch доступен на 127.0.0.1:8192' 'cffetch is ready at 127.0.0.1:8192')"
+    configure_cf_bypass 1 1
+  else
+    warn "$(t 'cffetch недоступен. CrabIndex будет использовать только FlareSolverr.' \
+      'cffetch is unavailable. CrabIndex will use FlareSolverr alone.')"
+    configure_cf_bypass 1 0
+  fi
 }
 
 remove_flaresolverr() {

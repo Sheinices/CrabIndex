@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Bump the workspace version and keep Cargo.lock in step, so `cargo ... --locked` in CI and the
-# release build do not fail on a stale lock file.
+# Bump the workspace and cffetch versions together. Keep Cargo.lock in step
+# so the locked builds in CI and the release workflow keep working.
 #
 #   scripts/bump-version.sh 1.2.3        # set version, refresh Cargo.lock, verify --locked
 #   scripts/bump-version.sh 1.2.3 --tag  # ...and create the git tag v1.2.3 (after you commit)
@@ -26,6 +26,8 @@ else
   echo "Cargo.toml: $current -> $version"
 fi
 
+printf '%s\n' "$version" > tools/cffetch/VERSION
+
 # refresh the workspace members' entries in Cargo.lock without touching dependencies
 cargo update --workspace --quiet
 # prove the lock file is consistent the way CI checks it
@@ -33,12 +35,12 @@ cargo metadata --locked --format-version 1 >/dev/null
 echo "Cargo.lock: in step with $version"
 
 if [[ "${2:-}" == "--tag" ]]; then
-  if [[ -n "$(git status --porcelain Cargo.toml Cargo.lock)" ]]; then
-    echo "commit Cargo.toml and Cargo.lock first, then tag" >&2
+  if [[ -n "$(git status --porcelain Cargo.toml Cargo.lock tools/cffetch/VERSION)" ]]; then
+    echo "commit Cargo.toml, Cargo.lock and tools/cffetch/VERSION first, then tag" >&2
     exit 1
   fi
   git tag "v$version"
   echo "tag v$version created: git push origin main v$version"
 else
-  echo "next: git add Cargo.toml Cargo.lock && git commit -m \"v$version\" && git tag v$version && git push origin main v$version"
+  echo "next: git add Cargo.toml Cargo.lock tools/cffetch/VERSION && git commit -m \"v$version\" && git tag v$version && git push origin main v$version"
 fi

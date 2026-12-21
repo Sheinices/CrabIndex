@@ -23,6 +23,8 @@ services:
     environment:
       - TZ=Europe/London
       - UMASK=0027
+      # Set service URLs only when creating a fresh config from the bundled defaults.
+      - CRABINDEX_COMPOSE_SERVICES=1
       # Admin panel path used when the admin token/devkey are generated on first start
       # (default /admin). Entry URL and devkey are printed to the log:
       #   docker logs crabindex 2>&1 | grep 'admin:'   or   docker exec crabindex ./crabindex admin
@@ -125,21 +127,23 @@ services:
           memory: 1024M
           cpus: "1.5"
 
-  # Chrome TLS fast path after FlareSolverr solve (curl_cffi). Host network so
-  # SOCKS hits the same WARP IP as PROXY_URL - cf_clearance is IP-bound.
-  # Binds 127.0.0.1:8192; do not publish. CrabIndex (bridge):
-  #   cffetch.url http://host.docker.internal:8192/fetch
+  # Use the release image or build it from the bundled tools/cffetch directory.
+  # CrabIndex on the Compose network: http://cffetch:8192/fetch
   # Host-run CrabIndex: http://127.0.0.1:8192/fetch
   cffetch:
-    image: ghcr.io/jacred-fdb/cffetch:latest
+    image: ghcr.io/sheinices/crabindex-cffetch:latest
+    build:
+      context: ./tools/cffetch
     container_name: cffetch
     restart: unless-stopped
-    network_mode: host
+    ports:
+      - "127.0.0.1:8192:8192"
     depends_on:
       - warp
     environment:
       - TZ=Europe/London
-      - CFFETCH_PROXY=socks5://127.0.0.1:20001
+      - CFFETCH_BIND=0.0.0.0
+      - CFFETCH_PROXY=socks5://warp:1080
       - CFFETCH_IMPERSONATE=chrome136
     deploy:
       resources:

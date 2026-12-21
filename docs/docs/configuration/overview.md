@@ -93,8 +93,6 @@
 | `maxreadfile` | `200` | `250` |
 | `timeSync` | `60` | `120` |
 | `timeSyncSpidr` | `60` | `360` |
-| `flaresolverr.crawlUrl` | пусто | `http://127.0.0.1:8193/v1` |
-| `cffetch.proxy` | пусто | `socks5://127.0.0.1:20001` |
 | `alloha.timeoutSeconds` | `8` | `10` |
 | `Rutracker.reqMinute` | `8` | `30` |
 | `Knaben.reqMinute` | `8` | `120` |

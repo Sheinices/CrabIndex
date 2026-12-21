@@ -130,6 +130,21 @@ curl -H "X-Dev-Key: DEVKEY" http://127.0.0.1:9117/cron/maintenance/Status
 curl "http://127.0.0.1:9117/api/v1.0/conf?apikey=KEY"   # "apikey": true - ключ принят
 ```
 
+## Ошибка установки cffetch {#cffetch}
+
+Если Docker сообщил `unauthorized` при загрузке образа cffetch, старый установщик мог включить cffetch, проверив только FlareSolverr. Предупреждение `cffetch недоступен (HttpError)` означает, что CrabIndex перешёл на браузер. Проверьте оба сервиса на машине с Docker.
+
+```bash
+curl -fsS http://127.0.0.1:8191/
+curl -fsS http://127.0.0.1:8192/health
+```
+
+Если первый запрос успешен, а второй не возвращает `"ok": true`, можно временно отключить `cffetch.enable` в панели и оставить `flaresolverr.enable` включённым. Загрузка через браузер обычно медленнее.
+
+Для повторной установки используйте `install.sh` из v1.5.9 или новее с флагами `--update --flaresolverr`. Обычный `--update` оставляет контейнеры как есть. Если скачать образ не удастся, установщик соберёт его из файлов релиза.
+
+Для [Docker Compose](../deployment/docker.md) обновите секцию `cffetch` и каталог `tools/cffetch` из того же релиза. Запустите `docker compose up -d --build cffetch` и проверьте адрес `http://cffetch:8192/fetch` в существующем конфиге CrabIndex.
+
 ## Rutracker / Kinozal: 403 или «Just a moment…»
 
 1. Проверьте FlareSolverr и cffetch:
@@ -140,7 +155,7 @@ curl "http://127.0.0.1:9117/api/v1.0/conf?apikey=KEY"   # "apikey": true - кл�
    curl -s http://127.0.0.1:9117/cron/cloudflare/Warmup
    ```
 
-2. Если CrabIndex в Docker, а FlareSolverr в `network_mode: host`, адреса должны быть `http://host.docker.internal:…` - см. [FlareSolverr и cffetch](../configuration/flaresolverr.md).
+2. Сверьте [адреса FlareSolverr и cffetch](../configuration/flaresolverr.md) для своей схемы запуска.
 3. На VPS с IP дата-центра Cloudflare может не выдавать cookie даже браузеру - выпускайте FlareSolverr через WARP.
 4. `cffetch.proxy` должен совпадать с `PROXY_URL` FlareSolverr: cookie `cf_clearance` привязана к IP.
 

@@ -178,7 +178,9 @@ cp Data/example.yaml init.yaml
 1. Создайте релиз с тегом `vX.Y.Z` («Create a new release» → «Publish release»).
 2. Workflow собирает `wwwroot/` (сайт, админ-панель, документация) и сервер под Linux x86_64 и arm64 (musl), macOS arm64 и x86_64, Windows x86_64.
 3. К релизу прикрепляются архивы `crabindex-<платформа>.tar.gz` / `.zip` (имена без версии, поэтому ссылка `/releases/latest/download/<имя>` всегда ведёт на последнюю сборку) и `SHA256SUMS`.
-4. Публикуется Docker-образ `ghcr.io/sheinices/crabindex:<версия>` и `:latest` для amd64 и arm64 (`Dockerfile.release`, из готовых бинарников).
+4. В каждый архив входит `tools/cffetch`. Из этого каталога собирается и тестируется отдельный образ. Для Linux amd64 и arm64 публикуются `ghcr.io/sheinices/crabindex` и `ghcr.io/sheinices/crabindex-cffetch` с тегами версии без `v` и `latest`.
+
+После первой публикации проверьте, что образ cffetch можно скачать без авторизации. Если пакет закрыт, откройте доступ в [настройках GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
 
 ### Смена версии
 
@@ -186,11 +188,11 @@ cp Data/example.yaml init.yaml
 
 ```bash
 scripts/bump-version.sh 1.2.3          # или: make bump VERSION=1.2.3
-git add Cargo.toml Cargo.lock && git commit -m "v1.2.3"
+git add Cargo.toml Cargo.lock tools/cffetch/VERSION && git commit -m "v1.2.3"
 git tag v1.2.3 && git push origin main v1.2.3
 ```
 
-Скрипт правит `Cargo.toml`, выполняет `cargo update --workspace` (обновляет в `Cargo.lock` только крейты workspace, сторонние зависимости не трогает) и проверяет `cargo metadata --locked`. CI отдельным шагом проверяет, что `Cargo.lock` не отстал, и пишет понятную ошибку; сборка релиза перед `cargo build --locked` сама синхронизирует версии крейтов workspace в `Cargo.lock`, так что тег на свежем коммите с поднятой версией соберётся даже без обновлённого lock-файла.
+Скрипт обновляет `Cargo.toml` и `tools/cffetch/VERSION`, выполняет `cargo update --workspace` и проверяет `cargo metadata --locked`. Сторонние зависимости в `Cargo.lock` остаются прежними. При упаковке версия cffetch должна совпадать с версией в `Cargo.toml` и тегом релиза.
 
 Версия берётся из тега и видна в баннере, `/version`, админ-панели и Swagger. Пересобрать уже существующий тег можно вручную: Actions → Release → «Run workflow» с указанием тега.
 

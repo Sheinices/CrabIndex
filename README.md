@@ -95,6 +95,8 @@ HDD и сетевые диски (SMB, NFS) не подходят: на милл
 
 Конфиг - `/opt/crabindex/init.yaml`, данные - `/opt/crabindex/Data/`. Обновление - `... | sudo bash -s -- --update`, удаление - `--uninstall [--purge]`, проверка системы - `--check`, все параметры - `--help`. Ручная установка со своим unit-файлом - в [документации](docs/docs/installation.md) и на странице [Linux](docs/docs/deployment/linux.md).
 
+С v1.5.9 [cffetch](tools/cffetch) выпускается вместе с CrabIndex. При установке с `--flaresolverr` установщик использует образ `ghcr.io/sheinices/crabindex-cffetch` той же версии или собирает его из файлов релиза. Если cffetch не запустился, а FlareSolverr доступен, CrabIndex продолжит работу через браузер. Для исправления старой установки см. [восстановление после ошибки](docs/docs/operations/troubleshooting.md#cffetch).
+
 Статистика контейнеров в панели выключена по умолчанию. Флаг `--docker-stats` даёт службе доступ к Docker API с правами уровня root на хосте. Чтобы сохранить доступ, передавайте флаг и при `--update`. Подробнее о [переходе со старых версий](docs/docs/deployment/linux.md#docker-stats).
 
 ### Docker / Docker Compose
@@ -312,6 +314,7 @@ waf:
 | `crates/crabindex` | Бинарник: HTTP-сервер, безопасность, конфиг API, health, Swagger, фоновые задачи |
 | `crates/crab-core` | Модели, конфигурация, FileDB, HTTP-клиент, парсинг, логирование |
 | `crates/crab-cloudflare` | FlareSolverr / cffetch, прогрев Cloudflare-сессий |
+| `tools/cffetch` | HTTP-сервис cffetch, Dockerfile и тесты |
 | `crates/crab-trackers-*` | Парсеры трекеров |
 | `crates/crab-search` | Поиск, Jackett / Torznab / torrents API |
 | `crates/crab-tracks` | Модуль tracks и статистика |

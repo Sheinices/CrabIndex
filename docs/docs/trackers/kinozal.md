@@ -61,7 +61,7 @@ Cookie перестаёт действовать после выхода из а
 
 ### Cloudflare
 
-`kinozal.guru` отвечает `403` с заголовком `cf-mitigated: challenge`, поэтому прямые запросы не проходят. При таком ответе HTTP-клиент CrabIndex автоматически переключается на решатель Cloudflare: включите `flaresolverr.enable: true`, а для быстрых повторных запросов после решения - `cffetch` (`ghcr.io/jacred-fdb/cffetch`). Kinozal получает собственную сессию браузера `crabindex-kinozal_guru`. Настройка - [FlareSolverr и cffetch](../configuration/flaresolverr.md).
+При ответе `403` с заголовком `cf-mitigated: challenge` CrabIndex использует FlareSolverr, если он включён. У Kinozal отдельная сессия браузера `crabindex-kinozal_guru`. Сервис cffetch для повторных запросов необязателен. Подробнее в разделе [FlareSolverr и cffetch](../configuration/flaresolverr.md).
 
 ## Cron-маршруты
 

@@ -5,7 +5,7 @@
 #   crabindex-linux-x86_64.tar.gz   crabindex-linux-arm64.tar.gz
 #   crabindex-macos-arm64.tar.gz    crabindex-macos-x86_64.tar.gz
 #   crabindex-windows-x86_64.zip    SHA256SUMS
-# plus a multi-arch Docker image ghcr.io/<owner>/crabindex:<version> and :latest.
+# plus multi-arch Docker images for crabindex and crabindex-cffetch, tagged <version> and latest.
 name: Release
 
 on:
@@ -120,6 +120,14 @@ jobs:
           cp -r wwwroot "$dir/wwwroot"
           cp Data/example.yaml Data/example.conf Data/crontab Data/run-job.sh "$dir/Data/"
           cp README.md LICENSE "$dir/"
+          # Manual rebuilds of older tags can predate the bundled helper.
+          if [[ -f scripts/package-cffetch.sh ]]; then
+            bash scripts/package-cffetch.sh "$dir"
+            if [[ "$(<"$dir/tools/cffetch/VERSION")" != "$CRABINDEX_VERSION" ]]; then
+              echo "::error::cffetch version does not match the release tag"
+              exit 1
+            fi
+          fi
           if [[ -z "$ext" ]]; then
             cp scripts/install.sh "$dir/install.sh"
             chmod 755 "$dir/install.sh" "$dir/crabindex" "$dir/Data/run-job.sh"
@@ -191,6 +199,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - name: Build and publish CrabIndex cffetch
+        if: hashFiles('release/linux-amd64/tools/cffetch/Dockerfile') != ''
+        uses: docker/build-push-action@v7
+        with:
+          context: release/linux-amd64/tools/cffetch
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}-cffetch:${{ env.VERSION }}
+            ${{ env.IMAGE }}-cffetch:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
       - uses: docker/build-push-action@v7
         with:
           context: .

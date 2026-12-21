@@ -55,6 +55,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -S warning scripts/install.sh scripts/tests/*.sh scripts/build-web-ui.sh Data/run-job.sh entrypoint.sh
+      - run: |
+          shellcheck -S warning scripts/install.sh scripts/tests/*.sh scripts/build-web-ui.sh \
+            scripts/bump-version.sh scripts/package-cffetch.sh Data/run-job.sh entrypoint.sh
       - run: bash scripts/tests/install-docker-stats.sh
       - run: bash scripts/tests/install-update-checks.sh
+      - run: bash scripts/tests/install-cloudflare.sh
+      - name: Build and test the bundled cffetch service
+        run: |
+          bash scripts/package-cffetch.sh dist
+          docker compose -f dist/docker-compose.example.yml config --quiet
+          docker build -t crabindex-cffetch:ci dist/tools/cffetch
