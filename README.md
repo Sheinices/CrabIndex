@@ -22,6 +22,7 @@
 - ☁️ **FlareSolverr в админке** - статистика ошибок обхода Cloudflare по трекерам, подсказки по лимитам, закрытие сессий браузера и пауза в один клик
 - ⬆️ **Обновление из админки** - проверка новой версии на GitHub и обновление в один клик с проверкой SHA256
 - 📚 **Документация** - встроена в сервер: `http://<хост>:9117/docs/` (исходники в [`docs/`](docs/), Docusaurus)
+- 📘 **[CrabIndex на DeepWiki](https://deepwiki.com/Sheinices/CrabIndex)** - обзор архитектуры и ответы на вопросы по коду проекта
 - 📖 **OpenAPI / Swagger** - `/openapi.yaml`, `/swagger/v1/swagger.json`, интерактивная документация на `/swagger`
 - 🗂️ **25 трекеров** - парсинг и sync
 - 🔐 **Прокси** (HTTP/SOCKS, Tor для .onion), FlareSolverr + cffetch для хостов за Cloudflare
