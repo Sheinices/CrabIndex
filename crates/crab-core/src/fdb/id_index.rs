@@ -214,9 +214,14 @@ pub fn build_with(
     let mut guard = ScanGuard { published: false };
     let _pace = super::pace::scan();
     let mut n = 0usize;
+    // rows that predate the first-seen store are imported by the first scan
+    let mut seeder = (!super::first_seen::seeded()).then(super::first_seen::Seeder::default);
     for (key, _) in super::master_db_snapshot() {
         let bucket = intern(&key);
         for (url, t) in super::open_read(&key, false, false) {
+            if let Some(seeder) = seeder.as_mut() {
+                seeder.add(&t.magnet, &t.createTime);
+            }
             if t.trackerName.is_empty() {
                 continue;
             }
@@ -231,6 +236,9 @@ pub fn build_with(
                 scan.observe(&t.trackerName, id, bucket, false);
             }
         }
+    }
+    if let Some(seeder) = seeder {
+        seeder.finish();
     }
 
     // Publish atomically. Dropping millions of previous entries must not

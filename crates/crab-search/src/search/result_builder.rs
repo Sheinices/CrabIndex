@@ -267,7 +267,7 @@ pub fn build(torrents: &TorrentMap, apikey: Option<&str>, rqnum: bool) -> Vec<Re
             } else {
                 crab_core::fdb::size_from_name(&i.sizeName) as f64
             },
-            PublishDate: i.createTime,
+            PublishDate: i.first_seen_or_created(),
             Category: Some(cats),
             CategoryDesc: desc,
             Seeders: i.sid,

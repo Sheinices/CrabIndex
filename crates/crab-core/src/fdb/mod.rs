@@ -17,6 +17,7 @@
 
 mod details;
 mod duplicates;
+pub mod first_seen;
 pub mod id_index;
 mod jsonstream;
 mod master;
@@ -41,7 +42,7 @@ use std::sync::Arc;
 
 use crate::log::{self, cat};
 use crate::models::TorrentDetails;
-use crate::util::{is_blank, search_name, search_name_or_empty};
+use crate::util::{is_blank, magnet_infohash, search_name, search_name_or_empty};
 use crate::{conf, time};
 
 /// Shard contents: url → row (insertion ordered).
@@ -306,15 +307,33 @@ impl FileDb {
         let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
         let _guard = id_index::write_guard(id);
         let mut migrate: Option<(TorrentDetails, String, bool)> = None;
+        // Read before taking this shard's lock: the copy a changed name leaves behind in
+        // another bucket tells a replaced torrent from a new topic.
+        let moved_from = id_index::lookup(&torrent.trackerName, id)
+            .filter(|k| k.as_ref() != self.key)
+            .and_then(|k| {
+                open_read(&k, false, false)
+                    .into_iter()
+                    .find(|(url, row)| {
+                        row.trackerName.eq_ignore_ascii_case(&torrent.trackerName)
+                            && torrent_id_from_url(&torrent.trackerName, url) == id
+                    })
+                    .map(|(_, row)| row)
+            });
         {
             let mut state = self.inner.lock();
             // An unlisted file can still contain unrelated rows from a
             // previous migration. Commit it before publishing any of them.
             let backup =
                 (!state.db.is_empty() && !MASTER_DB.contains_key(&self.key)).then(|| state.clone());
-            let Some(updated) =
-                add_or_update_core(&self.key, &mut state, torrent, &mut migrate, merge)
-            else {
+            let Some(updated) = add_or_update_core(
+                &self.key,
+                &mut state,
+                torrent,
+                &mut migrate,
+                merge,
+                moved_from.as_ref(),
+            ) else {
                 return false;
             };
             if migrate.is_none() {
@@ -451,6 +470,40 @@ fn upt(
     }
 }
 
+/// Copy the infohash's first-seen time from the store into `t`, recording `candidate` when the
+/// hash is new to the store (`fresh`: the row or its hash is new, so "no date" means now). A
+/// time that arrives with the same magnet (sync, bucket migration) is the candidate instead.
+fn stamp_first_seen(
+    t: &mut TorrentDetails,
+    incoming: &TorrentDetails,
+    candidate: DateTime<Utc>,
+    fresh: bool,
+    st: &mut ShardState,
+) {
+    let carried = !time::is_min(&incoming.firstSeen)
+        && magnet_infohash(&incoming.magnet) == magnet_infohash(&t.magnet);
+    let candidate = if carried {
+        incoming.firstSeen
+    } else {
+        candidate
+    };
+    let seen = if time::is_min(&candidate) && !fresh {
+        None
+    } else {
+        first_seen::resolve(&t.magnet, candidate)
+    };
+    let seen = match seen {
+        Some(seen) => seen,
+        // the old hash's time must not outlive it
+        None if fresh => time::min(),
+        None => return,
+    };
+    if seen != t.firstSeen {
+        t.firstSeen = seen;
+        st.savechanges = true;
+    }
+}
+
 fn is_lostfilm(t: &str) -> bool {
     t.eq_ignore_ascii_case("lostfilm")
 }
@@ -486,6 +539,7 @@ fn add_or_update_core(
     torrent: &TorrentDetails,
     migrate: &mut Option<(TorrentDetails, String, bool)>,
     merge: Option<MergeExisting>,
+    moved_from: Option<&TorrentDetails>,
 ) -> Option<DateTime<Utc>> {
     let mut found_by_id = false;
     let mut existing: Option<TorrentDetails> = st.db.get(&torrent.url).cloned();
@@ -548,12 +602,17 @@ fn add_or_update_core(
             upt(&mut t, st, &mut update_full, true, true);
         }
 
-        if !time::is_min(&torrent.createTime) && torrent.createTime > t.createTime {
+        // the tracker itself reports a newer date (it does stamp re-uploads)
+        let redated = !time::is_min(&torrent.createTime) && torrent.createTime > t.createTime;
+        if redated {
             t.createTime = torrent.createTime;
             upt(&mut t, st, &mut update_full, false, false);
         }
 
+        let mut rehashed = false;
         if !is_blank(&torrent.magnet) && torrent.magnet != t.magnet {
+            let old = magnet_infohash(&t.magnet);
+            rehashed = old.is_some() && old != magnet_infohash(&torrent.magnet);
             // A replacement in the same topic invalidates the old size even
             // when the new Atom row supplies no size of its own.
             if t.trackerName.eq_ignore_ascii_case("rutracker")
@@ -568,6 +627,16 @@ fn add_or_update_core(
             t.ffprobe = None;
             t.magnet = torrent.magnet.clone();
             upt(&mut t, st, &mut update_full, false, true);
+        }
+
+        if rehashed || time::is_min(&t.firstSeen) {
+            let candidate = if rehashed && !redated {
+                time::now()
+            } else {
+                // a new hash the tracker dated itself, or a row older than the store
+                t.createTime
+            };
+            stamp_first_seen(&mut t, torrent, candidate, rehashed, st);
         }
 
         if torrent.sid != t.sid {
@@ -719,6 +788,17 @@ fn add_or_update_core(
             ffprobe: torrent.ffprobe.clone(),
             ..Default::default()
         };
+
+        // The topic was renamed into this bucket with another torrent and the same topic
+        // date: a replacement, seen now - exactly as if the row had stayed in its bucket.
+        let replaced = moved_from.is_some_and(|old| {
+            let old_hash = magnet_infohash(&old.magnet);
+            old_hash.is_some()
+                && old_hash != magnet_infohash(&t.magnet)
+                && t.createTime <= old.createTime
+        });
+        let candidate = if replaced { time::now() } else { t.createTime };
+        stamp_first_seen(&mut t, torrent, candidate, true, st);
 
         t._sn = search_name_or_empty(&t.name);
         if is_blank(&t._sn) && !is_blank(&t.title) {

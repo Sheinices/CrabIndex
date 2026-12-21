@@ -470,7 +470,7 @@ fn map_v1(i: &TorrentDetails, rqnum: bool) -> Result {
         },
         Title: opt(&i.title),
         Size: i.size,
-        PublishDate: i.createTime,
+        PublishDate: i.first_seen_or_created(),
         Category: Some(cats),
         CategoryDesc: desc.map(str::to_string),
         Seeders: i.sid,
