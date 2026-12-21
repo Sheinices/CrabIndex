@@ -124,8 +124,10 @@ pub fn seeded() -> bool {
     std::path::Path::new(DIR).join(SEEDED).exists()
 }
 
-/// One-time import of the rows that predate the store: every infohash gets the earliest
-/// `createTime` among the rows that carry it. Hashes already recorded are left alone.
+/// One-time import of the rows that predate the store: every infohash gets the latest
+/// `createTime` among the rows that carry it. A topic date is never later than the moment
+/// the torrent was put there, but it can be years earlier (an old topic updated in place),
+/// so the latest one is the closest estimate. Hashes already recorded are left alone.
 #[derive(Default)]
 pub struct Seeder {
     items: Vec<(Hash, u32)>,
@@ -153,8 +155,9 @@ impl Seeder {
     }
 
     fn finish_in(mut self, dir: &str) -> std::io::Result<usize> {
-        // sorted by hash, earliest time first: dedup keeps the earliest
-        self.items.sort_unstable();
+        // sorted by hash, latest time first: dedup keeps the latest
+        self.items
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
         self.items.dedup_by_key(|(h, _)| *h);
         let mut written = 0;
         for group in self.items.chunk_by(|a, b| bucket(&a.0) == bucket(&b.0)) {
@@ -221,15 +224,21 @@ mod tests {
     }
 
     #[test]
-    fn seed_keeps_the_earliest_date_and_never_overwrites() {
+    fn seed_keeps_the_latest_date_and_never_overwrites() {
         let dir = tmp("seed");
         assert_eq!(resolve_in(&dir, &h(2, 1), 500).unwrap(), 500);
         let seeder = Seeder {
-            items: vec![(h(2, 1), 10), (h(2, 2), 80), (h(2, 2), 40), (h(3, 1), 70)],
+            items: vec![
+                (h(2, 1), 10),
+                (h(2, 2), 40),
+                (h(2, 2), 80),
+                (h(2, 2), 60),
+                (h(3, 1), 70),
+            ],
         };
         assert_eq!(seeder.finish_in(&dir).unwrap(), 2);
         assert_eq!(resolve_in(&dir, &h(2, 1), 1).unwrap(), 500);
-        assert_eq!(resolve_in(&dir, &h(2, 2), 1).unwrap(), 40);
+        assert_eq!(resolve_in(&dir, &h(2, 2), 1).unwrap(), 80);
         assert_eq!(resolve_in(&dir, &h(3, 1), 1).unwrap(), 70);
         assert!(std::path::Path::new(&dir).join(SEEDED).exists());
         let _ = std::fs::remove_dir_all(dir);
