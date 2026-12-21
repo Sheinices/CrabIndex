@@ -127,7 +127,7 @@ function readCollapsed() {
 /// Health signals (see crabindex::health) with a link to the section that fixes them.
 /// A signal can be hidden (kept on the server until it resolves); the list itself folds and the
 /// state is remembered per browser.
-function HealthCard({ issues, notifyConfigured, onChange }) {
+export function HealthCard({ issues, notifyConfigured, onChange }) {
   const t = useT();
   const [testState, setTestState] = useState(null);
   const [collapsed, setCollapsed] = useState(readCollapsed);
@@ -183,6 +183,10 @@ function HealthCard({ issues, notifyConfigured, onChange }) {
     const params = { ...(i.params || {}) };
     if (typeof params.minutes === "number") params.minutes = formatNumber(params.minutes);
     if (typeof params.remaining === "number") params.remaining = formatNumber(params.remaining);
+    if (i.id === "fs_backoff") params.until = formatDate(params.until);
+    const textKey = i.id === "fs_backoff" && params.timeoutStreak > 0
+      ? "issue_fs_backoff_timeouts_text"
+      : `issue_${i.id}_text`;
     const uid = i.key ? `${i.id}:${i.key}` : i.id;
     return (
       <li
@@ -192,7 +196,7 @@ function HealthCard({ issues, notifyConfigured, onChange }) {
         <AlertTriangle className={`mt-0.5 size-4 shrink-0 ${isMuted ? "text-muted" : error ? "text-danger" : "text-warn"}`} aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <p className="font-medium">{t(`issue_${i.id}_title`, params)}</p>
-          <p className="text-muted">{t(`issue_${i.id}_text`, params)}</p>
+          <p className="text-muted">{t(textKey, params)}</p>
         </div>
         <div className="flex shrink-0 gap-1.5">
           {i.link ? (

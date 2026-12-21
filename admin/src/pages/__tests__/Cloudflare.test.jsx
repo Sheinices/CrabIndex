@@ -47,10 +47,10 @@ const STATUS = {
   },
 }
 
-function stubFetch() {
+function stubFetch(status = STATUS) {
   const fn = vi.fn(async (url) => {
     const u = String(url)
-    const body = u.includes('/cron/cloudflare/sessions/close') ? { ok: true, closed: 1, busy: 0 } : STATUS
+    const body = u.includes('/cron/cloudflare/sessions/close') ? { ok: true, closed: 1, busy: 0 } : status
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   vi.stubGlobal('fetch', fn)
@@ -79,6 +79,33 @@ describe('CloudflarePage', () => {
     expect(screen.getByText('Вкладка упала: 6')).toBeInTheDocument()
     expect(screen.getByText(/Вкладки браузера падают по памяти: 6/)).toBeInTheDocument()
     expect(screen.getAllByText(/docker update --memory 6g/).length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    [{ timeoutStreak: 3, okRatio: 0, windowRequests: 3 }, /после 3 тайм-аутов подряд/],
+    [{ okRatio: 0.25, windowRequests: 8 }, /успешных 25% из 8/],
+  ])('shows the cause of the browser pause for %o', async (cause, expected) => {
+    stubFetch({
+      ...STATUS,
+      backoff: [{ host: 'open.selezen.org', until: '2026-09-26T08:25:00Z', level: 0, ...cause }],
+    })
+    renderPage()
+    expect(await screen.findByText(expected)).toHaveTextContent('пауза браузера до')
+    expect(screen.getByRole('button', { name: 'снять' })).toBeEnabled()
+  })
+
+  it('keeps the active pause and its clear action visible after a stats reset', async () => {
+    const fetch = stubFetch({
+      ...STATUS,
+      stats: { hosts: [], recentErrors: [] },
+      backoff: [{ host: 'slow.test', until: '2026-09-26T08:25:00Z', level: 1, timeoutStreak: 3 }],
+    })
+    renderPage()
+    expect(await screen.findByText(/после 3 тайм-аутов подряд/)).toHaveTextContent('№2')
+    await userEvent.click(screen.getByRole('button', { name: 'снять' }))
+    const call = fetch.mock.calls.find(([url]) => String(url).includes('/backoff/clear?host=slow.test'))
+    expect(call[1].method).toBe('POST')
+    expect(call[1].headers['X-Crab-Admin']).toBe('1')
   })
 
   it('closes one host session through the admin API with the CSRF header', async () => {

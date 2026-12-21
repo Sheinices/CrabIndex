@@ -83,17 +83,19 @@ fn note_valid_browse() {
     CONSECUTIVE_STALES.store(0, Ordering::SeqCst);
 }
 
-async fn note_stale_browse() {
+async fn note_stale_browse(ct: &CancellationToken) -> Result<(), trackers::Cancelled> {
     let n = CONSECUTIVE_STALES.fetch_add(1, Ordering::SeqCst) + 1;
     if n < STALE_RECYCLE_AFTER {
-        return;
+        return Ok(());
     }
     CONSECUTIVE_STALES.store(0, Ordering::SeqCst);
     parser_log::write(
         TRACKER_NAME,
         "recycle FlareSolverr session after consecutive stale shells",
     );
-    common::recycle_session(&tracker_host()).await;
+    ct.run_until_cancelled(common::recycle_session(&tracker_host()))
+        .await
+        .ok_or(trackers::Cancelled)
 }
 
 fn cookie_header() -> Option<String> {
@@ -356,6 +358,15 @@ async fn ensure_logged_in() -> bool {
     take_login().await
 }
 
+async fn login_for_job(ct: &CancellationToken) -> anyhow::Result<()> {
+    let logged_in = ct
+        .run_until_cancelled(ensure_logged_in())
+        .await
+        .ok_or(trackers::Cancelled)?;
+    anyhow::ensure!(logged_in, "login failed");
+    Ok(())
+}
+
 async fn get_browse_html(
     browse_url: &str,
     ct: &CancellationToken,
@@ -558,7 +569,7 @@ async fn read_listing(
         net::cf::retry_at(&conf().Kinozal.host).is_none(),
         "source paused"
     );
-    anyhow::ensure!(ensure_logged_in().await, "login failed");
+    login_for_job(ct).await?;
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
 
     let browse_url = format!(
@@ -620,7 +631,7 @@ async fn read_listing(
             TRACKER_NAME,
             format!("browse stale/empty shell: {browse_url} {}", diag(&html)),
         );
-        note_stale_browse().await;
+        note_stale_browse(ct).await?;
         return Ok(None);
     }
 
@@ -629,7 +640,7 @@ async fn read_listing(
             TRACKER_NAME,
             format!("browse filter mismatch: {browse_url} {}", diag(&html)),
         );
-        note_stale_browse().await;
+        note_stale_browse(ct).await?;
         return Ok(None);
     }
 
@@ -650,7 +661,7 @@ async fn read_listing(
         || (parser::is_valid_browse_page(html.as_deref()) && !logged_in)
     {
         *COOKIE.lock() = None;
-        anyhow::ensure!(take_login().await, "login failed");
+        login_for_job(ct).await?;
 
         html = get_browse_html_retrying_transient(&browse_url, ct).await?;
         if parser::browse_filters_mismatch(html.as_deref(), cat, arg) {
@@ -658,7 +669,7 @@ async fn read_listing(
                 TRACKER_NAME,
                 format!("browse filter mismatch: {browse_url} {}", diag(&html)),
             );
-            note_stale_browse().await;
+            note_stale_browse(ct).await?;
             return Ok(None);
         }
         if parser::is_empty_search_result(html.as_deref()) {
@@ -684,7 +695,7 @@ async fn read_listing(
             || !parser::is_valid_browse_page(html.as_deref())
         {
             if stale {
-                note_stale_browse().await;
+                note_stale_browse(ct).await?;
             }
             return Ok(None);
         }
@@ -848,7 +859,7 @@ pub async fn update_tasks_parse() -> String {
                     let mismatch =
                         parser::browse_filters_mismatch(html.as_deref(), cat, Some(&arg));
                     if parser::is_stale_listing_html(html.as_deref()) || mismatch {
-                        note_stale_browse().await;
+                        note_stale_browse(&ct).await?;
                     } else if parser::is_valid_browse_page(html.as_deref()) {
                         note_valid_browse();
                     }
@@ -1102,4 +1113,23 @@ pub fn router() -> Router {
                 latest_response(q_i32(&q, "pages", 5)).await
             }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_a_job_stops_waiting_for_another_login() {
+        let _held = LOGIN_SEMAPHORE.acquire().await.unwrap();
+        let ct = CancellationToken::new();
+        let mut login = Box::pin(login_for_job(&ct));
+        assert!(futures::poll!(&mut login).is_pending());
+        ct.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(1), login)
+            .await
+            .expect("cancelled jobs should not wait for the login timeout")
+            .unwrap_err();
+        assert!(error.is::<trackers::Cancelled>());
+    }
 }

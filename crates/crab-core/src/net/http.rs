@@ -405,6 +405,7 @@ async fn with_cancel<T>(
 ) -> Option<T> {
     match ct {
         Some(ct) => tokio::select! {
+            biased;
             _ = ct.cancelled() => None,
             r = fut => Some(r),
         },
@@ -421,12 +422,17 @@ fn host_of(url: &str) -> String {
 
 static NON_CF_BLOCK_LOGGED: Lazy<DashMap<String, bool>> = Lazy::new(DashMap::new);
 
+async fn fetch_guarded(url: &str, o: &Req) -> Option<String> {
+    let fetch = cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers);
+    with_cancel(&o.cancel, fetch).await.flatten()
+}
+
 /// GET returning body + response meta.
 pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
     let host = host_of(url);
 
     if cf::is_guarded(&host) {
-        return match cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers).await {
+        return match fetch_guarded(url, o).await {
             Some(b) => (Some(b), BaseResponse::ok_synthetic(url)),
             None => (None, BaseResponse::failed(url)),
         };
@@ -466,9 +472,7 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
             }
             if cf::is_challenge_body(&body) {
                 cf::mark_guarded(&host);
-                if let Some(b) =
-                    cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers).await
-                {
+                if let Some(b) = fetch_guarded(url, o).await {
                     return (Some(b), BaseResponse::ok_synthetic(url));
                 }
                 continue;
@@ -491,9 +495,7 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
         }
         if challenge {
             cf::mark_guarded(&host);
-            if let Some(b) =
-                cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers).await
-            {
+            if let Some(b) = fetch_guarded(url, o).await {
                 return (Some(b), BaseResponse::ok_synthetic(url));
             }
         }

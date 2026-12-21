@@ -5,7 +5,8 @@
 //! solved, tabs crashing, timeouts), hammering FlareSolverr only burns CPU: the host goes into
 //! backoff and browser requests are skipped for a while (the cffetch fast path still runs). The
 //! pause doubles on every failed probe, up to `backoffMaxMinutes`, and one successful request
-//! ends it. Decisions use a sliding window of recent outcomes, not the lifetime counters.
+//! ends it. A run of browser timeouts can also trigger a pause when individual requests
+//! take so long that the ratio window never receives enough samples.
 
 use chrono::{DateTime, Duration, Utc};
 use dashmap::DashMap;
@@ -15,8 +16,10 @@ use std::collections::VecDeque;
 
 /// Window the failure ratio is computed over.
 const WINDOW_MINUTES: i64 = 30;
-/// Fewer outcomes than this in the window: no decision.
+/// Minimum sample size for the failure ratio.
 const MIN_REQUESTS: usize = 8;
+/// At five minutes per timeout only six attempts fit in the ratio window.
+const TIMEOUT_STREAK: u8 = 3;
 /// Backoff starts when at most this share of the window succeeded.
 const MAX_OK_RATIO: f64 = 0.25;
 const KEEP: usize = 200;
@@ -24,6 +27,7 @@ const KEEP: usize = 200;
 #[derive(Default)]
 struct HostState {
     outcomes: VecDeque<(DateTime<Utc>, bool)>,
+    consecutive_timeouts: u8,
     /// Skip browser requests until then; `None` when not backing off.
     until: Option<DateTime<Utc>>,
     /// Doublings applied so far (0 = first pause).
@@ -34,6 +38,42 @@ struct HostState {
     entered: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Success,
+    Failure,
+    Timeout,
+}
+
+impl HostState {
+    fn resume(&mut self) {
+        self.until = None;
+        self.since = None;
+        self.level = 0;
+        self.probing = false;
+        self.consecutive_timeouts = 0;
+        self.outcomes.clear();
+    }
+
+    fn observe(&mut self, now: DateTime<Utc>, outcome: Outcome) {
+        // A shared solver can spend time on other hosts between two attempts.
+        // Only a gap longer than the window breaks an otherwise continuous streak.
+        let cutoff = now - Duration::minutes(WINDOW_MINUTES);
+        if self.outcomes.back().is_none_or(|(t, _)| *t < cutoff) {
+            self.consecutive_timeouts = 0;
+        }
+        if outcome == Outcome::Timeout {
+            self.consecutive_timeouts = self.consecutive_timeouts.saturating_add(1);
+        } else {
+            self.consecutive_timeouts = 0;
+        }
+        self.outcomes.push_back((now, outcome == Outcome::Success));
+        while self.outcomes.len() > KEEP {
+            self.outcomes.pop_front();
+        }
+    }
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackoffInfo {
@@ -41,9 +81,11 @@ pub struct BackoffInfo {
     pub since: DateTime<Utc>,
     pub until: DateTime<Utc>,
     pub level: u32,
-    /// Successful share of the last window when the pause was entered / extended.
+    /// Outcomes in the window that triggered the initial pause.
     pub ok_ratio: f64,
     pub window_requests: usize,
+    /// Zero if the failure ratio alone triggered the pause.
+    pub timeout_streak: u8,
     pub entered: u64,
 }
 
@@ -59,7 +101,7 @@ fn settings() -> (bool, i64, i64) {
     )
 }
 
-fn window(st: &mut HostState, now: DateTime<Utc>) -> (usize, usize) {
+fn prune_window(st: &mut HostState, now: DateTime<Utc>) {
     let cutoff = now - Duration::minutes(WINDOW_MINUTES);
     while st
         .outcomes
@@ -69,6 +111,9 @@ fn window(st: &mut HostState, now: DateTime<Utc>) -> (usize, usize) {
     {
         st.outcomes.pop_front();
     }
+}
+
+fn window(st: &HostState) -> (usize, usize) {
     let ok = st.outcomes.iter().filter(|(_, ok)| *ok).count();
     (st.outcomes.len(), ok)
 }
@@ -79,11 +124,27 @@ fn window(st: &mut HostState, now: DateTime<Utc>) -> (usize, usize) {
 pub(crate) struct Probe {
     host: String,
     until: DateTime<Utc>,
+    cancelled: bool,
+}
+
+impl Probe {
+    /// The caller stopped during setup, before a page request was sent.
+    pub(crate) fn cancel(mut self) {
+        self.cancelled = true;
+    }
 }
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        record(&self.host, false, Some(self.until));
+        if self.cancelled {
+            if let Some(mut st) = HOSTS.get_mut(&self.host) {
+                if st.until == Some(self.until) {
+                    st.probing = false;
+                }
+            }
+            return;
+        }
+        record(&self.host, Outcome::Failure, Some(self.until), Utc::now());
     }
 }
 
@@ -117,45 +178,53 @@ pub(crate) fn admit(host: &str) -> Result<Option<Probe>, DateTime<Utc>> {
         return Err(until);
     }
     st.probing = true;
-    Ok(Some(Probe { host: key, until }))
+    Ok(Some(Probe {
+        host: key,
+        until,
+        cancelled: false,
+    }))
 }
 
 /// Record a browser outcome (also the probe's); returns `true` when the host just entered or
 /// extended a backoff, so the caller can log it once.
 pub fn note(host: &str, ok: bool) -> bool {
-    record(host, ok, None)
+    let outcome = if ok {
+        Outcome::Success
+    } else {
+        Outcome::Failure
+    };
+    record(host, outcome, None, Utc::now())
 }
 
-fn record(host: &str, ok: bool, unfinished_probe: Option<DateTime<Utc>>) -> bool {
+pub(crate) fn note_timeout(host: &str) -> bool {
+    record(host, Outcome::Timeout, None, Utc::now())
+}
+
+fn record(
+    host: &str,
+    outcome: Outcome,
+    unfinished_probe: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
     let (enabled, base_min, max_min) = settings();
     let key = host.trim().to_lowercase();
     if key.is_empty() {
         return false;
     }
-    let now = Utc::now();
     let mut st = HOSTS.entry(key).or_default();
     if let Some(until) = unfinished_probe {
         if !st.probing || st.until != Some(until) {
             return false;
         }
     }
-    st.outcomes.push_back((now, ok));
-    while st.outcomes.len() > KEEP {
-        st.outcomes.pop_front();
-    }
-    if !enabled {
-        st.until = None;
-        st.probing = false;
+    if !enabled || (outcome == Outcome::Success && st.until.is_some()) {
+        // A successful probe starts a fresh window. Old failures must not
+        // immediately pause a recovered host on its next transient error.
+        st.resume();
         return false;
     }
-    if ok {
-        // one good answer ends the pause and resets the ladder
-        st.until = None;
-        st.since = None;
-        st.level = 0;
-        st.probing = false;
-        return false;
-    }
+    // Keep the original window and reason visible throughout a long pause.
+    // Failed probes change the next deadline, not the initial diagnosis.
     let was_probe = st.probing;
     st.probing = false;
     if st.until.is_some() && was_probe {
@@ -169,8 +238,15 @@ fn record(host: &str, ok: bool, unfinished_probe: Option<DateTime<Utc>>) -> bool
     if st.until.is_some() {
         return false;
     }
-    let (n, oks) = window(&mut st, now);
-    if n >= MIN_REQUESTS && (oks as f64) / (n as f64) <= MAX_OK_RATIO {
+    st.observe(now, outcome);
+    if outcome == Outcome::Success {
+        return false;
+    }
+    prune_window(&mut st, now);
+    let (n, oks) = window(&st);
+    if st.consecutive_timeouts >= TIMEOUT_STREAK
+        || (n >= MIN_REQUESTS && (oks as f64) / (n as f64) <= MAX_OK_RATIO)
+    {
         st.level = 0;
         st.until = Some(now + Duration::minutes(base_min.min(max_min)));
         st.since = Some(now);
@@ -182,15 +258,16 @@ fn record(host: &str, ok: bool, unfinished_probe: Option<DateTime<Utc>>) -> bool
 
 /// Hosts currently backing off (admin panel, health).
 pub fn active() -> Vec<BackoffInfo> {
-    let now = Utc::now();
+    if !settings().0 {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    for mut e in HOSTS.iter_mut() {
-        let host = e.key().clone();
-        let st = e.value_mut();
+    for e in HOSTS.iter() {
+        let st = e.value();
         let Some(until) = st.until else { continue };
-        let (n, oks) = window(st, now);
+        let (n, oks) = window(st);
         out.push(BackoffInfo {
-            host,
+            host: e.key().clone(),
             since: st.since.unwrap_or(until),
             until,
             level: st.level,
@@ -200,6 +277,11 @@ pub fn active() -> Vec<BackoffInfo> {
                 0.0
             },
             window_requests: n,
+            timeout_streak: if st.consecutive_timeouts >= TIMEOUT_STREAK {
+                st.consecutive_timeouts
+            } else {
+                0
+            },
             entered: st.entered,
         });
     }
@@ -212,10 +294,7 @@ pub fn clear(host: &str) -> bool {
     let key = host.trim().to_lowercase();
     match HOSTS.get_mut(&key) {
         Some(mut st) if st.until.is_some() => {
-            st.until = None;
-            st.since = None;
-            st.level = 0;
-            st.probing = false;
+            st.resume();
             true
         }
         _ => false,
@@ -261,6 +340,7 @@ mod tests {
         assert!(until > Utc::now() + Duration::minutes(14));
         let a = active();
         assert_eq!((a.len(), a[0].level, a[0].window_requests), (1, 0, 8));
+        assert_eq!(a[0].timeout_streak, 0);
 
         // time passes: emulate by moving `until` into the past
         HOSTS.get_mut(h).unwrap().until = Some(Utc::now() - Duration::seconds(1));
@@ -289,6 +369,21 @@ mod tests {
     }
 
     #[test]
+    fn ratio_at_one_quarter_still_starts_a_pause_without_a_timeout_streak() {
+        let _g = SERIAL.lock();
+        configure(true);
+        let host = "mixed.test";
+        for ok in [true, false, false, true, false, false, false] {
+            assert!(!note(host, ok));
+        }
+        assert!(note_timeout(host));
+        let pause = &active()[0];
+        assert_eq!(pause.window_requests, 8);
+        assert_eq!(pause.ok_ratio, 0.25);
+        assert_eq!(pause.timeout_streak, 0);
+    }
+
+    #[test]
     fn mostly_good_hosts_never_back_off_and_disable_switch_works() {
         let _g = SERIAL.lock();
         configure(true);
@@ -299,8 +394,97 @@ mod tests {
         configure(false);
         for _ in 0..20 {
             note("off.test", false);
+            assert!(!note_timeout("off.test"));
         }
         assert!(admit("off.test").unwrap().is_none());
         assert!(!clear("off.test"));
+    }
+
+    #[test]
+    fn slow_timeouts_pause_per_host_even_when_the_ratio_window_is_too_small() {
+        let _g = SERIAL.lock();
+        configure(true);
+        let now = Utc::now();
+        let timeout = |host, seconds| {
+            record(
+                host,
+                Outcome::Timeout,
+                None,
+                now - Duration::seconds(seconds),
+            )
+        };
+        // Two sites sharing the same browser, with five-minute timeouts.
+        // The second site waited another 25 minutes for its third turn.
+        assert!(!timeout("second.test", 1802));
+        assert!(!timeout("second.test", 1501));
+        assert!(!timeout("slow.test", 903));
+        assert!(!timeout("slow.test", 602));
+        assert!(timeout("SLOW.TEST", 301));
+        assert!(timeout("second.test", 0));
+        let third_timeout = now - Duration::seconds(301);
+        assert_eq!(
+            retry_at("slow.test"),
+            Some(third_timeout + Duration::minutes(15))
+        );
+        assert_eq!(retry_at("second.test"), Some(now + Duration::minutes(15)));
+        assert!(retry_at("idle.test").is_none());
+
+        assert!(clear("slow.test"));
+        assert!(!note_timeout("slow.test"));
+        assert!(retry_at("slow.test").is_none());
+    }
+
+    #[test]
+    fn timeout_streak_is_interrupted_by_success_other_errors_and_long_idle_gaps() {
+        let _g = SERIAL.lock();
+        configure(true);
+        for (host, ok) in [("recovered.test", true), ("different.test", false)] {
+            assert!(!note_timeout(host));
+            assert!(!note_timeout(host));
+            assert!(!note(host, ok));
+            assert!(!note_timeout(host));
+            assert!(!note_timeout(host));
+            assert!(note_timeout(host));
+        }
+        let old = Utc::now() - Duration::minutes(31);
+        assert!(!record("idle.test", Outcome::Timeout, None, old));
+        assert!(!record("idle.test", Outcome::Timeout, None, old));
+        assert!(!note_timeout("idle.test"));
+    }
+
+    #[test]
+    fn only_one_attempt_is_admitted_per_probe_and_recovery_clears_the_streak() {
+        let _g = SERIAL.lock();
+        configure(true);
+        let host = "probe.test";
+        for _ in 0..3 {
+            note_timeout(host);
+        }
+        HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        admit(host).unwrap().unwrap().cancel();
+        assert!(retry_at(host).is_none());
+        assert_eq!(active()[0].level, 0, "cancelled before sending a request");
+
+        for minutes in [30, 60, 120, 120] {
+            HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+            let probe = admit(host).unwrap().unwrap();
+            assert!(admit(host).is_err());
+            let before = Utc::now();
+            assert!(note_timeout(host));
+            let until = retry_at(host).unwrap();
+            assert!(until >= before + Duration::minutes(minutes));
+            assert!(until <= Utc::now() + Duration::minutes(minutes));
+            drop(probe);
+            assert_eq!(retry_at(host), Some(until));
+            let pause = &active()[0];
+            assert_eq!(pause.timeout_streak, 3);
+            assert_eq!(pause.window_requests, 3);
+        }
+        HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        let probe = admit(host).unwrap().unwrap();
+        assert!(!note(host, true));
+        drop(probe);
+        assert!(!note_timeout(host));
+        assert!(active().is_empty());
     }
 }

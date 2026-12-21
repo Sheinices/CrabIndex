@@ -36,13 +36,16 @@ pub fn classify(message: &str) -> ErrorKind {
     let l = message.to_lowercase();
     if l.contains("tab crashed") {
         ErrorKind::TabCrashed
-    } else if l.contains("read timed out")
-        || l.contains("httpconnectionpool")
+    } else if l.contains("timed out")
         || l.contains("timeout after")
-        || l.contains("timed out")
+        || l.contains("read timeout")
+        || l.contains("connect timeout")
     {
         ErrorKind::BrowserTimeout
-    } else if l.contains("unreachable") || l.contains("empty response") {
+    } else if l.contains("unreachable")
+        || l.contains("empty response")
+        || l.contains("connection refused")
+    {
         ErrorKind::Unreachable
     } else if l.contains("session") {
         ErrorKind::SessionError
@@ -118,21 +121,22 @@ fn short(message: &str) -> String {
     }
 }
 
-/// One browser request finished (`error` = FlareSolverr message / failure reason).
-pub fn browser(host: &str, ms: u64, error: Option<&str>) {
+/// Record one browser request and return the same error class used by the counters.
+pub fn browser(host: &str, ms: u64, error: Option<&str>) -> Option<ErrorKind> {
     let now = Utc::now();
+    let error = error.map(|message| (classify(message), short(message)));
     with(host, |s| {
         s.browser_requests += 1;
         s.total_browser_ms += ms;
         s.max_browser_ms = s.max_browser_ms.max(ms);
-        match error {
+        match &error {
             None => {
                 s.browser_ok += 1;
                 s.last_ok_at = Some(now);
             }
-            Some(msg) => {
+            Some((kind, message)) => {
                 s.browser_failed += 1;
-                match classify(msg) {
+                match kind {
                     ErrorKind::TabCrashed => s.tab_crashed += 1,
                     ErrorKind::BrowserTimeout => s.browser_timeouts += 1,
                     ErrorKind::ChallengeFailed => s.challenge_failed += 1,
@@ -142,22 +146,22 @@ pub fn browser(host: &str, ms: u64, error: Option<&str>) {
                     ErrorKind::Other => s.other_errors += 1,
                 }
                 s.last_error_at = Some(now);
-                s.last_error = Some(short(msg));
+                s.last_error = Some(message.clone());
             }
         }
     });
-    if let Some(msg) = error {
-        let mut r = RECENT.lock();
-        if r.len() >= RECENT_MAX {
-            r.pop_front();
-        }
-        r.push_back(ErrorEntry {
-            at: now,
-            host: host.to_lowercase(),
-            kind: classify(msg),
-            message: short(msg),
-        });
+    let (kind, message) = error?;
+    let mut r = RECENT.lock();
+    if r.len() >= RECENT_MAX {
+        r.pop_front();
     }
+    r.push_back(ErrorEntry {
+        at: now,
+        host: host.to_lowercase(),
+        kind,
+        message,
+    });
+    Some(kind)
 }
 
 pub fn session_created(host: &str) {
@@ -227,6 +231,10 @@ mod tests {
             ErrorKind::BrowserTimeout
         );
         assert_eq!(
+            classify("HTTPConnectionPool(host='localhost', port=1): [Errno 61] Connection refused"),
+            ErrorKind::Unreachable
+        );
+        assert_eq!(
             classify("Error: Session not found"),
             ErrorKind::SessionError
         );
@@ -248,8 +256,11 @@ mod tests {
     #[test]
     fn counters_and_ring() {
         reset();
-        browser("Example.org", 1200, None);
-        browser("example.org", 800, Some("Message: tab crashed"));
+        assert_eq!(browser("Example.org", 1200, None), None);
+        assert_eq!(
+            browser("example.org", 800, Some("Message: tab crashed")),
+            Some(ErrorKind::TabCrashed)
+        );
         fast("example.org", true);
         let h = hosts()
             .into_iter()

@@ -102,8 +102,12 @@ export function CloudflarePage() {
   }
 
   const d = st.data
-  const hosts = d?.stats?.hosts || []
-  const backoffByHost = Object.fromEntries((d?.backoff || []).map((b) => [b.host, b]))
+  const backoffByHost = new Map((d?.backoff || []).map((b) => [b.host, b]))
+  const hosts = [...(d?.stats?.hosts || [])]
+  // Resetting counters does not end a pause. Keep its clear button available.
+  for (const host of backoffByHost.keys()) {
+    if (!hosts.some((h) => h.host === host)) hosts.push({ host })
+  }
   const clearBackoff = (host) => act(`backoff:${host}`, () => clearCloudflareBackoff(host), () => t('cf_backoff_cleared', { host }))
   const tot = totals(hosts)
   const errors = d?.stats?.recentErrors || []
@@ -198,6 +202,7 @@ export function CloudflarePage() {
                         ['other', h.otherErrors],
                       ].filter(([, n]) => n > 0)
                       const rate = failRate(h)
+                      const pause = backoffByHost.get(h.host)
                       return (
                         <tr key={h.host}>
                           <td>
@@ -205,10 +210,16 @@ export function CloudflarePage() {
                               <StatusDot tone={TONE_DOT[hostTone(h)]} />
                               {h.host}
                             </span>
-                            {backoffByHost[h.host] ? (
+                            {pause ? (
                               <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-warn">
                                 <PauseCircle className="size-3.5" aria-hidden="true" />
-                                {t('cf_backoff_until', { time: formatDate(backoffByHost[h.host].until), level: backoffByHost[h.host].level + 1, ok: Math.round(backoffByHost[h.host].okRatio * 100), n: backoffByHost[h.host].windowRequests })}
+                                {t(pause.timeoutStreak > 0 ? 'cf_backoff_timeouts' : 'cf_backoff_until', {
+                                  time: formatDate(pause.until),
+                                  level: pause.level + 1,
+                                  timeoutStreak: pause.timeoutStreak,
+                                  ok: Math.round(pause.okRatio * 100),
+                                  n: pause.windowRequests,
+                                })}
                                 <button type="button" className="underline decoration-dotted hover:text-fg" onClick={() => clearBackoff(h.host)} disabled={!!busy}>
                                   {t('cf_backoff_clear')}
                                 </button>
@@ -227,7 +238,7 @@ export function CloudflarePage() {
                           </td>
                           <td className="text-right tabular-nums">{avgSeconds(h) ?? '-'}</td>
                           <td className="text-right tabular-nums" title={t('cf_sessions_col_tip')}>
-                            {h.sessionsCreated} / {h.sessionsRecycled} / {h.sessionsClosedIdle}
+                            {formatNumber(h.sessionsCreated)} / {formatNumber(h.sessionsRecycled)} / {formatNumber(h.sessionsClosedIdle)}
                           </td>
                           <td className="text-right tabular-nums" title={t('cf_fast_col_tip')}>
                             {formatNumber(h.fastOk)} / {formatNumber(h.fastFailed)}

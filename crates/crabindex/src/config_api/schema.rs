@@ -338,7 +338,12 @@ pub fn get() -> Value {
             field("flaresolverr.recycleAfterTimeouts", "int", "Recycle после N timeout", Some("Destroy сессии после N подряд browser timeout (дефолт 3)"), min(1)),
             field("flaresolverr.guardedHours", "int", "Guarded hours", Some("Сколько помнить CF на хосте"), min(1)),
             field("flaresolverr.recheckMinutes", "int", "Recheck (мин)", Some("Как часто пробовать обычный GET"), min(1)),
-            fd("flaresolverr.backoff", "bool", "Пауза при отказах", Some("Если за полчаса успешных браузерных запросов к сайту меньше четверти (не меньше 8 запросов), браузер к нему не ходит backoffMinutes; каждая неудачная проба удваивает паузу до backoffMaxMinutes. Быстрый путь cffetch работает")),
+            fd(
+                "flaresolverr.backoff",
+                "bool",
+                "Пауза при отказах",
+                Some("Браузер делает паузу для сайта после трёх тайм-аутов подряд или если за 30 минут успешны не более 25% из как минимум 8 запросов. Первая пауза длится backoffMinutes. Каждая неудачная проба удваивает паузу до backoffMaxMinutes. cffetch продолжает работать."),
+            ),
             field("flaresolverr.backoffMinutes", "int", "Первая пауза (мин)", None, min(1)),
             field("flaresolverr.backoffMaxMinutes", "int", "Максимальная пауза (мин)", None, min(1)),
         ]),

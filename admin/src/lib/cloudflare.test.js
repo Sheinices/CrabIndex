@@ -58,6 +58,12 @@ describe('cloudflare helpers', () => {
     expect(a[1].command).toContain('docker update --memory')
   })
 
+  it('suggests checking resource usage before changing CPU limits for timeouts', () => {
+    const items = advice({ stats: { hosts: [host({ browserTimeouts: 3, browserFailed: 3 })] } })
+    expect(items).toHaveLength(1)
+    expect(items[0].command).toBe('docker stats --no-stream flaresolverr')
+  })
+
   it('stays quiet when everything is fine', () => {
     expect(advice({ enabled: true, solver: { reachable: true }, stats: { hosts: [host({ browserFailed: 0 })] } })).toEqual([])
     expect(advice(null)).toEqual([])

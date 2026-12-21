@@ -213,6 +213,21 @@ async fn fast_path_serves_page_with_forwarded_headers() {
 }
 
 #[tokio::test]
+async fn a_browser_pause_still_allows_the_fast_path() {
+    let _s = SERIAL.lock().await;
+    let (fs, cf) = start().await;
+    configure(&fs, &cf, true, "");
+    set_modes(FsMode::Ok, CfMode::Page);
+    for _ in 0..8 {
+        crab_cloudflare::backoff::note("paused.test", false);
+    }
+    let page = fetch_async("https://paused.test/", None, None, &[]).await;
+    assert_eq!(page.as_deref(), Some("<html>fast page</html>"));
+    assert!(fs_calls().is_empty());
+    assert!(crab_cloudflare::backoff::clear("paused.test"));
+}
+
+#[tokio::test]
 async fn browser_cookies_are_validated_and_remembered() {
     let _s = SERIAL.lock().await;
     let (fs, cf) = start().await;

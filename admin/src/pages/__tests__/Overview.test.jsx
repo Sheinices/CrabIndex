@@ -3,8 +3,28 @@
 
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { formatDate } from "../../lib/format.js";
-import { SyncCheckRow } from "../Overview.jsx";
+import { HealthCard, SyncCheckRow } from "../Overview.jsx";
+
+describe("HealthCard", () => {
+  it.each([
+    [{ timeoutStreak: 3, okPercent: 0, requests: 3 }, /После 3 тайм-аутов подряд/],
+    [{ okPercent: 25, requests: 8 }, /25% из 8 браузерных запросов/],
+  ])("shows the browser pause reason and local retry time for %o", (cause, expected) => {
+    const until = "2026-12-22T01:15:00Z";
+    const params = { host: "slow.test", until, level: 2, ...cause };
+    render(
+      <MemoryRouter>
+        <HealthCard issues={[{ id: "fs_backoff", key: params.host, params }]} />
+      </MemoryRouter>,
+    );
+    const text = screen.getByText(expected);
+    expect(text).toHaveTextContent(formatDate(until));
+    expect(text).toHaveTextContent(/пауза №2/i);
+    expect(text).toHaveTextContent("одну пробную попытку");
+  });
+});
 
 function row(sync) {
   return (

@@ -15,9 +15,11 @@ use indexmap::IndexMap;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use crab_core::conf;
 use crab_core::config::FlareSolverrSettings;
@@ -80,7 +82,7 @@ struct BrowserSession {
     host: String,
     solver_url: String,
     /// One request per session at a time.
-    gate: tokio::sync::Mutex<()>,
+    gate: Arc<tokio::sync::Mutex<()>>,
     st: Mutex<SessionState>,
 }
 
@@ -115,6 +117,76 @@ fn solver_gate(url: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+/// Dropping an HTTP handler or a parser future cancels queued work and retries.
+/// A command already sent to FlareSolverr must finish under the solver lock:
+/// closing its HTTP connection would leave Chromium running without that lock.
+async fn browser_task<T, F>(work: impl FnOnce(CancellationToken) -> F) -> Option<T>
+where
+    T: Send + 'static,
+    F: Future<Output = Option<T>> + Send + 'static,
+{
+    let caller = CancellationToken::new();
+    let _cancel_on_drop = caller.clone().drop_guard();
+    tokio::spawn(work(caller)).await.ok().flatten()
+}
+
+fn browser_paused(host: &str) -> bool {
+    cf::is_paused() || crate::backoff::retry_at(host).is_some()
+}
+
+async fn solver_turn(
+    v: &View,
+    host: &str,
+    caller: &CancellationToken,
+) -> Option<OwnedMutexGuard<()>> {
+    if browser_paused(host) {
+        return None;
+    }
+    let lock = solver_gate(&v.url).lock_owned();
+    let guard = caller.run_until_cancelled(lock).await?;
+    // The request ahead of us may have just put this host on pause.
+    if caller.is_cancelled() || browser_paused(host) {
+        return None;
+    }
+    Some(guard)
+}
+
+/// One page attempt, including any required session setup. A retry must
+/// acquire both locks again because another host may have used the last tab.
+struct BrowserTurn {
+    session: Arc<BrowserSession>,
+    _probe: Option<crate::backoff::Probe>,
+    _session_lock: OwnedMutexGuard<()>,
+    _solver_lock: OwnedMutexGuard<()>,
+}
+
+impl BrowserTurn {
+    async fn start(v: &View, host: &str, caller: &CancellationToken) -> Option<Self> {
+        let solver = solver_turn(v, host, caller).await?;
+        let probe = crate::backoff::admit(host).ok()?;
+        let session = session_for_host(v, host);
+        let gate = session.gate.clone().lock_owned().await;
+        let ready = session.alive() || create_session(v, &session, caller).await;
+        // A separate crawl solver may have paused the host during setup.
+        // Our own probe also looks busy to retry_at, so allow it through.
+        if caller.is_cancelled()
+            || cf::is_paused()
+            || (probe.is_none() && crate::backoff::retry_at(host).is_some())
+        {
+            if let Some(probe) = probe {
+                probe.cancel();
+            }
+            return None;
+        }
+        ready.then_some(Self {
+            session,
+            _probe: probe,
+            _session_lock: gate,
+            _solver_lock: solver,
+        })
+    }
+}
+
 /// FlareSolverr session id for a host, charset `[A-Za-z0-9_-]`.
 /// `kinozal.guru` → `crabindex-kinozal_guru`.
 pub fn session_name_for(host: Option<&str>) -> String {
@@ -144,7 +216,7 @@ fn session_for_host(v: &View, host: &str) -> Arc<BrowserSession> {
                 name,
                 host: host.to_lowercase(),
                 solver_url: v.url.clone(),
-                gate: tokio::sync::Mutex::new(()),
+                gate: Arc::new(tokio::sync::Mutex::new(())),
                 st: Mutex::new(SessionState {
                     alive: false,
                     may_exist: false,
@@ -208,6 +280,9 @@ pub async fn fetch_async(
             FastOutcome::NotAvailable => break,
             FastOutcome::ClearanceLost => {}
         }
+        if browser_paused(&host) {
+            return None;
+        }
         renewal = acquire_renewal(&host).await;
         if renewal.is_some() {
             break;
@@ -216,48 +291,79 @@ pub async fn fetch_async(
 
     let url = url.to_string();
     let cookie = cookie.map(str::to_string);
-    tokio::spawn(async move {
+    browser_task(|caller| async move {
         let _renewal = renewal;
-        fetch_browser(&v, &host, &url, cookie.as_deref()).await
+        fetch_browser(&v, &host, &url, cookie.as_deref(), &caller).await
     })
     .await
-    .ok()
-    .flatten()
 }
 
-async fn fetch_browser(v: &View, host: &str, url: &str, cookie: Option<&str>) -> Option<String> {
-    let solver = solver_gate(&v.url);
-    let _solver_guard = solver.lock().await;
-    if cf::is_paused() {
-        return None;
-    }
-    let _probe = crate::backoff::admit(host).ok()?;
-    let session = session_for_host(v, host);
-    let _gate = session.gate.lock().await;
-
-    if !session.alive() && !create_session(v, &session).await {
-        return None;
-    }
-
-    let (outcome, html, fail) = request_with_timeout_retries(v, &session, url, cookie).await;
-
-    if outcome == FetchOutcome::Ok {
-        session.st.lock().consecutive_browser_timeouts = 0;
-        touch_session(v, &session);
-        return html;
-    }
-    if outcome == FetchOutcome::PageFailed {
-        if fail.as_deref() == Some(CHALLENGE_HTML_MSG) {
-            destroy_session(v, &session).await;
+async fn fetch_browser(
+    v: &View,
+    host: &str,
+    url: &str,
+    cookie: Option<&str>,
+    caller: &CancellationToken,
+) -> Option<String> {
+    let mut retries = Retries::default();
+    let mut recycled = false;
+    loop {
+        // A retry goes to the back of the queue. Even the delay must be
+        // outside both locks, so a different site can use the solver.
+        if retries.pending() {
+            caller
+                .run_until_cancelled(tokio::time::sleep(std::time::Duration::from_millis(1500)))
+                .await?;
         }
-        return None;
+        let turn = BrowserTurn::start(v, host, caller).await?;
+        let session = turn.session.as_ref();
+        let (outcome, html, fail) = request(v, session, url, cookie, caller).await;
+        if outcome == FetchOutcome::Ok {
+            session.st.lock().consecutive_browser_timeouts = 0;
+            touch_session(v, session);
+            return html;
+        }
+
+        let message = fail.as_deref().unwrap_or_default();
+        let cleanup = recycled || message == CHALLENGE_HTML_MSG;
+        if caller.is_cancelled() || cf::is_paused() {
+            // Let the idle cleaner handle a broken tab. The former caller
+            // must not start another solver command.
+            if cleanup || is_session_broken_message(message) {
+                session.set_alive(false);
+            }
+            return None;
+        }
+
+        let paused = crate::backoff::retry_at(host).is_some();
+        if !paused && retries.schedule(v, outcome, message) {
+            continue;
+        }
+        if cleanup {
+            if is_browser_timeout_message(message) {
+                session.st.lock().consecutive_browser_timeouts = 1;
+            }
+            destroy_session(v, session).await;
+            return None;
+        }
+        if paused || outcome == FetchOutcome::PageFailed || !needs_recycle(v, session, message) {
+            if is_session_broken_message(message) {
+                session.set_alive(false);
+            }
+            return None;
+        }
+        if !destroy_session(v, session).await {
+            return None;
+        }
+        session.st.lock().consecutive_browser_timeouts = 0;
+        recycled = true;
+        retries = Retries::default();
     }
+}
 
-    let fail_message = fail.unwrap_or_default();
-    let browser_timeout = is_browser_timeout_message(&fail_message);
-    let session_broken = is_session_broken_message(&fail_message);
-
-    if browser_timeout && !session_broken {
+fn needs_recycle(v: &View, session: &BrowserSession, message: &str) -> bool {
+    let host = &session.host;
+    if is_browser_timeout_message(message) && !is_session_broken_message(message) {
         let n = {
             let mut st = session.st.lock();
             st.consecutive_browser_timeouts += 1;
@@ -268,7 +374,7 @@ async fn fetch_browser(v: &View, host: &str, url: &str, cookie: Option<&str>) ->
                 cat::HOST,
                 format!("{host}: FlareSolverr browser timeout ({n}/{}) - сессию оставляем, caller ретраит", v.recycle_after_timeouts),
             );
-            return None;
+            return false;
         }
         log::warn(
             cat::HOST,
@@ -277,31 +383,10 @@ async fn fetch_browser(v: &View, host: &str, url: &str, cookie: Option<&str>) ->
     } else {
         log::warn(
             cat::HOST,
-            format!("{host}: FlareSolverr session recycle - {fail_message}"),
+            format!("{host}: FlareSolverr session recycle - {message}"),
         );
     }
-
-    if !destroy_session(v, &session).await {
-        return None;
-    }
-    session.st.lock().consecutive_browser_timeouts = 0;
-
-    if !create_session(v, &session).await {
-        return None;
-    }
-
-    let (outcome, html, fail) = request_with_timeout_retries(v, &session, url, cookie).await;
-    if outcome == FetchOutcome::Ok {
-        session.st.lock().consecutive_browser_timeouts = 0;
-        log::warn(cat::HOST, format!("{host}: session recycled, OK"));
-        touch_session(v, &session);
-        return html;
-    }
-    if is_browser_timeout_message(fail.as_deref().unwrap_or_default()) {
-        session.st.lock().consecutive_browser_timeouts = 1;
-    }
-    destroy_session(v, &session).await;
-    None
+    true
 }
 
 /// Hold the per-host permit until this renewal finishes, including early exits.
@@ -317,7 +402,8 @@ async fn acquire_renewal(host: &str) -> Option<OwnedSemaphorePermit> {
         tokio::time::Instant::now() + std::time::Duration::from_secs(RENEW_WAIT_SECS as u64);
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        if cffetch::for_host(host).is_some() || gate.available_permits() > 0 {
+        if browser_paused(host) || cffetch::for_host(host).is_some() || gate.available_permits() > 0
+        {
             break;
         }
     }
@@ -535,26 +621,24 @@ pub async fn recycle_session(host: &str) {
         return;
     }
     let host = host.to_string();
-    let _ = tokio::spawn(async move { recycle_inner(v, &host).await }).await;
-}
-
-async fn recycle_inner(v: View, host: &str) {
-    let solver = solver_gate(&v.url);
-    let _solver_guard = solver.lock().await;
-    let session = session_for_host(&v, host);
-    let _gate = session.gate.lock().await;
-    log::warn(
-        cat::HOST,
-        format!(
-            "{host}: FlareSolverr session recycle requested ({})",
-            session.name
-        ),
-    );
-    if !destroy_session(&v, &session).await {
-        return;
-    }
-    session.st.lock().consecutive_browser_timeouts = 0;
-    create_session(&v, &session).await;
+    browser_task(|caller| async move {
+        let _solver = solver_turn(&v, &host, &caller).await?;
+        let session = session_for_host(&v, &host);
+        let _gate = session.gate.lock().await;
+        log::warn(
+            cat::HOST,
+            format!(
+                "{host}: FlareSolverr session recycle requested ({})",
+                session.name
+            ),
+        );
+        if destroy_session(&v, &session).await {
+            session.st.lock().consecutive_browser_timeouts = 0;
+            create_session(&v, &session, &caller).await;
+        }
+        Some(())
+    })
+    .await;
 }
 
 fn touch_session(_v: &View, session: &BrowserSession) {
@@ -570,50 +654,48 @@ fn touch_session(_v: &View, session: &BrowserSession) {
 const CHALLENGE_HTML_RETRIES: u32 = 2;
 const CHALLENGE_HTML_MSG: &str = "challenge html in solution";
 
-async fn request_with_timeout_retries(
-    v: &View,
-    session: &BrowserSession,
-    url: &str,
-    cookie: Option<&str>,
-) -> (FetchOutcome, Option<String>, Option<String>) {
-    let mut timeout_left = v.browser_timeout_retries;
-    let mut challenge_left = CHALLENGE_HTML_RETRIES;
-    let mut first = true;
-    loop {
-        if !first {
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        }
-        first = false;
-        let last = request(v, session, url, cookie).await;
-        let msg = last.2.as_deref().unwrap_or_default();
-        match last.0 {
-            FetchOutcome::PageFailed if msg == CHALLENGE_HTML_MSG && challenge_left > 0 => {
-                challenge_left -= 1;
+#[derive(Default)]
+struct Retries {
+    timeouts: i32,
+    challenges: u32,
+}
+
+impl Retries {
+    fn pending(&self) -> bool {
+        self.timeouts > 0 || self.challenges > 0
+    }
+
+    fn schedule(&mut self, v: &View, outcome: FetchOutcome, msg: &str) -> bool {
+        match outcome {
+            FetchOutcome::PageFailed
+                if msg == CHALLENGE_HTML_MSG && self.challenges < CHALLENGE_HTML_RETRIES =>
+            {
+                self.challenges += 1;
                 log::warn(
                     cat::HOST,
                     format!(
                         "FlareSolverr returned the challenge page as solved - same-session retry {}/{CHALLENGE_HTML_RETRIES}",
-                        CHALLENGE_HTML_RETRIES - challenge_left
+                        self.challenges
                     ),
                 );
             }
             FetchOutcome::BrowserFailed
                 if is_browser_timeout_message(msg)
                     && !is_session_broken_message(msg)
-                    && timeout_left > 0 =>
+                    && self.timeouts < v.browser_timeout_retries =>
             {
-                timeout_left -= 1;
+                self.timeouts += 1;
                 log::warn(
                     cat::HOST,
                     format!(
                         "FlareSolverr browser timeout - same-session retry {}/{}",
-                        v.browser_timeout_retries - timeout_left,
-                        v.browser_timeout_retries
+                        self.timeouts, v.browser_timeout_retries
                     ),
                 );
             }
-            _ => return last,
+            _ => return false,
         }
+        true
     }
 }
 
@@ -622,12 +704,13 @@ async fn request(
     session: &BrowserSession,
     url: &str,
     cookie: Option<&str>,
+    caller: &CancellationToken,
 ) -> (FetchOutcome, Option<String>, Option<String>) {
     let started = std::time::Instant::now();
-    let r = request_inner(v, session, url, cookie).await;
+    let r = request_inner(v, session, url, cookie, caller).await;
     let ms = started.elapsed().as_millis() as u64;
     let ok = r.0 == FetchOutcome::Ok;
-    stats::browser(
+    record_browser(
         &session.host,
         ms,
         if ok {
@@ -636,29 +719,41 @@ async fn request(
             Some(r.2.as_deref().unwrap_or("failed"))
         },
     );
-    note_backoff(&session.host, ok);
     r
 }
 
-/// Feed the backoff ladder and log when a site is paused.
-fn note_backoff(host: &str, ok: bool) {
-    if crate::backoff::note(host, ok) {
-        if let Some(b) = crate::backoff::active()
-            .into_iter()
-            .find(|b| b.host == host.to_lowercase())
-        {
-            log::warn(
-                cat::HOST,
-                format!(
-                    "{host}: браузерные запросы приостановлены до {} (успешных за 30 мин: {:.0}% из {}, пауза №{})",
-                    b.until.format("%H:%M"),
-                    b.ok_ratio * 100.0,
-                    b.window_requests,
-                    b.entered
-                ),
-            );
-        }
+/// Use the same error classification for the dashboard and the pause decision.
+fn record_browser(host: &str, ms: u64, error: Option<&str>) {
+    let paused = match stats::browser(host, ms, error) {
+        Some(stats::ErrorKind::BrowserTimeout) => crate::backoff::note_timeout(host),
+        other => crate::backoff::note(host, other.is_none()),
+    };
+    if !paused {
+        return;
     }
+    let Some(pause) = crate::backoff::active()
+        .into_iter()
+        .find(|b| b.host.eq_ignore_ascii_case(host))
+    else {
+        return;
+    };
+    let cause = if pause.timeout_streak > 0 {
+        format!("{} тайм-аута подряд", pause.timeout_streak)
+    } else {
+        format!(
+            "успешных {:.0}% из {} за 30 минут",
+            pause.ok_ratio * 100.0,
+            pause.window_requests
+        )
+    };
+    log::warn(
+        cat::HOST,
+        format!(
+            "{host}: браузерные запросы приостановлены до {} ({cause}, пауза №{})",
+            pause.until.format("%H:%M UTC"),
+            pause.level + 1
+        ),
+    );
 }
 
 async fn request_inner(
@@ -666,6 +761,7 @@ async fn request_inner(
     session: &BrowserSession,
     url: &str,
     cookie: Option<&str>,
+    caller: &CancellationToken,
 ) -> (FetchOutcome, Option<String>, Option<String>) {
     let mut payload = Map::new();
     payload.insert("cmd".into(), json!("request.get"));
@@ -678,19 +774,18 @@ async fn request_inner(
     }
     // FlareSolverr v2 removed `headers`; proxy only via PROXY_* of the FlareSolverr container.
 
-    let Some(root) = call(
+    let root = match call(
         &v.url,
         Value::Object(payload),
         v.max_timeout_ms as i64 + 30_000,
     )
     .await
-    else {
-        session.set_alive(false);
-        return (
-            FetchOutcome::BrowserFailed,
-            None,
-            Some("empty response / unreachable".into()),
-        );
+    {
+        Ok(root) => root,
+        Err(reason) => {
+            session.set_alive(false);
+            return (FetchOutcome::BrowserFailed, None, Some(reason.into()));
+        }
     };
 
     if !val_str(root.get("status"))
@@ -732,17 +827,15 @@ async fn request_inner(
     }
 
     if let Some(sol) = solution {
-        remember_clearance(url, sol).await;
+        caller
+            .run_until_cancelled(remember_clearance(url, sol))
+            .await;
     }
     (FetchOutcome::Ok, Some(html), None)
 }
 
 pub(crate) fn is_browser_timeout_message(message: &str) -> bool {
-    if message.is_empty() {
-        return false;
-    }
-    let l = message.to_lowercase();
-    l.contains("read timed out") || l.contains("httpconnectionpool") || l.contains("timeout after")
+    stats::classify(message) == stats::ErrorKind::BrowserTimeout
 }
 
 /// The browser behind the session is gone: crashed tab, deleted or unknown session. The only
@@ -784,14 +877,20 @@ fn parse_cookies(cookie: Option<&str>) -> Vec<Value> {
 
 // ---------------------------------------------------------------- sessions
 
-async fn create_session(v: &View, session: &BrowserSession) -> bool {
-    if !make_room(v, session).await {
-        stats::browser(
+async fn create_session(v: &View, session: &BrowserSession, caller: &CancellationToken) -> bool {
+    if caller.is_cancelled() || cf::is_paused() {
+        return false;
+    }
+    let ready = make_room(v, session, caller).await;
+    if caller.is_cancelled() || cf::is_paused() {
+        return false;
+    }
+    if !ready {
+        record_browser(
             &session.host,
             0,
             Some("session inventory or cleanup failed"),
         );
-        note_backoff(&session.host, false);
         return false;
     }
     {
@@ -826,23 +925,16 @@ async fn create_session(v: &View, session: &BrowserSession) -> bool {
             format!("FlareSolverr: сессия {} создана", session.name),
         );
     } else {
-        let msg = root
-            .as_ref()
-            .and_then(|r| val_str(r.get("message")))
-            .unwrap_or_default();
-        stats::browser(
+        let msg = match root {
+            Ok(r) => val_str(r.get("message")).unwrap_or_default(),
+            Err(reason) => reason.to_owned(),
+        };
+        let reason = if msg.is_empty() { "unreachable" } else { &msg };
+        record_browser(
             &session.host,
             0,
-            Some(&format!(
-                "session create failed: {}",
-                if msg.is_empty() {
-                    "unreachable"
-                } else {
-                    msg.as_str()
-                }
-            )),
+            Some(&format!("session create failed: {reason}")),
         );
-        note_backoff(&session.host, false);
         log::error(
             cat::HOST,
             format!(
@@ -864,7 +956,7 @@ async fn destroy_remote(url: &str, name: &str) -> bool {
         60_000,
     )
     .await;
-    let ok = root.as_ref().is_some_and(|response| {
+    let ok = root.as_ref().is_ok_and(|response| {
         let message = val_str(response.get("message"))
             .unwrap_or_default()
             .to_lowercase();
@@ -901,7 +993,7 @@ async fn destroy_session(v: &View, session: &BrowserSession) -> bool {
     true
 }
 
-async fn make_room(v: &View, session: &BrowserSession) -> bool {
+async fn make_room(v: &View, session: &BrowserSession, caller: &CancellationToken) -> bool {
     let Some(remote) = list_solver_sessions(&v.url).await else {
         log::warn(
             cat::HOST,
@@ -926,6 +1018,9 @@ async fn make_room(v: &View, session: &BrowserSession) -> bool {
     PENDING_DESTROYS.retain(|_, (url, name)| url != &v.url || remote.contains(name));
     if remote.contains(&session.name) {
         session.st.lock().may_exist = true;
+        if caller.is_cancelled() || cf::is_paused() {
+            return false;
+        }
         if !destroy_session(v, session).await {
             return false;
         }
@@ -948,6 +1043,9 @@ async fn make_room(v: &View, session: &BrowserSession) -> bool {
         .saturating_add(1)
         .saturating_sub(v.max_sessions);
     for (name, _) in candidates.into_iter().take(remove_count) {
+        if caller.is_cancelled() || cf::is_paused() {
+            return false;
+        }
         if let Some(other) = known.iter().find(|other| other.name == name) {
             other.st.lock().may_exist = true;
             if !destroy_session(v, other).await {
@@ -1085,6 +1183,7 @@ async fn close_sessions_inner(host: Option<&str>) -> (usize, usize) {
 async fn list_solver_sessions(url: &str) -> Option<Vec<String>> {
     call(url, json!({ "cmd": "sessions.list" }), 15_000)
         .await
+        .ok()
         .filter(|r| {
             r["status"]
                 .as_str()
@@ -1191,35 +1290,42 @@ pub async fn close_if_idle() {
     }
 }
 
-/// POST a command to FlareSolverr; `None` when unreachable / not a JSON object.
-async fn call(url: &str, payload: Value, timeout_ms: i64) -> Option<Value> {
-    let res: Result<Value, (String, String)> = async {
-        let resp = CLIENT
-            .post(url)
-            .header("content-type", "application/json; charset=utf-8")
-            .body(payload.to_string())
-            .timeout(std::time::Duration::from_millis(timeout_ms.max(1) as u64))
-            .send()
-            .await
-            .map_err(|e| (error_type_name(&e).to_string(), e.to_string()))?;
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| (error_type_name(&e).to_string(), e.to_string()))?;
-        match serde_json::from_str::<Value>(&text) {
-            Ok(v @ Value::Object(_)) => Ok(v),
-            Ok(_) => Err(("InvalidJson".into(), "response is not a JSON object".into())),
-            Err(e) => Err(("InvalidJson".into(), e.to_string())),
-        }
-    }
-    .await;
-    match res {
-        Ok(v) => Some(v),
-        Err((t, m)) => {
-            log::error(cat::HOST, format!("FlareSolverr недоступен: {t}: {m}"));
-            None
-        }
-    }
+fn command_error(error: reqwest::Error) -> &'static str {
+    let kind = error_type_name(&error);
+    let reason = if error.is_timeout() {
+        "FlareSolverr request timed out"
+    } else {
+        "empty response / unreachable"
+    };
+    log::error(
+        cat::HOST,
+        format!("FlareSolverr недоступен: {kind}: {}", error.without_url()),
+    );
+    reason
+}
+
+/// Keep transport timeouts distinct from immediate connection failures. The
+/// solver may hit the HTTP deadline before returning its own timeout message.
+async fn call(url: &str, payload: Value, timeout_ms: i64) -> Result<Value, &'static str> {
+    let response = CLIENT
+        .post(url)
+        .header("content-type", "application/json; charset=utf-8")
+        .body(payload.to_string())
+        .timeout(std::time::Duration::from_millis(timeout_ms.max(1) as u64))
+        .send()
+        .await
+        .map_err(command_error)?;
+    let text = response.text().await.map_err(command_error)?;
+    let problem = match serde_json::from_str::<Value>(&text) {
+        Ok(v @ Value::Object(_)) => return Ok(v),
+        Ok(_) => "response is not a JSON object".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    log::error(
+        cat::HOST,
+        format!("FlareSolverr недоступен: InvalidJson: {problem}"),
+    );
+    Err("empty response / unreachable")
 }
 
 enum PostOutcome {
@@ -1248,19 +1354,20 @@ async fn post_once(
     let started = std::time::Instant::now();
     let root = call(&v.url, payload, v.max_timeout_ms as i64 + 30_000).await;
     let ms = started.elapsed().as_millis() as u64;
-    let Some(root) = root else {
-        stats::browser(host, ms, Some("login POST: empty response / unreachable"));
-        note_backoff(host, false);
-        session.set_alive(false);
-        return PostOutcome::Failed;
+    let root = match root {
+        Ok(root) => root,
+        Err(reason) => {
+            record_browser(host, ms, Some(&format!("login POST: {reason}")));
+            session.set_alive(false);
+            return PostOutcome::Failed;
+        }
     };
     if !val_str(root.get("status"))
         .map(|s| s.eq_ignore_ascii_case("ok"))
         .unwrap_or(false)
     {
         let message = val_str(root.get("message")).unwrap_or_default();
-        stats::browser(host, ms, Some(&message));
-        note_backoff(host, false);
+        record_browser(host, ms, Some(&message));
         log::error(
             cat::HOST,
             format!("{host}: FlareSolverr POST отказал: {message}"),
@@ -1271,8 +1378,7 @@ async fn post_once(
         }
         return PostOutcome::Failed;
     }
-    stats::browser(host, ms, None);
-    note_backoff(host, true);
+    record_browser(host, ms, None);
     touch_session(v, session);
     PostOutcome::Ok(root)
 }
@@ -1284,50 +1390,35 @@ pub async fn post_form_async(url: &str, form: &str) -> Option<cf::BrowserPost> {
     let v = view()?;
     let url = url.to_string();
     let form = form.to_string();
-    tokio::spawn(async move { post_form_inner(v, &url, &form).await })
-        .await
-        .ok()
-        .flatten()
+    browser_task(|caller| async move { post_form_inner(v, &url, &form, &caller).await }).await
 }
 
-async fn post_form_inner(v: View, url: &str, form: &str) -> Option<cf::BrowserPost> {
+async fn post_form_inner(
+    v: View,
+    url: &str,
+    form: &str,
+    caller: &CancellationToken,
+) -> Option<cf::BrowserPost> {
     let host = host_of(url)?;
-    if cf::is_paused() {
-        return None;
-    }
-    let solver = solver_gate(&v.url);
-    let _solver_guard = solver.lock().await;
-    if cf::is_paused() {
-        return None;
-    }
-    let _probe = crate::backoff::admit(&host).ok()?;
-    let session = session_for_host(&v, &host);
-    let _gate = session.gate.lock().await;
-
-    if !session.alive() && !create_session(&v, &session).await {
-        return None;
-    }
-    let root = match post_once(&v, &session, &host, url, form).await {
-        PostOutcome::Ok(root) => root,
-        PostOutcome::Failed => return None,
-        PostOutcome::SessionBroken => {
-            // A crashed tab stays crashed: every later call fails instantly. Recycle the
-            // session and submit the form once more.
-            log::warn(
-                cat::HOST,
-                format!("{host}: FlareSolverr session recycle after POST failure"),
-            );
-            if !destroy_session(&v, &session).await {
-                return None;
-            }
-            if !create_session(&v, &session).await {
-                return None;
-            }
-            match post_once(&v, &session, &host, url, form).await {
-                PostOutcome::Ok(root) => root,
-                _ => return None,
-            }
+    let mut recycled = false;
+    let root = loop {
+        let turn = BrowserTurn::start(&v, &host, caller).await?;
+        match post_once(&v, &turn.session, &host, url, form).await {
+            PostOutcome::Ok(root) => break root,
+            PostOutcome::SessionBroken if !recycled => {}
+            _ => return None,
         }
+        if caller.is_cancelled() || browser_paused(&host) {
+            return None;
+        }
+        log::warn(
+            cat::HOST,
+            format!("{host}: FlareSolverr session recycle after POST failure"),
+        );
+        if !destroy_session(&v, &turn.session).await {
+            return None;
+        }
+        recycled = true;
     };
 
     let solution = root.get("solution").filter(|s| s.is_object())?;
@@ -1381,6 +1472,18 @@ impl cf::ChallengeSolver for FlareSolverrSolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_silent_solver_counts_as_a_timeout_without_a_json_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        // The socket accepts a connection, but the server never replies.
+        let error = call(&url, json!({"cmd": "request.get"}), 100)
+            .await
+            .unwrap_err();
+        assert!(is_browser_timeout_message(error));
+        drop(listener);
+    }
 
     #[test]
     fn merge_cookies_caller_overrides_browser() {

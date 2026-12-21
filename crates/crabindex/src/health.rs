@@ -347,7 +347,20 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
     // --- FlareSolverr -------------------------------------------------------------------
     if c.flaresolverr.enable {
         for b in crab_cloudflare::backoff::active() {
-            out.push(Issue::new("fs_backoff", &b.host, "warn", "/cloudflare", json!({ "host": b.host, "until": b.until, "level": b.level + 1, "okPercent": (b.ok_ratio * 100.0).round() as i64, "requests": b.window_requests })));
+            out.push(Issue::new(
+                "fs_backoff",
+                &b.host,
+                "warn",
+                "/cloudflare",
+                json!({
+                    "host": b.host,
+                    "until": b.until,
+                    "level": b.level + 1,
+                    "okPercent": (b.ok_ratio * 100.0).round() as i64,
+                    "requests": b.window_requests,
+                    "timeoutStreak": b.timeout_streak,
+                }),
+            ));
         }
         for h in crab_cloudflare::stats::hosts() {
             if h.tab_crashed >= FS_TAB_CRASH_LIMIT {
@@ -770,13 +783,18 @@ pub fn describe(i: &Issue) -> String {
             p["hours"],
             p["limit"]
         ),
-        "fs_backoff" => format!(
-            "FlareSolverr: {} на паузе до {} (успешных {}% из {})",
-            p["host"].as_str().unwrap_or(""),
-            p["until"].as_str().map(|u| &u[11..16]).unwrap_or(""),
-            p["okPercent"],
-            p["requests"]
-        ),
+        "fs_backoff" => {
+            let host = p["host"].as_str().unwrap_or("");
+            let until = p["until"]
+                .as_str()
+                .and_then(|u| u.get(11..16))
+                .unwrap_or("");
+            let reason = match p["timeoutStreak"].as_u64() {
+                Some(n) if n > 0 => format!("{n} тайм-аута подряд"),
+                _ => format!("успешных {}% из {}", p["okPercent"], p["requests"]),
+            };
+            format!("FlareSolverr: {host} на паузе до {until} UTC ({reason})")
+        }
         "test_message" => "Тестовое уведомление CrabIndex".to_string(),
         other => format!("{other}: {p}"),
     }
@@ -1256,6 +1274,28 @@ mod tests {
         assert!(!parsed_here(&c, "rutor"));
         c.disable_trackers = vec!["kinozal".into()];
         assert!(!parsed_here(&c, "kinozal"));
+    }
+
+    #[test]
+    fn browser_pause_notification_distinguishes_timeouts_from_the_error_ratio() {
+        let mut issue = Issue::new(
+            "fs_backoff",
+            "slow.test",
+            "warn",
+            "/cloudflare",
+            json!({
+                "host": "slow.test",
+                "until": "2026-12-22T01:15:00Z",
+                "okPercent": 25,
+                "requests": 8,
+            }),
+        );
+        assert!(describe(&issue).contains("успешных 25% из 8"));
+        issue.params["timeoutStreak"] = json!(3);
+        let message = describe(&issue);
+        assert!(message.contains("slow.test на паузе до 01:15 UTC"));
+        assert!(message.contains("3 тайм-аута подряд"));
+        assert!(!message.contains("25%"));
     }
 
     #[test]

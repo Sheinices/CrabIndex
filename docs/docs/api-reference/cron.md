@@ -94,13 +94,16 @@ curl "http://127.0.0.1:9117/cron/cloudflare/Warmup"
 
 | Маршрут | Описание |
 | --- | --- |
-| `GET /cron/cloudflare/status` | Состояние FlareSolverr (`solver`: доступен ли, версия, сессии в браузере) и cffetch, настройки, открытые сессии, защищённые хосты, сайты на паузе браузера (`backoff`: `host`, `since`, `until`, `level`, `okRatio`, `windowRequests`) и статистика: `stats.hosts` (по каждому сайту запросы через браузер, успехи, ошибки по причинам `tabCrashed`, `browserTimeouts`, `challengeFailed`, `sessionErrors`, `unreachable`, `pageFailed`, `otherErrors`, сессии, быстрый путь, среднее и максимальное время) и `stats.recentErrors` (до 100 последних ошибок) |
+| `GET /cron/cloudflare/status` | Состояние FlareSolverr (`solver` содержит доступность, версию и сессии браузера) и cffetch, настройки, открытые сессии, защищённые хосты и сайты на паузе (`backoff`). В `stats.hosts` для каждого сайта доступны счётчики запросов, успехов, ошибок по причинам, сессий и обращений к cffetch, среднее и максимальное время. В `stats.recentErrors` хранится до 100 последних ошибок |
 | `POST /cron/cloudflare/sessions/close[?host=]` | Закрыть сессии браузера: все или одного сайта. Сессии, занятые запросом, пропускаются. Ответ `{"ok": true, "closed": N, "busy": M}` |
 | `POST /cron/cloudflare/pause?value=true\|false` | Приостановить (`true`) или снова включить (`false`) использование браузера до перезапуска службы. Конфиг не меняется; при паузе закрываются все сессии |
 | `POST /cron/cloudflare/stats/reset` | Обнулить статистику и журнал ошибок |
 | `POST /cron/cloudflare/backoff/clear?host=` | Снять паузу браузера для сайта (см. [FlareSolverr](../configuration/flaresolverr.md)): `{ ok, host }` |
 
-Статистика хранится в памяти и обнуляется при перезапуске.
+`backoff` содержит имя сайта `host`, начало первой паузы `since`, срок текущей паузы `until` и её уровень `level` (с нуля). Доля успешных запросов `okRatio` и размер выборки `windowRequests` относятся к 30 минутам перед первой паузой. Если паузу вызвали тайм-ауты подряд, `timeoutStreak` показывает их число. При срабатывании только по доле ошибок это поле равно нулю. На серверах до 1.5.13 его нет.
+
+Причины ошибок в `stats.hosts` имеют отдельные счётчики `tabCrashed`, `browserTimeouts`, `challengeFailed`, `sessionErrors`, `unreachable`, `pageFailed` и `otherErrors`. Статистика хранится в памяти и обнуляется при перезапуске.
+
 ## GET /jsondb/save
 
 Немедленно сохраняет `masterDb` (индекс FileDB) в `Data/masterDb.bz` в фоне. Кроме этого, изменённый `masterDb` сохраняется автоматически примерно раз в 10 минут. Ручной вызов нужен перед остановкой или обновлением. В `Data/crontab` он стоит каждые 5 минут.

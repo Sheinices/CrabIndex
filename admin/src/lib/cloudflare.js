@@ -81,7 +81,7 @@ export function advice(status) {
       tone: 'warn',
       title: tg('cf_adv_timeout_title', { n: t.browserTimeouts }),
       text: tg('cf_adv_timeout_text'),
-      command: 'docker update --cpus 2 flaresolverr',
+      command: 'docker stats --no-stream flaresolverr',
     })
   }
   if (t.fastFailed > t.fastOk && t.fastFailed >= 10) {
