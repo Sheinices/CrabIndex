@@ -186,7 +186,7 @@ sudo dist/install.sh
 | `--yes`, `-y` | Не задавать вопросов: путь `/admin`, если не указан `--admin-path`; при занятом `9117` - первый свободный порт из `9118-9199` |
 | `--flaresolverr` | Поставить FlareSolverr и cffetch в Docker для обхода Cloudflare, с лимитами CPU и памяти по ресурсам сервера. Ресурсоёмко, см. [FlareSolverr и cffetch](configuration/flaresolverr.md) |
 | `--no-flaresolverr` | Не ставить обход Cloudflare и не спрашивать |
-| `--docker-stats` | Разрешить службе systemd доступ к Docker API для статистики контейнеров. Это даёт права уровня root на хосте. По умолчанию выключено. Для сохранения доступа повторите флаг при `--update`. См. [Linux](deployment/linux.md#docker-stats) |
+| `--docker-stats` | Разрешить службе systemd доступ к Docker API для статистики контейнеров и [обновления cffetch из панели](admin.md#cffetch). Это даёт права уровня root на хосте. По умолчанию выключено. Для сохранения доступа повторите флаг при `--update`. См. [Linux](deployment/linux.md#docker-stats) |
 | `--update` | Обновить существующую установку: конфиг (включая порт) и данные сохраняются |
 | `--uninstall` | Удалить службу, crontab, бинарник и `wwwroot/`. Данные и конфиг остаются |
 | `--purge` | Вместе с `--uninstall`: удалить весь каталог установки (базу, конфиг, логи) и пользователя. Спрашивает подтверждение (или `--yes`) |

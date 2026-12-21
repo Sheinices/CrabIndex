@@ -146,6 +146,7 @@ grep -Fxq "build -t $local_image $context" "$calls"
 never_called '^(image|pull) '
 check_install custom true true registry.example.test/custom:1
 grep -Fq '256m registry.example.test/custom:1' "$calls"
+grep -Fq -- '--label crabindex.cffetch.custom=1' "$calls"
 never_called '^(image|pull|build) '
 
 # Issue #3. A registry refusal must not enable a missing service.

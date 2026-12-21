@@ -15,6 +15,15 @@ import { handleWaf } from './wafMock.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const BASE = '/admin'
+const cffetchStatus = {
+  target: '1.4.0',
+  installed: null,
+  healthy: true,
+  enabled: true,
+  canInstall: false,
+  canUpdate: true,
+  stage: 'idle',
+}
 const SENSITIVE = [
   'apikey', 'devkey', 'cookie', 'u', 'p', 'username', 'password', 'token',
   'telegramtoken', 'webhookurl', 'synckey',
@@ -429,9 +438,14 @@ async function handle(req, res, path, query) {
       },
       asset: { name: 'crabindex-linux-x86_64.tar.gz', url: '#', size: 17_000_000 },
       state: { stage: 'idle', message: '', target: null, startedAt: null },
+      cffetch: query.get('summary') === '1' ? undefined : cffetchStatus,
     })
   }
   if (path === 'update/apply') return send(res, 200, { ok: false, error: 'В режиме разработки обновление не выполняется' })
+  if (path === 'update/cffetch') {
+    if (method === 'GET') return send(res, 200, cffetchStatus)
+    return send(res, 409, { ok: false, error: 'platform' })
+  }
   if (path === 'health/background-jobs') return send(res, 200, { jobs: jobs() })
   if (path === 'trackers/checklogin' && method === 'POST') {
     const slug = (query.get('tracker') || '').toLowerCase()

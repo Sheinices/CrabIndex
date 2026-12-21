@@ -65,9 +65,9 @@ sudo systemctl enable --now crabindex
 
 При `systemctl stop` процесс получает SIGTERM, до 30 секунд ждёт завершения текущих запросов и затем сохраняет правила WAF, ключи и клиентов sync, изменённые шарды и `masterDb`. `TimeoutStopSec` оставляет на это запас.
 
-## Статистика контейнеров {#docker-stats}
+## Статистика контейнеров и обновление cffetch {#docker-stats}
 
-По умолчанию установщик скрывает `/var/run/docker.sock` от службы. Если панели нужна статистика CPU и памяти контейнеров, добавьте `--docker-stats` при установке и при каждом обновлении. Например, для скачанного комплекта выполните `sudo dist/install.sh --update --docker-stats`. Доступ к сокету даёт [права уровня root на хосте](https://docs.docker.com/engine/install/linux-postinstall/), даже если приложение только читает статистику.
+По умолчанию установщик скрывает `/var/run/docker.sock` от службы. Флаг `--docker-stats` открывает доступ к статистике контейнеров и [установке и обновлению cffetch](../admin.md#cffetch) из панели. Доступ к сокету даёт службе [права уровня root на хосте](https://docs.docker.com/engine/install/linux-postinstall/). Чтобы сохранить доступ, указывайте флаг при каждом запуске установщика с `--update`, например `sudo dist/install.sh --update --docker-stats`. Обновление из панели права службы не меняет.
 
 С флагом установщик указывает группу сокета в `SupplementaryGroups` для службы. Задания cron эти права не получают. Для ручной установки с группой сокета `docker` замените строку `InaccessiblePaths=-/var/run/docker.sock` на `SupplementaryGroups=docker` и перезапустите службу после `systemctl daemon-reload`.
 

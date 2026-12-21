@@ -179,8 +179,12 @@ export const saveConfig = (payload) => post('config', payload)
 
 // --- Self-update ---------------------------------------------------------------
 export const getUpdate = (force, opts) => get('update', { ...opts, query: force ? { force: 1 } : undefined })
+export const getUpdateSummary = () => get('update', { query: { summary: 1 }, silent401: true })
 export const getUpdateStatus = (opts) => get('update', { ...opts, query: { status: 1 }, silent401: true })
 export const applyUpdate = (target, opts) => post('update/apply', undefined, { ...opts, query: { target } }).then(ensureOk)
+export const getCffetchUpdate = (opts) => get('update/cffetch', opts)
+export const applyCffetchUpdate = (target, install, opts) =>
+  post('update/cffetch', undefined, { ...opts, query: { target, install: install ? 1 : undefined } }).then(ensureOk)
 
 // --- Cloudflare bypass (FlareSolverr / cffetch) --------------------------------
 export const getCloudflareStatus = (opts) => get('cron/cloudflare/status', opts)

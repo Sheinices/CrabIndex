@@ -97,6 +97,8 @@ HDD и сетевые диски (SMB, NFS) не подходят: на милл
 
 С v1.5.9 [cffetch](tools/cffetch) выпускается вместе с CrabIndex. При установке с `--flaresolverr` установщик использует образ `ghcr.io/sheinices/crabindex-cffetch` той же версии или собирает его из файлов релиза. Если cffetch не запустился, а FlareSolverr доступен, CrabIndex продолжит работу через браузер. Для исправления старой установки см. [восстановление после ошибки](docs/docs/operations/troubleshooting.md#cffetch).
 
+С v1.5.10 служба systemd с доступом к Docker позволяет [установить или обновить cffetch из панели](docs/docs/admin.md#cffetch). Сначала обновите сам CrabIndex, затем откройте **Обновление → cffetch**. Доступ к Docker по умолчанию отключён и даёт службе [права уровня root](docs/docs/deployment/linux.md#docker-stats).
+
 Статистика контейнеров в панели выключена по умолчанию. Флаг `--docker-stats` даёт службе доступ к Docker API с правами уровня root на хосте. Чтобы сохранить доступ, передавайте флаг и при `--update`. Подробнее о [переходе со старых версий](docs/docs/deployment/linux.md#docker-stats).
 
 ### Docker / Docker Compose

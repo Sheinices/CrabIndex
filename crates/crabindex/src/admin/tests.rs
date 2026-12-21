@@ -190,6 +190,7 @@ async fn invalid_requests_look_like_unknown_routes() {
         "/admin/assets/index.js",
         "/admin/api/session",
         "/admin/api/config",
+        "/admin/api/update/cffetch",
     ] {
         let got = snapshot(Req::get(uri).send().await).await;
         assert_eq!(got, unknown, "{uri}");
@@ -411,6 +412,7 @@ async fn csrf_header_is_required_for_mutations() {
 async fn admin_api_requires_session() {
     for uri in [
         "/admin/api/overview",
+        "/admin/api/update/cffetch",
         "/admin/api/logs",
         "/admin/api/logs/rutor.log",
         "/admin/api/config",
@@ -426,6 +428,36 @@ async fn admin_api_requires_session() {
         .send()
         .await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn cffetch_operations_require_session_csrf_and_an_exact_confirmation() {
+    let target = env!("CARGO_PKG_VERSION");
+    let uri = format!("/admin/api/update/cffetch?target={target}");
+    let r = Req::post(&uri, "").gate().csrf().send().await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    let session = login("198.51.100.96").await;
+    let r = Req::post(&uri, "").session(&session).send().await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = Req::post(&uri, "")
+        .session(&session)
+        .csrf()
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    for query in [
+        "target=0.0.0".to_owned(),
+        format!("target={target}&image=other"),
+        format!("target={target}&install=1&name=other"),
+    ] {
+        let uri = format!("/admin/api/update/cffetch?{query}");
+        let r = Req::post(&uri, "").session(&session).csrf().send().await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(r).await, json!({"ok": false, "error": "changed"}));
+    }
 }
 
 #[tokio::test]

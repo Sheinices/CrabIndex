@@ -24,6 +24,9 @@ use crab_core::log::{self, cat};
 
 use crate::version;
 
+pub mod cffetch;
+mod github;
+
 pub const REPO: &str = "sheinices/crabindex";
 /// Exit code after a successful update; any non-zero code makes systemd restart the unit.
 pub const RESTART_EXIT_CODE: i32 = 75;
@@ -33,8 +36,13 @@ const DATA_FILES: [&str; 4] = ["example.yaml", "example.conf", "crontab", "run-j
 
 static RESTART: AtomicBool = AtomicBool::new(false);
 static CACHE: Lazy<Mutex<Option<(Instant, Release)>>> = Lazy::new(|| Mutex::new(None));
-static CHECK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// Concurrent callers share a failed check too. An explicit check made after the
+// failure still goes to GitHub. A failure never displaces a cached good release.
+static CHECK_LOCK: tokio::sync::Mutex<Option<(Instant, String)>> =
+    tokio::sync::Mutex::const_new(None);
 static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State::default()));
+// A server restart must not interrupt a container switch or its rollback.
+static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,14 +186,6 @@ pub fn self_update_support() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(format!("CrabIndex/{}", current_version()))
-        .timeout(Duration::from_secs(120))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-}
-
 fn parse_release(v: &Value) -> Option<Release> {
     let tag = v.get("tag_name")?.as_str()?.to_string();
     let assets = v
@@ -233,32 +233,31 @@ fn parse_release(v: &Value) -> Option<Release> {
 async fn latest_release(force: bool) -> Result<Release, String> {
     // Simultaneous checks (menu, page, worker) must not overwrite a newer response.
     let requested = Instant::now();
-    let _guard = CHECK_LOCK.lock().await;
+    let mut last_error = CHECK_LOCK.lock().await;
     if let Some((at, r)) = CACHE.lock().as_ref() {
         if *at >= requested || (!force && at.elapsed() < CHECK_TTL) {
             return Ok(r.clone());
         }
     }
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let resp = client()
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| format!("GitHub недоступен: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub ответил {}", resp.status().as_u16()));
+    if let Some((at, error)) = last_error.as_ref() {
+        if *at >= requested {
+            return Err(error.clone());
+        }
     }
-    let v: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("неверный ответ GitHub: {e}"))?;
+    let r = fetch_release().await.inspect_err(|error| {
+        *last_error = Some((Instant::now(), error.clone()));
+    })?;
+    *last_error = None;
+    *CACHE.lock() = Some((Instant::now(), r.clone()));
+    Ok(r)
+}
+
+async fn fetch_release() -> Result<Release, String> {
+    let v = github::metadata().await?;
     let r = parse_release(&v).ok_or("в ответе GitHub нет релиза")?;
     if parse_version(&r.version).is_none() {
         return Err("GitHub вернул некорректную версию релиза".into());
     }
-    *CACHE.lock() = Some((Instant::now(), r.clone()));
     Ok(r)
 }
 
@@ -328,6 +327,9 @@ fn set_state(stage: &str, message: impl Into<String>) {
 /// `POST {admin}/api/update/apply[?target=...]`. Older panels omit the confirmed version.
 pub async fn apply(target: Option<&str>) -> Result<Value, String> {
     let dir = self_update_support()?;
+    let guard = INSTALL_LOCK
+        .try_lock()
+        .map_err(|_| "Уже выполняется обновление CrabIndex или cffetch")?;
     let release = latest_release(true).await?;
     let current = current_version();
     if !is_newer(&release.version, &current) {
@@ -346,6 +348,7 @@ pub async fn apply(target: Option<&str>) -> Result<Value, String> {
     );
     let version = release.version.clone();
     tokio::spawn(async move {
+        let _guard = guard;
         match run(dir, asset, sums, &version).await {
             Ok(()) => {
                 set_state(
@@ -369,57 +372,6 @@ pub async fn apply(target: Option<&str>) -> Result<Value, String> {
     Ok(json!({ "ok": true, "target": release.version }))
 }
 
-fn is_allowed_download_url(raw: &str) -> bool {
-    let Ok(u) = url::Url::parse(raw) else {
-        return false;
-    };
-    if u.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = u.host_str().map(|h| h.to_ascii_lowercase()) else {
-        return false;
-    };
-    host == "github.com" || host.ends_with(".githubusercontent.com")
-}
-
-async fn download(url: &str, on_progress: impl Fn(u64)) -> Result<Vec<u8>, String> {
-    if !is_allowed_download_url(url) {
-        return Err(format!("недопустимый URL загрузки: {url}"));
-    }
-    let mut resp = client()
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("загрузка {url}: {e}"))?;
-    if !is_allowed_download_url(resp.url().as_str()) {
-        return Err(format!(
-            "редирект загрузки на недоверенный хост: {}",
-            resp.url()
-        ));
-    }
-    if !resp.status().is_success() {
-        return Err(format!("загрузка {url}: HTTP {}", resp.status().as_u16()));
-    }
-    if let Some(len) = resp.content_length() {
-        if len > MAX_ARCHIVE_BYTES as u64 {
-            return Err("архив слишком большой".into());
-        }
-    }
-    let mut buf = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("загрузка {url}: {e}"))?
-    {
-        if buf.len().saturating_add(chunk.len()) > MAX_ARCHIVE_BYTES {
-            return Err("архив слишком большой".into());
-        }
-        buf.extend_from_slice(&chunk);
-        on_progress(buf.len() as u64);
-    }
-    Ok(buf)
-}
-
 /// Expected hash for `name` from a `sha256sum` listing (`<hex>  <name>` or `<hex> *<name>`).
 pub fn expected_sha256(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|l| {
@@ -432,12 +384,12 @@ pub fn expected_sha256(sums: &str, name: &str) -> Option<String> {
 }
 
 async fn run(dir: PathBuf, asset: Asset, sums: Asset, version: &str) -> Result<(), String> {
-    let archive = download(&asset.url, |bytes| STATE.lock().downloaded_bytes = bytes).await?;
+    let archive = github::download(&asset).await?;
     if asset.size > 0 && archive.len() as u64 != asset.size {
         return Err("Размер архива не совпадает с указанным в релизе".into());
     }
     set_state("verifying", "Проверка контрольной суммы");
-    let sums_text = String::from_utf8_lossy(&download(&sums.url, |_| {}).await?).to_string();
+    let sums_text = String::from_utf8_lossy(&github::download(&sums).await?).to_string();
     let expected =
         expected_sha256(&sums_text, &asset.name).ok_or("в SHA256SUMS нет строки для архива")?;
     let actual = hex::encode(Sha256::digest(&archive));
@@ -701,6 +653,19 @@ async fn reinstall_crontab(dir: &Path, old_tab: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_checks_share_a_failed_metadata_request() {
+        let mut running = CHECK_LOCK.lock().await;
+        let next = latest_release(true);
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        *running = Some((Instant::now(), "interrupted".to_owned()));
+        drop(running);
+        let result = next.await;
+        *CHECK_LOCK.lock().await = None;
+        assert_eq!(result.unwrap_err(), "interrupted");
+    }
 
     #[test]
     fn versions_compare_numerically() {

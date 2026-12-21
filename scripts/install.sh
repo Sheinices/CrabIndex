@@ -186,7 +186,8 @@ Options:
                       (rutracker, kinozal and others) with CPU and memory limits
   --no-flaresolverr   do not install and do not ask
   --docker-stats      grant the systemd service access to /var/run/docker.sock for container
-                      memory/CPU stats in the panel (root-equivalent access to the host).
+                      stats and cffetch installation and updates from the admin panel.
+                      This grants root-equivalent access to the host.
                       Disabled by default. Repeat this flag on each update to keep access.
   -h, --help          show this help
 
@@ -236,8 +237,9 @@ EOF
                       (rutracker, kinozal и др.) с ограничением CPU и памяти
   --no-flaresolverr   не ставить и не спрашивать
   --docker-stats      дать службе systemd доступ к /var/run/docker.sock для статистики
-                      контейнеров (права, эквивалентные root на хосте). По умолчанию
-                      выключено. Для сохранения доступа повторяйте флаг при обновлении.
+                      контейнеров, установки и обновления cffetch из панели.
+                      Это даёт права уровня root на хосте. По умолчанию выключено.
+                      Для сохранения доступа повторяйте флаг при обновлении.
   -h, --help          эта справка
 
 Недостающие пакеты (curl, ca-certificates, tar, xz, gzip, rsync, cron, util-linux/flock,
@@ -1475,7 +1477,10 @@ run_managed_container() { # run_managed_container <name> <image> <docker create 
     container_ready "$name" "$existing"
     return
   fi
-  if [[ "$name" == cffetch && -z "$image" ]]; then
+  if [[ "$name" == cffetch && -n "$image" ]]; then
+    # The admin panel must never replace an image explicitly chosen by the operator.
+    set -- --label crabindex.cffetch.custom=1 "$@"
+  elif [[ "$name" == cffetch ]]; then
     if ! image="$(cffetch_image)"; then
       warn "$(t 'Образ cffetch недоступен. Можно указать готовый образ в CFFETCH_IMAGE.' \
         'Could not obtain cffetch. You can specify a prebuilt image in CFFETCH_IMAGE.')"
@@ -1620,8 +1625,8 @@ write_unit() {
     grp="$(docker_socket_group)"
     if [[ ! "$grp" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || "$grp" == "root" || "$grp" == "UNKNOWN" ]]; then
       grp=""
-      warn "$(t "Нет подходящей группы /var/run/docker.sock, статистика контейнеров отключена" \
-        "No usable group for /var/run/docker.sock, container statistics disabled")"
+      warn "$(t "Нет подходящей группы /var/run/docker.sock, статистика и обновление cffetch из панели отключены" \
+        "No usable group for /var/run/docker.sock, container stats and panel updates for cffetch disabled")"
     else
       warn "$(t "Доступ службы к Docker через группу $grp эквивалентен root на хосте" \
         "Docker access via group $grp gives the service root-equivalent access to the host")"
