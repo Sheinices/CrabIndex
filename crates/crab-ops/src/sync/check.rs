@@ -26,12 +26,13 @@ use chrono::Utc;
 use crab_core::config::AppOptions;
 use crab_core::fdb;
 use crab_core::log::{self, cat};
-use crab_core::trackers::WorkFlag;
-use crab_core::{conf, net, util};
+use crab_core::trackers::{Cancelled, WorkFlag};
+use crab_core::{conf, util};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::client::{self, Client};
 use super::cron;
 
 pub const REPORT_PATH: &str = "Data/temp/sync_check.json";
@@ -171,6 +172,7 @@ fn due(c: &AppOptions, started: Instant) -> bool {
 
 pub async fn run_worker(ct: CancellationToken) {
     let started = Instant::now();
+    let mut retry = false;
     while !ct.is_cancelled() {
         if !crate::sleep_ct(std::time::Duration::from_secs(30), &ct).await {
             return;
@@ -180,14 +182,18 @@ pub async fn run_worker(ct: CancellationToken) {
         if util::is_blank(&syncapi) {
             continue;
         }
-        if !(WANT_NOW.swap(false, Ordering::SeqCst) || due(&c, started)) {
-            continue;
+        if !WANT_NOW.swap(false, Ordering::SeqCst) {
+            let scheduled = due(&c, started) || (retry && c.timeSyncCheck > 0);
+            if !scheduled || client::remaining(&syncapi).is_some() {
+                continue;
+            }
         }
         if !RUNNING.try_start() {
             continue;
         }
         LAST_RUN.store(Utc::now().timestamp(), Ordering::Relaxed);
         let report = run_check(&c, &syncapi, &ct).await;
+        retry = report["ok"] == false && client::remaining(&syncapi).is_some();
         *PROGRESS.lock() = None;
         let _ = std::fs::create_dir_all("Data/temp");
         if let Ok(s) = serde_json::to_string_pretty(&report) {
@@ -215,15 +221,21 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
         json!({ "at": at, "ok": false, "error": error, "tookSec": sw.elapsed().as_secs() })
     };
 
-    let conf_json = cron::remote_conf(syncapi).await;
-    let Some(served) = cron::served_from_conf(conf_json.as_ref()) else {
+    let client = match Client::new(syncapi, c, ct) {
+        Ok(client) => client,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let conf_json = match client.conf().await {
+        Ok(value) => value,
+        Err(e) => return fail(&format!("/sync/conf: {e}")),
+    };
+    let Some(served) = cron::served_from_conf(&conf_json) else {
         return fail("host does not report served trackers (/sync/conf without `trackers`) - upgrade syncapi host");
     };
     set_phase("digest", 0);
-    let req = cron::sync_req(900, 500_000_000).cancel(ct);
-    let Some(digest) = net::get_json::<DigestIn>(&format!("{syncapi}/sync/fdb/digest"), &req).await
-    else {
-        return fail("digest request failed (/sync/fdb/digest)");
+    let digest: DigestIn = match client.get("/sync/fdb/digest", 900, 500_000_000).await {
+        Ok(digest) => digest,
+        Err(e) => return fail(&format!("/sync/fdb/digest: {e}")),
     };
     if digest.buckets.is_empty() {
         return fail("empty digest (opensync off on the host?)");
@@ -259,36 +271,42 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
         .take(MAX_FETCH)
         .cloned()
         .collect();
-    let planned_fetch = to_fetch.len();
+    cron::REFETCH_DONE.store(0, Ordering::Relaxed);
+    set_phase("fetch", to_fetch.len());
+    let mut imported = cron::Refetch::default();
+    let mut error = cron::refetch_buckets(&client, to_fetch, c, Some(&served), &mut imported)
+        .await
+        .err()
+        .map(|e| e.to_string());
+    let fetched = imported.keys.len();
+    let rows = imported.rows;
+    let pruned = imported.pruned;
+
+    // A planned key is not a receipt. Keep all unfinished buckets eligible for the
+    // next digest, including those that already existed with an older timestamp.
     let host_ft: HashMap<&str, i64> = digest
         .buckets
         .iter()
         .map(|(k, ft)| (k.as_str(), *ft))
         .collect();
-    let stamps: Vec<(String, i64)> = to_fetch
-        .iter()
-        .filter_map(|k| host_ft.get(k.as_str()).map(|ft| (k.clone(), *ft)))
+    let stamps: Vec<(String, i64)> = imported
+        .keys
+        .into_iter()
+        .filter_map(|k| host_ft.get(k.as_str()).map(|ft| (k, *ft)))
         .collect();
-    cron::REFETCH_DONE.store(0, Ordering::Relaxed);
-    set_phase("fetch", planned_fetch);
-    let (fetched, rows, pruned) =
-        cron::refetch_buckets(syncapi, to_fetch, c, ct, Some(&served)).await;
-    // Refetched buckets now equal the host's: carry its stamp so the next digest matches.
-    tokio::task::spawn_blocking(move || cron::mirror_bucket_stamps(stamps))
-        .await
-        .ok();
+    if let Err(e) = tokio::task::spawn_blocking(move || cron::mirror_bucket_stamps(stamps)).await {
+        error.get_or_insert_with(|| e.to_string());
+    }
 
     let mut deleted = 0usize;
     let mut kept_local = 0usize;
     let mut considered = 0usize;
-    set_phase("delete", p.extra.len().min(MAX_DELETE));
+    if error.is_none() {
+        set_phase("delete", p.extra.len().min(MAX_DELETE));
+    }
     for key in p.extra.iter().take(MAX_DELETE) {
-        if ct.is_cancelled() {
+        if error.is_some() || ct.is_cancelled() {
             break;
-        }
-        considered += 1;
-        if let Some(pr) = PROGRESS.lock().as_mut() {
-            pr.done = considered;
         }
         let key = key.clone();
         let served2 = served.clone();
@@ -304,20 +322,36 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
             }
             Some(fdb::retain_rows(&key, |_| false))
         })
-        .await
-        .ok()
-        .flatten();
+        .await;
         match removed {
-            Some(_) => deleted += 1,
-            None => kept_local += 1,
+            Ok(Some(0)) => {
+                error = Some("could not delete extra sync bucket".to_string());
+                break;
+            }
+            Ok(Some(_)) => deleted += 1,
+            Ok(None) => kept_local += 1,
+            Err(e) => {
+                error = Some(e.to_string());
+                break;
+            }
+        }
+        considered += 1;
+        if let Some(pr) = PROGRESS.lock().as_mut() {
+            pr.done = considered;
         }
     }
+    if ct.is_cancelled() {
+        error.get_or_insert_with(|| Cancelled.to_string());
+    }
     set_phase("save", 0);
-    tokio::task::spawn_blocking(fdb::save_changes_to_file)
-        .await
-        .ok();
+    if let Err(e) = tokio::task::spawn_blocking(fdb::save_changes_to_file).await {
+        error.get_or_insert_with(|| e.to_string());
+    }
 
-    let remaining = (p.missing.len() + p.mismatched.len()).saturating_sub(planned_fetch)
+    if let Some(e) = &error {
+        log::warn(cat::SYNC, format!("check: {e}"));
+    }
+    let remaining = (p.missing.len() + p.mismatched.len()).saturating_sub(fetched)
         + p.extra.len().saturating_sub(considered);
     let took = sw.elapsed().as_secs();
     log::info(
@@ -326,7 +360,8 @@ async fn run_check(c: &AppOptions, syncapi: &str, ct: &CancellationToken) -> Val
     );
     json!({
         "at": at,
-        "ok": true,
+        "ok": error.is_none(),
+        "error": error,
         "tookSec": took,
         "hostBuckets": digest.count,
         "localBuckets": local.len(),

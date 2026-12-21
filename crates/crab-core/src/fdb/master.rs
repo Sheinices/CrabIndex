@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::{jsonstream::*, OPEN_WRITE_TASK};
 use crate::log::{self, cat};
-use crate::models::{MasterDbShard, TorrentDetails};
+use crate::models::MasterDbShard;
 use crate::{conf, time};
 
 /// Global masterDb. Loaded lazily on first access.
@@ -126,14 +126,14 @@ pub fn remove_key_from_master_db(key: &str) {
     }
 }
 
-pub(crate) fn add_or_update_master_db(t: &TorrentDetails) {
-    let key = super::key_db(&t.name, &t.originalname);
-    if let Some(info) = MASTER_DB.get(&key) {
-        if t.updateTime <= info.updateTime {
-            return;
-        }
+pub(crate) fn add_or_update_master_db(key: &str, updated: DateTime<Utc>) {
+    if MASTER_DB
+        .get(key)
+        .is_some_and(|info| updated <= info.updateTime)
+    {
+        return;
     }
-    set_shard(&key, t.updateTime);
+    set_shard(key, updated);
 }
 
 /// Persist masterDb + daily backup, drop the 3-days-old backup.

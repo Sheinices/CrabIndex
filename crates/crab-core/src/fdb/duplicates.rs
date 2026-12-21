@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Reconcile cross-bucket copies after the FileDB ID scan.
+//! Reconcile cross-bucket copies found by a scan or a reactivated shard.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -11,6 +11,52 @@ use super::{save_changes_to_file, torrent_id_from_url, MASTER_DB};
 use crate::log::{self, cat};
 use crate::models::TorrentDetails;
 use crate::util::{is_blank, magnet_xt_hash};
+
+/// A partial update or migration can hold the incoming ID's lock across
+/// several writes. Never take a second ID's lock until that operation ends.
+pub(super) fn with_reactivations<R>(write: impl FnOnce(&mut Vec<String>) -> R) -> R {
+    let mut keys = Vec::new();
+    let result = write(&mut keys);
+    for key in keys {
+        reconcile_shard(&key);
+    }
+    result
+}
+
+fn reconcile_shard(key: &str) {
+    let Some(shard) = open_write(key) else {
+        return;
+    };
+    let ids = shard.with_db(|rows| {
+        rows.iter()
+            .filter_map(|(url, row)| {
+                let id = torrent_id_from_url(&row.trackerName, url);
+                (id > 0).then(|| (row.trackerName.clone(), id, url.clone()))
+            })
+            .collect::<Vec<_>>()
+    });
+    let key: Arc<str> = Arc::from(key);
+    for (tracker, id, url) in ids {
+        let _guard = id_index::write_guard(id);
+        // A concurrent rename may already have moved this row.
+        if !MASTER_DB.contains_key(key.as_ref())
+            || !shard.with_db(|rows| rows.get(&url).is_some_and(|row| row.trackerName == tracker))
+        {
+            continue;
+        }
+        if let Some(previous) = id_index::lookup(&tracker, id).filter(|old| *old != key) {
+            reconcile_locked(&id_index::Duplicate {
+                tracker,
+                id,
+                keys: vec![previous, key.clone()],
+            });
+        } else {
+            // Notify an in-progress scan even if the previous index already
+            // points here. Its masterDb snapshot may not include this key.
+            id_index::record(&tracker, id, &key);
+        }
+    }
+}
 
 struct Candidate {
     key: Arc<str>,
@@ -109,40 +155,47 @@ pub fn dedupe_ids(dups: &[id_index::Duplicate]) -> usize {
     let mut removed = 0;
     for duplicate in dups {
         let _guard = id_index::write_guard(duplicate.id);
-        let mut copies = current_copies(duplicate);
-        if copies.len() < 2 {
-            continue;
-        }
-        copies.sort_by_key(|copy| {
-            Reverse((
-                copy.hash.is_some(),
-                !is_blank(&copy.row.magnet),
-                copy.row.updateTime,
-            ))
-        });
-        let (keep, older) = copies.split_first().unwrap();
-        if !commit_survivor(keep, older) {
-            log::warn(
-                cat::FDB,
-                format!(
-                    "Deferred duplicate cleanup for {} ID {}",
-                    duplicate.tracker, duplicate.id
-                ),
-            );
-            continue;
-        }
-
-        let mut per_key: HashMap<_, Vec<_>> = HashMap::new();
-        for copy in older {
-            per_key.entry(&copy.key).or_default().push(copy.url.clone());
-        }
-        for (key, urls) in per_key {
-            removed += remove_urls(key, &urls);
-        }
-        id_index::record(&duplicate.tracker, duplicate.id, &keep.key);
+        removed += reconcile_locked(duplicate);
     }
     if removed > 0 {
         save_changes_to_file();
     }
+    removed
+}
+
+// Inline repairs leave masterDb dirty for the normal flush, like a rename.
+// Only the background scan should force a full masterDb snapshot.
+fn reconcile_locked(duplicate: &id_index::Duplicate) -> usize {
+    let mut copies = current_copies(duplicate);
+    copies.sort_by_key(|copy| {
+        Reverse((
+            copy.hash.is_some(),
+            !is_blank(&copy.row.magnet),
+            copy.row.updateTime,
+        ))
+    });
+    let Some((keep, older)) = copies.split_first() else {
+        return 0;
+    };
+    if !older.is_empty() && !commit_survivor(keep, older) {
+        log::warn(
+            cat::FDB,
+            format!(
+                "Deferred duplicate cleanup for {} ID {}",
+                duplicate.tracker, duplicate.id
+            ),
+        );
+        return 0;
+    }
+
+    let mut removed = 0;
+    let mut per_key: HashMap<_, Vec<_>> = HashMap::new();
+    for copy in older {
+        per_key.entry(&copy.key).or_default().push(copy.url.clone());
+    }
+    for (key, urls) in per_key {
+        removed += remove_urls(key, &urls);
+    }
+    id_index::record(&duplicate.tracker, duplicate.id, &keep.key);
     removed
 }

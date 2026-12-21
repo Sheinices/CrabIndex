@@ -21,13 +21,12 @@
 //! tracker that the incoming bucket no longer has (removed, merged as duplicates, moved to
 //! another bucket by a rename) are dropped after the import.
 
-use anyhow::anyhow;
+use anyhow::{anyhow, ensure};
 use chrono::{Local, TimeZone};
 use crab_core::config::AppOptions;
 use crab_core::fdb;
 use crab_core::log::{self, cat};
 use crab_core::models::{de, TorrentDetails};
-use crab_core::net::{self, Req};
 use crab_core::trackers::Cancelled;
 use crab_core::{conf, time, util};
 use indexmap::IndexMap;
@@ -35,9 +34,11 @@ use rand::Rng;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+use super::client::{self, Client};
 use crate::sleep_ct;
 
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
@@ -158,8 +159,9 @@ fn read_checkpoint(path: &str) -> anyhow::Result<i64> {
 }
 
 fn write_checkpoint(path: &str, v: i64) {
-    let _ = std::fs::create_dir_all("Data/temp");
-    let _ = std::fs::write(path, v.to_string());
+    if let Err(e) = crab_core::config::write_atomically(path, &v.to_string()) {
+        log::error(cat::SYNC, format!("could not save {path}: {e}"));
+    }
 }
 
 async fn save_master() {
@@ -168,8 +170,8 @@ async fn save_master() {
 
 /// Trackers a `/sync/conf` answer says the host serves (lowercase); `None` for hosts that
 /// predate the field - then nothing is ever dropped.
-pub(super) fn served_from_conf(v: Option<&serde_json::Value>) -> Option<HashSet<String>> {
-    let list = v?.get("trackers")?.as_array()?;
+pub(super) fn served_from_conf(v: &serde_json::Value) -> Option<HashSet<String>> {
+    let list = v.get("trackers")?.as_array()?;
     Some(
         list.iter()
             .filter_map(|x| x.as_str())
@@ -243,7 +245,7 @@ struct BucketIn {
 }
 
 /// Buckets of a page whose slim rows include urls unknown here (checked against the local copy).
-async fn buckets_with_unknown_slim(cols: &[CollectionIn]) -> Vec<String> {
+async fn buckets_with_unknown_slim(cols: &[CollectionIn]) -> anyhow::Result<Vec<String>> {
     let pairs: Vec<(String, IndexMap<String, TorrentDetails>)> = cols
         .iter()
         .filter(|c| !c.Key.is_empty())
@@ -256,9 +258,9 @@ async fn buckets_with_unknown_slim(cols: &[CollectionIn]) -> Vec<String> {
         .filter(|(_, t)| t.values().any(is_slim))
         .collect();
     if pairs.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    tokio::task::spawn_blocking(move || {
+    let keys = tokio::task::spawn_blocking(move || {
         pairs
             .into_iter()
             .filter(|(key, incoming)| {
@@ -272,80 +274,83 @@ async fn buckets_with_unknown_slim(cols: &[CollectionIn]) -> Vec<String> {
             .map(|(key, _)| key)
             .collect()
     })
-    .await
-    .unwrap_or_default()
+    .await?;
+    Ok(keys)
 }
 
 /// Buckets already processed by the running [`refetch_buckets`] (progress for the check).
 pub(super) static REFETCH_DONE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Fetch the named buckets in full and import their rows. With `prune`, local rows of those
-/// served trackers that the fetched bucket no longer has are dropped (the bucket is
-/// authoritative). Returns `(buckets fetched, rows imported, rows pruned)`.
+/// Keep confirmed imports even when a later request interrupts the batch.
+#[derive(Default)]
+pub(super) struct Refetch {
+    pub keys: Vec<String>,
+    pub rows: usize,
+    pub pruned: usize,
+}
+
+/// Only a full, successfully saved bucket may be pruned and acknowledged.
 pub(super) async fn refetch_buckets(
-    syncapi: &str,
+    client: &Client<'_>,
     keys: Vec<String>,
     c: &AppOptions,
-    ct: &CancellationToken,
     prune: Option<&HashSet<String>>,
-) -> (usize, usize, usize) {
-    let (mut fetched, mut rows, mut pruned) = (0usize, 0usize, 0usize);
-    for (idx, key) in keys.into_iter().enumerate() {
-        if ct.is_cancelled() {
-            break;
+    report: &mut Refetch,
+) -> anyhow::Result<()> {
+    let planned = keys.len();
+    for key in keys {
+        let path = format!("/sync/fdb?key={}", urlencoding::encode(&key));
+        let items: Vec<BucketIn> = client.get(&path, 120, 100_000_000).await?;
+        // The endpoint also returns substring matches. A bucket may have disappeared
+        // since the digest was taken. Never interpret a missing value as a deletion.
+        let Some(incoming) = items
+            .into_iter()
+            .find(|i| i.Key == key)
+            .and_then(|i| i.value)
+        else {
+            continue;
+        };
+        if incoming.is_empty() || incoming.values().any(is_slim) {
+            continue;
         }
-        REFETCH_DONE.store(idx, Ordering::Relaxed);
-        let url = format!("{syncapi}/sync/fdb?key={}", urlencoding::encode(&key));
-        let req = sync_req(120, 100_000_000).cancel(ct);
-        let Some(items) = net::get_json::<Vec<BucketIn>>(&url, &req).await else {
-            continue;
-        };
-        let Some(item) = items.into_iter().find(|i| i.Key == key) else {
-            continue;
-        };
-        fetched += 1;
-        let incoming = item.value.unwrap_or_default();
         let urls: HashSet<String> = incoming.keys().cloned().collect();
         let torrents: Vec<TorrentDetails> = incoming
             .into_values()
-            .filter(|t| !is_slim(t) && row_allowed(t, c))
+            .filter(|t| row_allowed(t, c))
             .collect();
-        rows += torrents.len();
-        import(torrents).await;
+        let count = torrents.len();
+        let saved =
+            tokio::task::spawn_blocking(move || fdb::add_or_update_counted(&torrents)).await?;
+        ensure!(saved == count, "could not save all rows of sync bucket");
+        report.rows += saved;
         if let Some(served) = prune {
-            let (served, c2) = (served.clone(), c.clone());
-            pruned += tokio::task::spawn_blocking(move || {
-                if !fdb::MASTER_DB.contains_key(&key) {
-                    return 0;
-                }
-                let plan = prune_plan(&fdb::open_read(&key, false, false), &urls, &served, &c2);
-                if plan.is_empty() {
-                    return 0;
-                }
-                let drop: HashSet<String> = plan.into_iter().collect();
-                fdb::retain_rows(&key, |t| !drop.contains(&t.url))
+            let (bucket, served, options) = (key.clone(), served.clone(), c.clone());
+            report.pruned += tokio::task::spawn_blocking(move || {
+                prune_bucket(&bucket, &urls, &served, &options)
             })
-            .await
-            .unwrap_or(0);
+            .await??;
+            REFETCH_DONE.store(report.keys.len() + 1, Ordering::Relaxed);
         }
+        report.keys.push(key);
     }
-    (fetched, rows, pruned)
+    ensure!(
+        report.keys.len() == planned,
+        "incomplete sync bucket response"
+    );
+    Ok(())
 }
 
 /// Heal buckets whose slim rows are unknown here; returns `(buckets, rows)` imported.
 async fn heal_unknown_slim(
-    syncapi: &str,
+    client: &Client<'_>,
     cols: &[CollectionIn],
     c: &AppOptions,
-    ct: &CancellationToken,
-) -> (usize, usize) {
-    let keys = buckets_with_unknown_slim(cols).await;
-    if keys.is_empty() {
-        return (0, 0);
-    }
-    let (b, r, _) = refetch_buckets(syncapi, keys, c, ct, None).await;
-    (b, r)
+) -> anyhow::Result<(usize, usize)> {
+    let keys = buckets_with_unknown_slim(cols).await?;
+    let mut report = Refetch::default();
+    refetch_buckets(client, keys, c, None, &mut report).await?;
+    Ok((report.keys.len(), report.rows))
 }
 
 /// Mirror the host's bucket stamp (`fileTime`) on the local masterDb after importing a
@@ -373,13 +378,32 @@ fn page_stamps(cols: &[CollectionIn]) -> Vec<(String, i64)> {
         .collect()
 }
 
+fn prune_bucket(
+    key: &str,
+    urls: &HashSet<String>,
+    served: &HashSet<String>,
+    c: &AppOptions,
+) -> anyhow::Result<usize> {
+    if !fdb::MASTER_DB.contains_key(key) {
+        return Ok(0);
+    }
+    let plan = prune_plan(&fdb::open_read(key, false, false), urls, served, c);
+    if plan.is_empty() {
+        return Ok(0);
+    }
+    let drop: HashSet<String> = plan.into_iter().collect();
+    let removed = fdb::retain_rows(key, |t| !drop.contains(&t.url));
+    ensure!(removed == drop.len(), "could not prune sync bucket");
+    Ok(removed)
+}
+
 /// Apply [`prune_plan`] to every bucket of a page; returns the number of dropped rows.
 async fn prune_missing(
     cols: &[CollectionIn],
     served: Option<&HashSet<String>>,
     c: &AppOptions,
-) -> usize {
-    let Some(served) = served else { return 0 };
+) -> anyhow::Result<usize> {
+    let Some(served) = served else { return Ok(0) };
     let mut buckets: Vec<(String, HashSet<String>)> = Vec::new();
     for col in cols {
         let Some(torrents) = col.Value.as_ref().and_then(|v| v.torrents.as_ref()) else {
@@ -391,27 +415,18 @@ async fn prune_missing(
         buckets.push((col.Key.clone(), torrents.keys().cloned().collect()));
     }
     if buckets.is_empty() {
-        return 0;
+        return Ok(0);
     }
     let served = served.clone();
     let c = c.clone();
     tokio::task::spawn_blocking(move || {
         let mut removed = 0usize;
         for (key, urls) in buckets {
-            if !fdb::MASTER_DB.contains_key(&key) {
-                continue;
-            }
-            let plan = prune_plan(&fdb::open_read(&key, false, false), &urls, &served, &c);
-            if plan.is_empty() {
-                continue;
-            }
-            let drop: HashSet<String> = plan.into_iter().collect();
-            removed += fdb::retain_rows(&key, |t| !drop.contains(&t.url));
+            removed += prune_bucket(&key, &urls, &served, &c)?;
         }
-        removed
+        Ok(removed)
     })
-    .await
-    .unwrap_or(0)
+    .await?
 }
 
 pub(super) async fn import(torrents: Vec<TorrentDetails>) {
@@ -419,28 +434,6 @@ pub(super) async fn import(torrents: Vec<TorrentDetails>) {
         return;
     }
     let _ = tokio::task::spawn_blocking(move || fdb::add_or_update(&torrents)).await;
-}
-
-/// Request to the sync host, tagged with this client's version (the host lists its clients).
-pub(super) fn sync_req(timeout: u64, max_size: usize) -> Req {
-    let req = Req::new().timeout(timeout).max_size(max_size).header(
-        super::peers::VERSION_HEADER,
-        crab_core::hooks::app_version(),
-    );
-    match conf()
-        .syncKey
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-    {
-        Some(key) => req.header(super::keys::KEY_HEADER, key),
-        None => req,
-    }
-}
-
-async fn fetch_page(url: &str, ct: &CancellationToken) -> Option<RootIn> {
-    let req = sync_req(300, 100_000_000).cancel(ct);
-    net::get_json::<RootIn>(url, &req).await
 }
 
 /// Compact self-report for the host's client list (`X-CrabIndex-Status`): bucket count, health
@@ -460,12 +453,6 @@ pub(super) fn status_summary() -> String {
         "check": check,
     })
     .to_string()
-}
-
-/// The whole remote `/sync/conf` JSON, or `None` when the host did not answer.
-pub(super) async fn remote_conf(syncapi: &str) -> Option<serde_json::Value> {
-    let req = sync_req(15, 0).header(super::peers::STATUS_HEADER, status_summary());
-    net::get_json::<serde_json::Value>(&format!("{syncapi}/sync/conf"), &req).await
 }
 
 /// Retry delay after a failed cycle: 1, 2, 5, 10 minutes, never longer than `timeSync`.
@@ -529,24 +516,13 @@ async fn torrents_cycle(
         st.lastsync = read_checkpoint(LAST_SYNC_PATH)?;
     }
 
-    let conf_json = remote_conf(syncapi).await;
-    if let Some(v) = &conf_json {
-        // Best-effort: record the host total so the admin can show fill progress.
-        if let Some(n) = v.get("count").and_then(|x| x.as_i64()) {
-            REMOTE_TORRENTS.store(n, Ordering::Relaxed);
-        }
+    let client = Client::new(syncapi, c, ct)?;
+    let conf_json = client.conf().await?;
+    if let Some(n) = conf_json.get("count").and_then(|x| x.as_i64()) {
+        REMOTE_TORRENTS.store(n, Ordering::Relaxed);
     }
-    let served = served_from_conf(conf_json.as_ref());
-    let fbd = conf_json
-        .as_ref()
-        .map(|v| v.get("fbd").and_then(|x| x.as_bool()).unwrap_or(false));
-    if fbd.is_none() {
-        log::warn(
-            cat::SYNC,
-            format!("{syncapi} is not answering (/sync/conf) - will retry in a few minutes"),
-        );
-        end = CycleEnd::Unavailable;
-    } else if fbd == Some(false) {
+    let served = served_from_conf(&conf_json);
+    if conf_json.get("fbd").and_then(|x| x.as_bool()) != Some(true) {
         log::warn(
             cat::SYNC,
             "remote /sync/conf missing fbd - upgrade syncapi host",
@@ -572,16 +548,13 @@ async fn torrents_cycle(
         loop {
             batch_index += 1;
             let batch_start = Instant::now();
-            let url = format!(
-                "{syncapi}/sync/fdb/torrents?time={}&start={}",
+            let path = format!(
+                "/sync/fdb/torrents?time={}&start={}",
                 st.lastsync, st.starsync
             );
-            let root = fetch_page(&url, ct).await;
-            if ct.is_cancelled() {
-                return Err(Cancelled.into());
-            }
+            let root: RootIn = client.get(&path, 300, 100_000_000).await?;
 
-            let Some(root) = root.filter(|r| r.collections.is_some()) else {
+            if root.collections.is_none() {
                 if reset {
                     reset = false;
                     if !sleep_ct(Duration::from_secs(60), ct).await {
@@ -591,11 +564,11 @@ async fn torrents_cycle(
                 }
                 log::warn(
                     cat::SYNC,
-                    format!("{syncapi}: feed request failed twice - will retry in a few minutes"),
+                    "feed returned no collections twice - will retry in a few minutes",
                 );
                 end = CycleEnd::Unavailable;
                 break;
-            };
+            }
 
             let count = root.collections.as_ref().map(|v| v.len()).unwrap_or(0);
             if count > 0 {
@@ -611,12 +584,12 @@ async fn torrents_cycle(
                 import(torrents).await;
                 cycle_total += n;
                 let cols = root.collections.as_deref().unwrap_or(&[]);
-                let (healed_b, healed_r) = heal_unknown_slim(syncapi, cols, c, ct).await;
+                let (healed_b, healed_r) = heal_unknown_slim(&client, cols, c).await?;
                 cycle_healed += healed_r;
-                let dropped = prune_missing(cols, served.as_ref(), c).await;
+                let dropped = prune_missing(cols, served.as_ref(), c).await?;
                 cycle_dropped += dropped;
                 let stamps = page_stamps(cols);
-                let _ = tokio::task::spawn_blocking(move || mirror_bucket_stamps(stamps)).await;
+                tokio::task::spawn_blocking(move || mirror_bucket_stamps(stamps)).await?;
                 log::info(
                     cat::SYNC,
                     format!(
@@ -669,6 +642,20 @@ async fn torrents_cycle(
     Ok(end)
 }
 
+/// A pause inherited from another worker or a restart is not a new failure.
+/// Recheck the configured host periodically in case syncapi changes.
+async fn ready_config(ct: &CancellationToken) -> Option<Arc<AppOptions>> {
+    loop {
+        let c = conf();
+        let Some(delay) = c.syncapi.as_deref().and_then(client::remaining) else {
+            return Some(c);
+        };
+        if !sleep_ct(delay.min(Duration::from_secs(60)), ct).await {
+            return None;
+        }
+    }
+}
+
 /// Torrents-mode worker loop.
 pub async fn torrents(ct: CancellationToken) {
     if !sleep_ct(Duration::from_secs(20), &ct).await {
@@ -677,7 +664,9 @@ pub async fn torrents(ct: CancellationToken) {
     let mut st = SyncState::default();
     let mut failures: u32 = 0;
     while !ct.is_cancelled() {
-        let c = conf();
+        let Some(c) = ready_config(&ct).await else {
+            return;
+        };
         let syncapi = c.syncapi.clone().unwrap_or_default();
         if util::is_blank(&syncapi) {
             if !sleep_ct(Duration::from_secs(60), &ct).await {
@@ -692,8 +681,10 @@ pub async fn torrents(ct: CancellationToken) {
                 if e.downcast_ref::<Cancelled>().is_some() || ct.is_cancelled() {
                     return;
                 }
-                if st.lastsync > 0 {
+                if fdb::is_master_db_dirty() {
                     save_master().await;
+                }
+                if st.lastsync > 0 {
                     write_checkpoint(LAST_SYNC_PATH, st.lastsync);
                 }
                 log::error(cat::SYNC, format!("error / {} / {e}", now_str()));
@@ -703,12 +694,10 @@ pub async fn torrents(ct: CancellationToken) {
         if end == CycleEnd::Unavailable {
             failures += 1;
             let delay = retry_delay(failures, conf().timeSync.max(20) as u64);
+            let next = delay.max(client::remaining(&syncapi).unwrap_or_default());
             log::info(
                 cat::SYNC,
-                format!(
-                    "next attempt in {} min (failure {failures})",
-                    delay.as_secs() / 60
-                ),
+                format!("next attempt in {} s (failure {failures})", next.as_secs()),
             );
             if !sleep_ct(delay, &ct).await {
                 return;
@@ -730,16 +719,12 @@ pub async fn torrents(ct: CancellationToken) {
 
 async fn spidr_cycle(syncapi: &str, c: &AppOptions, ct: &CancellationToken) -> anyhow::Result<()> {
     let mut lastsync_spidr: i64 = -1;
-    let conf_json = remote_conf(syncapi).await;
-    if conf_json
-        .as_ref()
-        .and_then(|v| v.get("spidr"))
-        .and_then(|x| x.as_bool())
-        != Some(true)
-    {
+    let client = Client::new(syncapi, c, ct)?;
+    let conf_json = client.conf().await?;
+    if conf_json.get("spidr").and_then(|x| x.as_bool()) != Some(true) {
         return Ok(());
     }
-    let served = served_from_conf(conf_json.as_ref());
+    let served = served_from_conf(&conf_json);
     let mut cycle_dropped = 0usize;
     let mut cycle_healed = 0usize;
     let cycle_start = Instant::now();
@@ -751,24 +736,15 @@ async fn spidr_cycle(syncapi: &str, c: &AppOptions, ct: &CancellationToken) -> a
     loop {
         batch_index += 1;
         let batch_start = Instant::now();
-        let url = format!("{syncapi}/sync/fdb/torrents?time={lastsync_spidr}&spidr=true");
-        let root = fetch_page(&url, ct).await;
-        if ct.is_cancelled() {
-            return Err(Cancelled.into());
-        }
-        let Some(root) = root.filter(|r| {
-            r.collections
-                .as_ref()
-                .map(|v| !v.is_empty())
-                .unwrap_or(false)
-        }) else {
-            break;
-        };
+        let path = format!("/sync/fdb/torrents?time={lastsync_spidr}&spidr=true");
+        let root: RootIn = client.get(&path, 300, 100_000_000).await?;
         let cols = root
             .collections
-            .as_ref()
-            .map(|v| v.as_slice())
-            .unwrap_or(&[]);
+            .as_deref()
+            .ok_or_else(|| anyhow!("missing sync collections"))?;
+        if cols.is_empty() {
+            break;
+        }
         let batch_count: usize = cols
             .iter()
             .map(|c| {
@@ -785,12 +761,12 @@ async fn spidr_cycle(syncapi: &str, c: &AppOptions, ct: &CancellationToken) -> a
             .flat_map(|t| t.values().cloned())
             .collect();
         import(rows).await;
-        let (healed_b, healed_r) = heal_unknown_slim(syncapi, cols, c, ct).await;
+        let (healed_b, healed_r) = heal_unknown_slim(&client, cols, c).await?;
         cycle_healed += healed_r;
-        let dropped = prune_missing(cols, served.as_ref(), c).await;
+        let dropped = prune_missing(cols, served.as_ref(), c).await?;
         cycle_dropped += dropped;
         let stamps = page_stamps(cols);
-        let _ = tokio::task::spawn_blocking(move || mirror_bucket_stamps(stamps)).await;
+        tokio::task::spawn_blocking(move || mirror_bucket_stamps(stamps)).await?;
 
         cycle_total += batch_count;
         log::info(
@@ -832,7 +808,9 @@ pub async fn spidr(ct: CancellationToken) {
         if !sleep_ct(Duration::from_secs(60 * minutes), &ct).await {
             return;
         }
-        let c = conf();
+        let Some(c) = ready_config(&ct).await else {
+            return;
+        };
         let syncapi = c.syncapi.clone().unwrap_or_default();
         if util::is_blank(&syncapi) || !c.syncspidr {
             if !sleep_ct(Duration::from_secs(60), &ct).await {
@@ -843,6 +821,9 @@ pub async fn spidr(ct: CancellationToken) {
         if let Err(e) = spidr_cycle(&syncapi, &c, &ct).await {
             if e.downcast_ref::<Cancelled>().is_some() || ct.is_cancelled() {
                 return;
+            }
+            if fdb::is_master_db_dirty() {
+                save_master().await;
             }
             log::error(cat::SYNC_SPIDR, format!("error / {} / {e}", now_str()));
         }
@@ -936,11 +917,9 @@ mod tests {
             vec!["r2".to_string()]
         );
 
-        assert!(served_from_conf(Some(&serde_json::json!({"fbd": true}))).is_none());
-        let s = served_from_conf(Some(
-            &serde_json::json!({"trackers": ["Rutor", " kinozal "]}),
-        ))
-        .expect("list");
+        assert!(served_from_conf(&serde_json::json!({"fbd": true})).is_none());
+        let s = served_from_conf(&serde_json::json!({"trackers": ["Rutor", " kinozal "]}))
+            .expect("list");
         assert!(s.contains("rutor") && s.contains("kinozal") && s.len() == 2);
     }
 
