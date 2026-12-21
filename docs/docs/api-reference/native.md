@@ -18,7 +18,7 @@
 | `altname` | string | - | Альтернативное название (например, оригинальное) |
 | `exact` | bool | `false` | `true` - только точное совпадение названия или оригинального названия. Для внешних ID включается автоматически |
 | `type` | string | - | Тип раздачи: `movie`, `serial`, `multfilm`, `multserial`, `anime`, `documovie`, `docuserial`, `tvshow`, `sport` |
-| `sort` | string | - | Сортировка по убыванию: `sid` (сиды), `pir` (пиры), `size`, `create` (дата создания), `update` (дата обновления). Без параметра порядок не гарантирован |
+| `sort` | string | - | Сортировка по убыванию по полям `sid` (сиды), `pir` (пиры), `size` (размер), `create` (дата появления раздачи) или `update` (дата обновления). Без параметра порядок не гарантирован |
 | `tracker` | string | - | Трекер или несколько через запятую (`rutor,kinozal`) |
 | `voice` | string | - | Озвучка, точное совпадение с элементом `voices` (например, `LostFilm`) |
 | `videotype` | string | - | `sdr` или `hdr` |
@@ -63,7 +63,7 @@ curl "http://localhost:9117/api/v1.0/torrents?search=во+все+тяжкие&ty
     "tracker": "rutracker",
     "url": "https://rutracker.org/forum/viewtopic.php?t=1234567",
     "title": "Матрица / The Matrix (1999) BDRip 1080p",
-    "size": 10307921510.0,
+    "size": 10307921510,
     "sizeName": "9.6 GB",
     "createTime": "2024-03-01T12:00:00Z",
     "updateTime": "2024-06-15T08:30:00Z",
@@ -87,9 +87,10 @@ curl "http://localhost:9117/api/v1.0/torrents?search=во+все+тяжкие&ty
 | `tracker` | string | Slug трекера |
 | `url` | string | Страница раздачи (только если URL начинается с `http`) |
 | `title` | string | Заголовок раздачи |
-| `size` | number | Размер в байтах |
+| `size` | integer (int64) | Размер в байтах. Если размер неизвестен, возвращается `0` |
 | `sizeName` | string | Размер текстом, как на трекере |
-| `createTime`, `updateTime` | string | Даты создания и последнего обновления записи (ISO 8601, UTC) |
+| `createTime` | string | Дата первого появления текущего инфохеша. Пока она неизвестна, используется дата темы (ISO 8601, UTC) |
+| `updateTime` | string | Дата последнего обновления записи (ISO 8601, UTC) |
 | `sid`, `pir` | int | Сиды и пиры |
 | `magnet` | string | Magnet-ссылка |
 | `name`, `originalname` | string | Название и оригинальное название |
@@ -159,7 +160,7 @@ curl -G "http://localhost:9117/api/v1.0/qualitys" \
 | `qualitys` | int[] | Все встреченные качества |
 | `types` | string[] | Все встреченные типы |
 | `languages` | string[] | Языки аудио (с учётом данных [Tracks](../concepts/tracks.md), если модуль включён) |
-| `createTime` | string | Самая ранняя дата создания среди раздач |
+| `createTime` | string | Самая ранняя [дата появления](../concepts/filedb.md#дата-появления-раздачи) среди раздач |
 | `updateTime` | string | Самая поздняя дата обновления среди раздач |
 
 ## См. также

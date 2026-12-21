@@ -22,7 +22,7 @@ use axum::Router;
 use crab_core::fdb;
 use crab_core::log::{self, cat};
 use crab_core::models::sync::{Collection, Value as SyncValue};
-use crab_core::models::{MasterDbShard, TorrentDetails};
+use crab_core::models::{MasterDbShard, PendingFirstSeen, TorrentDetails};
 use crab_core::net::ResolvedClientIp;
 use crab_core::{conf, hooks, time};
 use indexmap::IndexMap;
@@ -328,6 +328,20 @@ struct FdbKeyItem {
     value: fdb::ShardMap,
 }
 
+/// A provisional date belongs to the source instance. Peers must wait for
+/// the confirmed full row instead of fixing a guess in their own hash store.
+fn sync_rows(key: &str) -> fdb::ShardMap {
+    let mut rows = fdb::open_read(key, false, false);
+    for row in rows.values_mut() {
+        // A legacy row can also be waiting for its first stamp. Its topic
+        // date may be years older than another local copy of the same hash.
+        if time::is_min(&row.firstSeen) && !row.magnet.is_empty() {
+            row.firstSeenPending = Some(PendingFirstSeen::Remote);
+        }
+    }
+    rows
+}
+
 /// Bucket lookup by substring (debug aid for sync peers).
 pub fn fdb_key_items(key: &str) -> Vec<serde_json::Value> {
     let matches: Vec<(String, MasterDbShard)> = fdb::MASTER_DB
@@ -342,7 +356,7 @@ pub fn fdb_key_items(key: &str) -> Vec<serde_json::Value> {
             let md5 = crab_core::util::md5(&k);
             let item = FdbKeyItem {
                 path: format!("Data/fdb/{}/{}", &md5[..2], &md5[2..]),
-                value: fdb::open_read(&k, false, false),
+                value: sync_rows(&k),
                 Key: k,
                 updateTime: s.updateTime,
                 fileTime: s.fileTime,
@@ -413,7 +427,7 @@ pub fn build_torrents_page(
 
     for (key, shard) in master.iter().filter(|(_, s)| s.fileTime > time) {
         let mut torrents: IndexMap<String, TorrentDetails> = IndexMap::new();
-        for (url, t) in fdb::open_read(key, false, false) {
+        for (url, t) in sync_rows(key) {
             if c.disable_trackers.iter().any(|d| d == &t.trackerName) {
                 continue;
             }

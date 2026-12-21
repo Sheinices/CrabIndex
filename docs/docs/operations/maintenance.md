@@ -68,7 +68,8 @@ sudo -u crabindex ./crabindex maintain --mode=report
 sudo systemctl stop crabindex
 
 # 3. Резервная копия и исправление
-sudo tar -czf ~/fdb-backup.tgz Data/fdb Data/masterDb.bz
+umask 077
+sudo tar -czf - Data > "$HOME/fdb-backup.tgz"
 sudo -u crabindex ./crabindex maintain --mode=safe --sample-size=50
 
 # 4. Запустите сервер

@@ -82,6 +82,7 @@ curl "http://127.0.0.1:9117/sync/fdb/torrents?time=-1&spidr=true"
             "pir": 3,
             "sizeName": "12.4 GB",
             "createTime": "2020-01-10T00:00:00Z",
+            "firstSeen": "2026-09-25T11:58:40Z",
             "updateTime": "2026-09-25T11:58:40.1234567Z",
             "checkTime": "2026-09-25T11:58:40.1234567Z",
             "magnet": "magnet:?xt=urn:btih:...",
@@ -105,6 +106,8 @@ curl "http://127.0.0.1:9117/sync/fdb/torrents?time=-1&spidr=true"
 | `collections[].Value.time` | `updateTime` бакета |
 | `collections[].Value.fileTime` | `fileTime` бакета, служит курсором |
 | `collections[].Value.torrents` | Словарь «URL раздачи → раздача». Если для раздачи уже известны дорожки, заполняются `ffprobe` и `languages` |
+
+В полной записи `createTime` обозначает дату темы. Необязательное поле `firstSeen` содержит подтверждённую [дату появления раздачи](../concepts/filedb.md#дата-появления-раздачи). Если приходит `firstSeenPending: "remote"`, оставьте дату хеша открытой до получения подтверждения от источника. Уже известная локальная дата того же хеша сохраняется.
 
 При `opensync: false` или `time=0` ответ такой: `{"nextread": false, "collections": []}`.
 

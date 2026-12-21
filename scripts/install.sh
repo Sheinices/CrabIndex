@@ -28,7 +28,13 @@ INSTALL_DIR="${INSTALL_DIR:-/opt/crabindex}"
 SERVICE_USER="${SERVICE_USER:-crabindex}"
 SERVICE_NAME="crabindex"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# With curl | bash there is no script file. Do not look for a local bundle
+# or sources in the caller's working directory in that case.
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+fi
 
 RESERVED_PATHS=(/ /api /cron /dev /docs /swagger /sync /stats /torznab /health /version
   /lastupdatedb /jsondb /img /assets /openapi.yaml /opensearch.xml /sw.js
@@ -38,6 +44,7 @@ BUNDLE=""
 BUNDLE_ROOT=""
 CONFIG_IS_JSON=0
 ADMIN_PATH_ARG=""
+ADMIN_PATH=""
 ASSUME_YES=0
 MODE="install"
 PURGE=0
@@ -383,10 +390,10 @@ can_prompt() {
   [[ "$ASSUME_YES" -eq 0 ]] && { : </dev/tty; } 2>/dev/null
 }
 
-ask() { # ask <prompt> -> reply on stdout (from the terminal even under `curl | bash`)
-  local reply=""
-  read -r -p "$1" reply </dev/tty || true
-  printf '%s' "$reply"
+# Keep terminal reads in the main shell, including the callers of ask.
+# With curl | sudo bash, sudo-rs can leave a subshell in $(...) stopped on input.
+ask() { # ask <variable> <prompt>
+  read -r -p "$2" "$1" </dev/tty || die "$(t 'Ввод прерван' 'Input interrupted')"
 }
 
 # Language selection, step 2: no --lang / CRABINDEX_LANG and a terminal -> ask once,
@@ -400,7 +407,7 @@ choose_language() {
     echo "  2) English"
   } >/dev/tty
   while true; do
-    choice="$(ask "Выберите / Choose [$def]: ")"
+    ask choice "Выберите / Choose [$def]: "
     choice="${choice//[[:space:]]/}"
     case "${choice:-$def}" in
       1)
@@ -443,7 +450,7 @@ confirm() { # confirm <prompt>; --yes answers "yes"
   fi
   can_prompt || return 1
   local r
-  r="$(ask "$1 [y/N]: ")"
+  ask r "$1 [y/N]: "
   [[ "$r" =~ ^([yY]|[дД]|yes|да)$ ]]
 }
 
@@ -599,7 +606,7 @@ suggest_free_port() { # nearest free port after 9117, empty if 9118-9199 are all
   done
 }
 
-ask_listen_port() { # ask_listen_port <busy port> <suggestion or ""> -> chosen free port on stdout
+ask_listen_port() { # ask_listen_port <busy port> <suggestion or ""> sets LISTEN_PORT
   local busy="$1" suggested="$2" reply
   {
     echo
@@ -615,7 +622,7 @@ ask_listen_port() { # ask_listen_port <busy port> <suggestion or ""> -> chosen f
     echo
   } >/dev/tty
   while true; do
-    reply="$(ask "$(t 'Порт' 'Port')${suggested:+ [$suggested]}: ")"
+    ask reply "$(t 'Порт' 'Port')${suggested:+ [$suggested]}: "
     reply="${reply//[[:space:]]/}"
     reply="${reply:-$suggested}"
     if ! valid_port "$reply"; then
@@ -625,7 +632,7 @@ ask_listen_port() { # ask_listen_port <busy port> <suggestion or ""> -> chosen f
       t "Порт $reply тоже занят, выберите другой." "Port $reply is busy too, choose another one." >/dev/tty
       echo >/dev/tty
     else
-      printf '%s' "$reply"
+      LISTEN_PORT="$reply"
       return
     fi
   done
@@ -662,7 +669,7 @@ resolve_listen_port() {
   local suggested
   suggested="$(suggest_free_port)"
   if can_prompt; then
-    LISTEN_PORT="$(ask_listen_port 9117 "$suggested")"
+    ask_listen_port 9117 "$suggested"
   else
     [[ -n "$suggested" ]] || die "$(t "порт 9117 занят, а в 9118-9199 нет свободных - укажите порт: --port N" \
       "port 9117 is busy and 9118-9199 has no free ports - specify one: --port N")"
@@ -851,6 +858,7 @@ system_check() { # prints a summary; returns 1 when something required is missin
 # ---------------------------------------------------------------------------
 
 source_root_guess() { # repository root next to this script, if it looks like the CrabIndex tree
+  [[ -n "$SCRIPT_DIR" ]] || return 1
   local root
   root="$(cd "$SCRIPT_DIR/.." && pwd)"
   [[ -f "$root/Cargo.toml" && -d "$root/crates/crabindex" ]] && printf '%s' "$root"
@@ -980,7 +988,7 @@ release_asset_url() { # URL of the release archive for this machine
 
 resolve_bundle() { # sets BUNDLE_ROOT (not called in a subshell: WORK_DIR must stay visible)
   local src="$BUNDLE"
-  if [[ -z "$src" && -n "$RELEASE_TAG" ]]; then
+  if [[ -z "$src" && ( -n "$RELEASE_TAG" || -z "$SCRIPT_DIR" ) ]]; then
     src="$(release_asset_url)"
   fi
   if [[ -z "$src" ]]; then
@@ -1018,17 +1026,17 @@ resolve_bundle() { # sets BUNDLE_ROOT (not called in a subshell: WORK_DIR must s
 # admin credentials
 # ---------------------------------------------------------------------------
 
-choose_admin_path() { # choose_admin_path <current> -> path on stdout
+choose_admin_path() { # choose_admin_path <current> sets ADMIN_PATH
   local current="$1" p
   if [[ -n "$ADMIN_PATH_ARG" ]]; then
     p="$(normalize_admin_path "$ADMIN_PATH_ARG")" ||
       die "$(t "--admin-path: недопустимый путь «$ADMIN_PATH_ARG» (один сегмент [a-z0-9_-], 2-32 символа, не зарезервирован)" \
         "--admin-path: invalid path \"$ADMIN_PATH_ARG\" (one segment [a-z0-9_-], 2-32 chars, not reserved)")"
-    printf '%s' "$p"
+    ADMIN_PATH="$p"
     return
   fi
   if [[ -n "$current" ]] || ! can_prompt; then
-    printf '%s' "${current:-/admin}"
+    ADMIN_PATH="${current:-/admin}"
     return
   fi
   {
@@ -1042,17 +1050,18 @@ choose_admin_path() { # choose_admin_path <current> -> path on stdout
   } >/dev/tty
   local choice
   while true; do
-    choice="$(ask "$(t 'Выберите [1]: ' 'Choose [1]: ')")"
+    ask choice "$(t 'Выберите [1]: ' 'Choose [1]: ')"
     case "${choice:-1}" in
       1)
-        printf '/admin'
+        ADMIN_PATH="/admin"
         return
         ;;
       2)
         while true; do
-          p="$(ask "$(t 'Название (латиница в нижнем регистре, цифры, - и _, 2-32 символа): ' 'Name (lowercase latin letters, digits, - and _, 2-32 chars): ')")"
+          ask p "$(t 'Название (латиница в нижнем регистре, цифры, - и _, 2-32 символа): ' \
+            'Name (lowercase latin letters, digits, - and _, 2-32 chars): ')"
           if p="$(normalize_admin_path "$p")"; then
-            printf '%s' "$p"
+            ADMIN_PATH="$p"
             return
           fi
           t "Недопустимый путь. Пример: /my-panel. Нельзя: /api, /cron, /stats, /docs и другие служебные." \
@@ -1087,7 +1096,7 @@ prepare_config() { # writes admin.path/admin.token/devkey; prints nothing
     CONFIG_CREATED=1
   fi
 
-  local cur_path cur_token cur_devkey path token devkey
+  local cur_path cur_token cur_devkey token devkey
   cur_path="$(yaml_admin_get path "$cfg")"
   cur_token="$(yaml_admin_get token "$cfg")"
   cur_devkey="$(yaml_top_get devkey "$cfg")"
@@ -1100,11 +1109,11 @@ prepare_config() { # writes admin.path/admin.token/devkey; prints nothing
   if [[ -z "$cur_token" && "$MODE" == "install" ]]; then
     cur_path=""
   fi
-  path="$(choose_admin_path "$(normalize_admin_path "${cur_path}" 2>/dev/null || true)")"
+  choose_admin_path "$(normalize_admin_path "${cur_path}" 2>/dev/null || true)"
   token="${cur_token:-$(random_alnum 18)}"
   devkey="${cur_devkey:-$(random_alnum 32)}"
 
-  yaml_admin_set path "\"$path\"" "$cfg"
+  yaml_admin_set path "\"$ADMIN_PATH\"" "$cfg"
   [[ -n "$cur_token" ]] || yaml_admin_set token "\"$token\"" "$cfg"
   [[ -n "$cur_devkey" ]] || yaml_top_set devkey "\"$devkey\"" "$cfg"
   if [[ "$PORT_WRITE" -eq 1 ]]; then
@@ -1217,7 +1226,7 @@ weak_system() {
   (((mem_kb > 0 && mem_kb < 3906250) || SYS_CORES < 2))
 }
 
-choose_db_source() { # -> sync|parse on stdout (the question goes to the terminal)
+choose_db_source() { # sets DB_MODE to sync or parse
   local choice
   {
     echo
@@ -1249,14 +1258,14 @@ choose_db_source() { # -> sync|parse on stdout (the question goes to the termina
     echo
   } >/dev/tty
   while true; do
-    choice="$(ask "$(t 'Выберите [1]: ' 'Choose [1]: ')")"
+    ask choice "$(t 'Выберите [1]: ' 'Choose [1]: ')"
     case "${choice//[[:space:]]/}" in
       "" | 1)
-        printf 'sync'
+        DB_MODE="sync"
         return
         ;;
       2)
-        printf 'parse'
+        DB_MODE="parse"
         return
         ;;
       *)
@@ -1281,7 +1290,11 @@ decide_db_source() {
     DB_APPLY=1
   elif [[ "$CONFIG_CREATED" -eq 1 ]]; then
     DB_APPLY=1
-    if can_prompt; then DB_MODE="$(choose_db_source)"; else DB_MODE="sync"; fi
+    if can_prompt; then
+      choose_db_source
+    else
+      DB_MODE="sync"
+    fi
   else
     if current_crontab_is_sync; then CRONTAB_DB_MODE="sync"; fi
     return 0

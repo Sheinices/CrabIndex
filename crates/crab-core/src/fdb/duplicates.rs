@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::{id_index, open_read, open_write, remove_urls, size_from_name};
 use super::{save_changes_to_file, torrent_id_from_url, MASTER_DB};
 use crate::log::{self, cat};
-use crate::models::TorrentDetails;
+use crate::models::{PendingFirstSeen, TorrentDetails};
 use crate::util::{is_blank, magnet_xt_hash};
 
 /// A partial update or migration can hold the incoming ID's lock across
@@ -144,7 +144,18 @@ fn commit_survivor(keep: &Candidate, older: &[Candidate]) -> bool {
         let Some(hash) = keep.hash.as_deref() else {
             return false;
         };
-        restore_metadata(row, hash, older)
+        let replaced = older.iter().any(|copy| {
+            copy.hash.as_ref().is_some_and(|previous| previous != hash)
+                && row.createTime <= copy.row.createTime
+        });
+        let stamped = super::first_seen::complete(row, replaced);
+        if !stamped && matches!(keep.row.firstSeenPending, Some(PendingFirstSeen::Topic(_))) {
+            // The old topic is the only evidence of a replacement. Keep it
+            // until the new observation can be committed.
+            confirmed = false;
+            return false;
+        }
+        restore_metadata(row, hash, older) || stamped
     });
     confirmed && result.is_ok() && shard.flush_changes()
 }
@@ -177,7 +188,7 @@ fn reconcile_locked(duplicate: &id_index::Duplicate) -> usize {
     let Some((keep, older)) = copies.split_first() else {
         return 0;
     };
-    if !older.is_empty() && !commit_survivor(keep, older) {
+    if (!older.is_empty() || keep.row.firstSeenPending.is_some()) && !commit_survivor(keep, older) {
         log::warn(
             cat::FDB,
             format!(

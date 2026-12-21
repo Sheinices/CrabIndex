@@ -121,7 +121,7 @@ curl -H "X-Api-Key: KEY" \
 | `Results[].Details` | string | Ссылка на страницу раздачи (только если URL начинается с `http`) |
 | `Results[].Title` | string | Заголовок раздачи |
 | `Results[].Size` | number | Размер в байтах |
-| `Results[].PublishDate` | string | Дата создания записи (ISO 8601, UTC) |
+| `Results[].PublishDate` | string | Дата первого появления текущего инфохеша или дата темы, пока время появления неизвестно (ISO 8601, UTC) |
 | `Results[].Category` | int[] | Категории Newznab: `movie` → 2000, `serial` → 5000, `documovie`/`docuserial` → 5080, `tvshow` → 5020 и 2010, `anime` → 5070 |
 | `Results[].CategoryDesc` | string | Описание категории (`Movies`, `TV`, `TV/Documentary`, `TV/Foreign`, `TV/Anime`) |
 | `Results[].Seeders` | int | Сиды |

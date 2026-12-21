@@ -1,5 +1,6 @@
 /target
 /Data/fdb
+/Data/firstseen
 /Data/temp
 /Data/log
 /Data/tracks
@@ -14,6 +15,7 @@ node_modules
 **/Data/log/
 **/Data/temp/
 **/Data/fdb/
+**/Data/firstseen/
 **/Data/tracks/
 .DS_Store
 /Data/waf.json

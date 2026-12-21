@@ -8,7 +8,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use crab_core::models::api::{Result, TorrentInfo};
 use crab_core::models::{FfStream, TorrentDetails};
-use crab_core::{conf, hooks, util::is_blank};
+use crab_core::{conf, hooks, time, util::is_blank};
 
 use crate::magnet::{url_encode_form, MagnetLink};
 
@@ -208,6 +208,12 @@ pub fn merge_duplicates(torrents: &TorrentMap, rqnum: bool) -> Vec<TorrentDetail
         if torrent.createTime > e.torrent.createTime {
             e.torrent.createTime = torrent.createTime;
         }
+        // Metadata comes from the newest topic. Any copy of the same hash
+        // can supply its confirmed date during a gradual FileDB upgrade.
+        if time::is_min(&e.torrent.firstSeen) && !time::is_min(&torrent.firstSeen) {
+            e.torrent.firstSeen = torrent.firstSeen;
+            e.torrent.firstSeenPending = None;
+        }
 
         for v in &torrent.languages {
             e.torrent.languages.insert(v.clone());
@@ -333,6 +339,8 @@ mod tests {
         );
         b.voices.insert("HDRezka".into());
         b.languages.insert("rus".into());
+        // The newest topic has no stamp yet. Another copy knows the exact date.
+        b.firstSeen = Utc::now() - Duration::minutes(3);
         let c = row("selezen", "http://c/1", "not a magnet", 100, 0);
 
         let mut map = TorrentMap::new();
@@ -344,6 +352,8 @@ mod tests {
         let m = &merged[0];
         assert_eq!(m.trackerName, "rutor, kinozal");
         assert_eq!(m.sid, 9);
+        assert_eq!(m.createTime, a.createTime);
+        assert_eq!(m.first_seen_or_created(), b.firstSeen);
         assert_eq!(
             m.magnet,
             format!(

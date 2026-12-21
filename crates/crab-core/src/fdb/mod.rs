@@ -42,7 +42,7 @@ use std::sync::Arc;
 
 use crate::log::{self, cat};
 use crate::models::TorrentDetails;
-use crate::util::{is_blank, magnet_infohash, search_name, search_name_or_empty};
+use crate::util::{is_blank, magnet_xt_hash, search_name, search_name_or_empty};
 use crate::{conf, time};
 
 /// Shard contents: url → row (insertion ordered).
@@ -242,6 +242,35 @@ impl FileDb {
         note_stats_change(&self.key);
         set_shard(&self.key, now);
         Ok(true)
+    }
+
+    /// Apply independent date confirmations in one shard write. The predicate
+    /// must not read other shards or change the identity of any row.
+    fn update_dates(
+        &self,
+        confirm: impl Fn(&str, &mut TorrentDetails) -> bool,
+    ) -> std::io::Result<()> {
+        let mut state = self.inner.lock();
+        if !MASTER_DB.contains_key(&self.key) {
+            return Ok(());
+        }
+        let mut next = state.db.clone();
+        let now = time::now();
+        let mut changed = false;
+        for (url, row) in &mut next {
+            if confirm(url, row) {
+                row.updateTime = now;
+                changed = true;
+            }
+        }
+        if changed {
+            jsonstream::try_write_gz_json(&path_db(&self.key), &next)?;
+            state.db = next;
+            state.savechanges = false;
+            note_stats_change(&self.key);
+            add_or_update_master_db(&self.key, now);
+        }
+        Ok(())
     }
 
     pub fn mark_changed(&self) {
@@ -470,40 +499,6 @@ fn upt(
     }
 }
 
-/// Copy the infohash's first-seen time from the store into `t`, recording `candidate` when the
-/// hash is new to the store (`fresh`: the row or its hash is new, so "no date" means now). A
-/// time that arrives with the same magnet (sync, bucket migration) is the candidate instead.
-fn stamp_first_seen(
-    t: &mut TorrentDetails,
-    incoming: &TorrentDetails,
-    candidate: DateTime<Utc>,
-    fresh: bool,
-    st: &mut ShardState,
-) {
-    let carried = !time::is_min(&incoming.firstSeen)
-        && magnet_infohash(&incoming.magnet) == magnet_infohash(&t.magnet);
-    let candidate = if carried {
-        incoming.firstSeen
-    } else {
-        candidate
-    };
-    let seen = if time::is_min(&candidate) && !fresh {
-        None
-    } else {
-        first_seen::resolve(&t.magnet, candidate)
-    };
-    let seen = match seen {
-        Some(seen) => seen,
-        // the old hash's time must not outlive it
-        None if fresh => time::min(),
-        None => return,
-    };
-    if seen != t.firstSeen {
-        t.firstSeen = seen;
-        st.savechanges = true;
-    }
-}
-
 fn is_lostfilm(t: &str) -> bool {
     t.eq_ignore_ascii_case("lostfilm")
 }
@@ -602,23 +597,19 @@ fn add_or_update_core(
             upt(&mut t, st, &mut update_full, true, true);
         }
 
-        // the tracker itself reports a newer date (it does stamp re-uploads)
-        let redated = !time::is_min(&torrent.createTime) && torrent.createTime > t.createTime;
-        if redated {
-            t.createTime = torrent.createTime;
-            upt(&mut t, st, &mut update_full, false, false);
-        }
-
         let mut rehashed = false;
         if !is_blank(&torrent.magnet) && torrent.magnet != t.magnet {
-            let old = magnet_infohash(&t.magnet);
-            rehashed = old.is_some() && old != magnet_infohash(&torrent.magnet);
+            let old = magnet_xt_hash(&t.magnet);
+            let changed = old != magnet_xt_hash(&torrent.magnet);
+            rehashed = old.is_some() && changed;
+            if rehashed {
+                first_seen::preserve(&t);
+            }
             // A replacement in the same topic invalidates the old size even
             // when the new Atom row supplies no size of its own.
             if t.trackerName.eq_ignore_ascii_case("rutracker")
                 && is_blank(&torrent.sizeName)
-                && crate::util::magnet_xt_hash(&torrent.magnet)
-                    != crate::util::magnet_xt_hash(&t.magnet)
+                && changed
             {
                 t.sizeName.clear();
                 t.size = 0.0;
@@ -629,14 +620,29 @@ fn add_or_update_core(
             upt(&mut t, st, &mut update_full, false, true);
         }
 
+        // Keep the previous topic date until the previous hash has been captured.
+        let redated = !time::is_min(&torrent.createTime) && torrent.createTime > t.createTime;
+        if redated {
+            t.createTime = torrent.createTime;
+            upt(&mut t, st, &mut update_full, false, false);
+        }
+
         if rehashed || time::is_min(&t.firstSeen) {
-            let candidate = if rehashed && !redated {
-                time::now()
+            let change = if rehashed {
+                first_seen::Change::Replacement { redated }
             } else {
-                // a new hash the tracker dated itself, or a row older than the store
-                t.createTime
+                first_seen::Change::Existing
             };
-            stamp_first_seen(&mut t, torrent, candidate, rehashed, st);
+            let before = t.first_seen_or_created();
+            let pending = t.firstSeenPending.is_some();
+            if first_seen::stamp(fdbkey, &mut t, torrent, change) {
+                st.savechanges = true;
+                // Both the shard and the row must pass the incremental sync cursor.
+                // Filling an identical legacy date need not resync the whole database.
+                if pending || before.timestamp() != t.first_seen_or_created().timestamp() {
+                    t.updateTime = time::now();
+                }
+            }
         }
 
         if torrent.sid != t.sid {
@@ -789,16 +795,15 @@ fn add_or_update_core(
             ..Default::default()
         };
 
-        // The topic was renamed into this bucket with another torrent and the same topic
-        // date: a replacement, seen now - exactly as if the row had stayed in its bucket.
-        let replaced = moved_from.is_some_and(|old| {
-            let old_hash = magnet_infohash(&old.magnet);
-            old_hash.is_some()
-                && old_hash != magnet_infohash(&t.magnet)
-                && t.createTime <= old.createTime
-        });
-        let candidate = if replaced { time::now() } else { t.createTime };
-        stamp_first_seen(&mut t, torrent, candidate, true, st);
+        if let Some(old) = moved_from {
+            first_seen::preserve(old);
+        }
+        first_seen::stamp(
+            fdbkey,
+            &mut t,
+            torrent,
+            first_seen::Change::Insert(moved_from),
+        );
 
         t._sn = search_name_or_empty(&t.name);
         if is_blank(&t._sn) && !is_blank(&t.title) {

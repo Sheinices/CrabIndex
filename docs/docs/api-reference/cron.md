@@ -141,7 +141,7 @@ curl "http://127.0.0.1:9117/cron/maintenance/Check?mode=safe&sampleSize=50"
 ```
 
 :::warning[Внимание]
-Режим `full` удаляет данные. Перед запуском сделайте резервную копию `Data/fdb` и `Data/masterDb.bz`. Ту же проверку можно запустить без HTTP командой `crabindex maintain --mode=report|safe|full`, подробнее в разделе [Обслуживание FileDB](../operations/maintenance.md).
+Режим `full` удаляет данные. Перед запуском сделайте [резервную копию](../deployment/linux.md#резервное-копирование) каталога `Data/`. Ту же проверку можно запустить без HTTP командой `crabindex maintain --mode=report|safe|full`, подробнее в разделе [Обслуживание FileDB](../operations/maintenance.md).
 :::
 
 ### GET /cron/maintenance/Status

@@ -5,20 +5,25 @@
 //!
 //! Trackers keep the topic date when a release is re-uploaded (new episode, new infohash), so
 //! `createTime` cannot tell when a given torrent appeared. This store answers that, and it is
-//! the single authority: the first caller to [`resolve`] an infohash fixes its time, every
+//! the single authority: the first confirmed observation of an infohash fixes its time, every
 //! later caller gets the same answer whatever parser, tracker, bucket or run asks.
 //! `TorrentDetails::firstSeen` is only a copy of that answer.
 //!
 //! Layout: `Data/firstseen/{first 12 bits of the hash as 3 hex digits}`, each file a sequence
-//! of 24-byte records (20-byte hash, u32 LE unix seconds), append-only. Nothing is held in
-//! memory: a lookup reads one small file (about 600 records per 2.3 M torrents) and happens only
-//! when a row is created or its infohash changes.
+//! of 24-byte records (20-byte hash, u32 LE unix seconds), append-only. A lookup reads
+//! one small file (about 600 records per 2.3 M torrents). During startup, only buckets
+//! with provisional writes need to be revisited after the background scan.
+
+mod startup;
+
+pub(super) use startup::{complete, preserve, stamp, Change, Scan};
 
 use chrono::{DateTime, TimeZone, Utc};
 use parking_lot::Mutex;
 use std::io::{Seek, SeekFrom, Write};
 
 use crate::log::{self, cat};
+use crate::models::TorrentDetails;
 use crate::{time, util};
 
 const DIR: &str = "Data/firstseen";
@@ -31,8 +36,10 @@ type Hash = [u8; HASH];
 static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
 
 fn hash_of(magnet: &str) -> Option<Hash> {
-    let hex = util::magnet_infohash(magnet)?;
-    hex::decode(hex).ok()?.try_into().ok()
+    let hex = util::magnet_xt_hash(magnet)?;
+    let mut hash = [0; HASH];
+    hex::decode_to_slice(hex, &mut hash).ok()?;
+    Some(hash)
 }
 
 fn bucket(h: &Hash) -> usize {
@@ -89,34 +96,38 @@ fn append(dir: &str, path: &str, valid_len: usize, records: &[u8]) -> std::io::R
     f.write_all(records)
 }
 
-fn resolve_in(dir: &str, h: &Hash, candidate: u32) -> std::io::Result<u32> {
+fn lookup_or_insert(dir: &str, h: &Hash, candidate: Option<u32>) -> std::io::Result<Option<u32>> {
     let b = bucket(h);
     let _guard = LOCKS[b % LOCKS.len()].lock();
     let path = path(dir, b);
     let data = read(&path)?;
     if let Some(stored) = find(&data, h) {
-        return Ok(stored);
+        return Ok(Some(stored));
     }
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
     let mut rec = [0u8; REC];
     rec[..HASH].copy_from_slice(h);
     rec[HASH..].copy_from_slice(&candidate.to_le_bytes());
     append(dir, &path, data.len(), &rec)?;
-    Ok(candidate)
+    Ok(Some(candidate))
 }
 
-/// First-seen time of the magnet's infohash. An unknown hash is recorded with `candidate`
-/// (clamped to now; "no date" means now) and keeps it for good. `None`: the magnet has no v1
-/// infohash, or the store is unreadable - the caller must then leave the row unstamped rather
-/// than invent a time.
-pub fn resolve(magnet: &str, candidate: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let h = hash_of(magnet)?;
-    match resolve_in(DIR, &h, secs(&candidate)) {
-        Ok(s) => Some(date(s)),
-        Err(e) => {
-            log::error(cat::FDB, format!("first-seen store: {e}"));
+fn resolve_hash(hash: &Hash, candidate: Option<u32>) -> Option<DateTime<Utc>> {
+    match lookup_or_insert(DIR, hash, candidate) {
+        Ok(stored) => stored.map(date),
+        Err(error) => {
+            log::error(cat::FDB, format!("first-seen store: {error}"));
             None
         }
     }
+}
+
+/// Record a confirmed candidate for a v1 magnet, or return the existing date.
+/// FileDB writes go through the startup checks in `stamp` first.
+pub fn resolve(magnet: &str, candidate: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    resolve_hash(&hash_of(magnet)?, Some(secs(&candidate)))
 }
 
 /// True once the rows that predate the store were imported by a [`Seeder`].
@@ -124,16 +135,30 @@ pub fn seeded() -> bool {
     std::path::Path::new(DIR).join(SEEDED).exists()
 }
 
-/// One-time import of the rows that predate the store: every infohash gets the latest
-/// `createTime` among the rows that carry it. A topic date is never later than the moment
-/// the torrent was put there, but it can be years earlier (an old topic updated in place),
-/// so the latest one is the closest estimate. Hashes already recorded are left alone.
+/// A restored firstSeen is authoritative. Where only legacy topic dates exist,
+/// the latest one is the closest estimate for a torrent replaced in place.
+/// Keep the large legacy import at 24 bytes per entry.
 #[derive(Default)]
 pub struct Seeder {
     items: Vec<(Hash, u32)>,
+    confirmed: Vec<(Hash, u32)>,
 }
 
 impl Seeder {
+    pub(super) fn observe(&mut self, row: &TorrentDetails) {
+        // A live write must not become its own historical evidence on restart.
+        if row.firstSeenPending.is_some() {
+            return;
+        }
+        if !time::is_min(&row.firstSeen) {
+            if let Some(h) = hash_of(&row.magnet) {
+                self.confirmed.push((h, secs(&row.firstSeen)));
+            }
+        } else {
+            self.add(&row.magnet, &row.createTime);
+        }
+    }
+
     pub fn add(&mut self, magnet: &str, create_time: &DateTime<Utc>) {
         if time::is_min(create_time) {
             return;
@@ -154,13 +179,29 @@ impl Seeder {
         }
     }
 
-    fn finish_in(mut self, dir: &str) -> std::io::Result<usize> {
-        // sorted by hash, latest time first: dedup keeps the latest
-        self.items
-            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-        self.items.dedup_by_key(|(h, _)| *h);
+    fn finish_in(self, dir: &str) -> std::io::Result<usize> {
+        // When rebuilding from a backup, install confirmed dates before estimates.
+        // The store is append-only, so existing answers take precedence over both.
+        let confirmed = Self::write_groups(dir, self.confirmed, true)?;
+        let estimates = Self::write_groups(dir, self.items, false)?;
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(std::path::Path::new(dir).join(SEEDED), b"")?;
+        Ok(confirmed + estimates)
+    }
+
+    fn write_groups(
+        dir: &str,
+        mut items: Vec<(Hash, u32)>,
+        confirmed: bool,
+    ) -> std::io::Result<usize> {
+        if confirmed {
+            items.sort_unstable();
+        } else {
+            items.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        }
+        items.dedup_by_key(|(h, _)| *h);
         let mut written = 0;
-        for group in self.items.chunk_by(|a, b| bucket(&a.0) == bucket(&b.0)) {
+        for group in items.chunk_by(|a, b| bucket(&a.0) == bucket(&b.0)) {
             let b = bucket(&group[0].0);
             let _guard = LOCKS[b % LOCKS.len()].lock();
             let path = path(dir, b);
@@ -179,8 +220,6 @@ impl Seeder {
                 written += out.len() / REC;
             }
         }
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(std::path::Path::new(dir).join(SEEDED), b"")?;
         Ok(written)
     }
 }
@@ -188,6 +227,10 @@ impl Seeder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve_in(dir: &str, h: &Hash, candidate: u32) -> std::io::Result<u32> {
+        lookup_or_insert(dir, h, Some(candidate)).map(Option::unwrap)
+    }
 
     fn tmp(name: &str) -> String {
         let dir =
@@ -235,6 +278,7 @@ mod tests {
                 (h(2, 2), 60),
                 (h(3, 1), 70),
             ],
+            ..Default::default()
         };
         assert_eq!(seeder.finish_in(&dir).unwrap(), 2);
         assert_eq!(resolve_in(&dir, &h(2, 1), 1).unwrap(), 500);

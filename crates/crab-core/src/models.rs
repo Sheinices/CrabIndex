@@ -241,6 +241,19 @@ pub struct FfprobeModel {
 // Torrent row (TorrentBaseDetails + TorrentDetails)
 // ---------------------------------------------------------------------------
 
+/// Persist a tentative observation with its row so a restart or a failed
+/// first-seen append cannot turn a replacement back into an old topic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PendingFirstSeen {
+    /// Candidate Unix time, pending the import of pre-existing hashes or a retry.
+    Date(u32),
+    /// Possible cross-bucket rename. Remember when we observed it until the ID scan finishes.
+    Topic(u32),
+    /// A sync host has not confirmed the date yet.
+    Remote,
+}
+
 /// One FileDB row. Parsers fill the "base" part (tracker, url, title, sid/pir, sizeName,
 /// magnet, name/originalname, relased, createTime); FileDB derives size/quality/videotype/
 /// voices/languages/seasons in [`crate::fdb::update_full_details`].
@@ -287,6 +300,8 @@ pub struct TorrentDetails {
     /// date) it moves when the tracker replaces the torrent.
     #[serde(with = "time::net", skip_serializing_if = "time::is_min")]
     pub firstSeen: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub firstSeenPending: Option<PendingFirstSeen>,
     #[serde(
         deserialize_with = "de::string",
         skip_serializing_if = "String::is_empty"
@@ -358,6 +373,7 @@ impl Default for TorrentDetails {
             updateTime: now,
             checkTime: now,
             firstSeen: time::min(),
+            firstSeenPending: None,
             magnet: String::new(),
             name: String::new(),
             originalname: String::new(),

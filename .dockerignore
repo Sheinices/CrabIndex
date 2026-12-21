@@ -10,6 +10,7 @@ docs/build
 
 # Local runtime state
 Data/fdb
+Data/firstseen
 Data/temp
 Data/log
 Data/tracks

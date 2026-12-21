@@ -1729,6 +1729,8 @@ components:
         size:
           type: integer
           format: int64
+          description: Size in whole bytes, or zero when unknown.
+          example: 10307921510
         sizeName:
           type: string
         url:
@@ -1895,7 +1897,16 @@ components:
           additionalProperties:
             type: object
             additionalProperties: true
-          description: Map of torrent id → torrent details (full or spidr-slim)
+            properties:
+              firstSeen:
+                type: string
+                format: date-time
+                description: Confirmed first appearance of this infohash. The topic date stays in createTime.
+              firstSeenPending:
+                type: string
+                enum: [remote]
+                description: Wait for a confirmed firstSeen from the host before recording a date for this hash.
+          description: Map of torrent URL to torrent details (full or spidr-slim).
 
 security:
   - ApiKeyQuery: []

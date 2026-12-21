@@ -214,14 +214,11 @@ pub fn build_with(
     let mut guard = ScanGuard { published: false };
     let _pace = super::pace::scan();
     let mut n = 0usize;
-    // rows that predate the first-seen store are imported by the first scan
-    let mut seeder = (!super::first_seen::seeded()).then(super::first_seen::Seeder::default);
+    let mut dates = super::first_seen::Scan::new();
     for (key, _) in super::master_db_snapshot() {
         let bucket = intern(&key);
         for (url, t) in super::open_read(&key, false, false) {
-            if let Some(seeder) = seeder.as_mut() {
-                seeder.add(&t.magnet, &t.createTime);
-            }
+            dates.observe(&key, &t);
             if t.trackerName.is_empty() {
                 continue;
             }
@@ -237,9 +234,7 @@ pub fn build_with(
             }
         }
     }
-    if let Some(seeder) = seeder {
-        seeder.finish();
-    }
+    dates.seed();
 
     // Publish atomically. Dropping millions of previous entries must not
     // block readers, and there is no clear/repopulate window for lost writes.
@@ -250,6 +245,7 @@ pub fn build_with(
     guard.published = true;
     drop(index);
     drop(previous);
+    dates.finish(|tracker, id| scan.duplicates.contains_key(&slot(tracker, id)));
     (n, scan.duplicates.into_values().collect())
 }
 

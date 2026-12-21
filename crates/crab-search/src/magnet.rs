@@ -24,7 +24,7 @@ impl MagnetLink {
     /// Strict parse. Returns `None` whenever the link would be rejected as malformed.
     pub fn parse(uri: &str) -> Option<MagnetLink> {
         let s = uri.trim();
-        if s.len() < 7 || !s[..7].eq_ignore_ascii_case("magnet:") {
+        if !s.get(..7)?.eq_ignore_ascii_case("magnet:") {
             return None;
         }
         let rest = &s[7..];
@@ -44,10 +44,14 @@ impl MagnetLink {
             let prefix = key.get(0..2)?;
             match prefix {
                 "xt" => {
-                    let kind = val.get(0..9)?;
-                    let hash = &val[9..];
+                    // FileDB also accepts percent-encoded URNs. Decode the value
+                    // only after splitting the query into individual parameters.
+                    let value = urlencoding::decode(val).ok()?;
+                    let (kind, hash) = value.split_at_checked(9)?;
                     match kind {
-                        "urn:sha1:" | "urn:btih:" => {
+                        urn if urn.eq_ignore_ascii_case("urn:sha1:")
+                            || urn.eq_ignore_ascii_case("urn:btih:") =>
+                        {
                             if link.v1.is_some() {
                                 return None;
                             }
@@ -71,14 +75,14 @@ impl MagnetLink {
                                 _ => return None,
                             });
                         }
-                        "urn:btmh:" => {
+                        urn if urn.eq_ignore_ascii_case("urn:btmh:") => {
                             if link.v2.is_some() {
                                 return None;
                             }
                             // multihash: 0x12 (sha256) 0x20 (32 bytes) + digest
                             if hash.len() != 68
-                                || !hash[..4].eq_ignore_ascii_case("1220")
-                                || !hash.chars().all(|c| c.is_ascii_hexdigit())
+                                || !hash.starts_with("1220")
+                                || !hash.bytes().all(|c| c.is_ascii_hexdigit())
                             {
                                 return None;
                             }
@@ -198,6 +202,16 @@ mod tests {
         let b32 =
             MagnetLink::parse("magnet:?xt=urn:btih:AERUKZ4JVPG66AJDIVSYATLHTXX6AERU").unwrap();
         assert_eq!(b32.v1_or_v2_hex().len(), 40);
+    }
+
+    #[test]
+    fn encoded_xt_uses_the_same_hash_as_filedb() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let uri = format!("magnet:?dn=test%26xt%3Dfake&xt=URN%3ABTIH%3a{hash}");
+        let parsed = MagnetLink::parse(&uri).unwrap();
+        assert_eq!(parsed.v1.as_deref(), Some(hash));
+        assert_eq!(parsed.v1, crab_core::util::magnet_xt_hash(&uri));
+        assert!(MagnetLink::parse(&format!("magnet:?xt=urn%3Abtih%3A{hash}%26x")).is_none());
     }
 
     #[test]

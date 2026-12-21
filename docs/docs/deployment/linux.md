@@ -137,16 +137,20 @@ sudo systemctl start crabindex
 ```
 
 :::warning[Внимание]
-Сохраните резервную копию `/opt/crabindex/Data` перед обновлением. Никогда не заменяйте `Data/fdb` и `Data/masterDb.bz` файлами из бандла.
+Сохраните резервную копию `/opt/crabindex/Data` перед обновлением. Никогда не заменяйте `Data/fdb`, `Data/firstseen` и `Data/masterDb.bz` файлами из бандла.
 :::
 
 ## Резервное копирование
 
-Достаточно копировать `Data/fdb/`, `Data/masterDb.bz` (и дневные копии `masterDb_*.bz`), `Data/temp/` (состояние задач и синхронизации), `Data/tracks/` и `init.yaml`. Для согласованной копии сначала сбросьте индекс или остановите сервис:
+Сохраните `Data/` целиком и `init.yaml`. В копию попадут шарды, индекс и его дневные копии, состояние задач, настройки и история дат из `Data/firstseen/`. На старых установках каталог истории появится после обновления. Храните архив в закрытом месте, поскольку он содержит ключи доступа.
+
+Для согласованной копии остановите службу на время архивации.
 
 ```bash
-curl -s http://127.0.0.1:9117/jsondb/save
-sudo tar -C /opt/crabindex -czf crabindex-backup.tgz Data/fdb Data/masterDb.bz Data/temp Data/tracks init.yaml
+sudo systemctl stop crabindex
+umask 077
+sudo tar -C /opt/crabindex -czf - Data init.yaml > "$HOME/crabindex-backup.tgz"
+sudo systemctl start crabindex
 ```
 
 ## Ограничение доступа

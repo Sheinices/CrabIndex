@@ -178,7 +178,7 @@ syncapi: https://sync.crab.rip
 
 ## 7. Эксплуатация
 
-- **Резервные копии.** Каталог `Data/` (`fdb/`, `masterDb.bz`, `temp/*_taskParse.json`, `temp/*_parseAllCycle.json`). CrabIndex сам хранит суточные копии `Data/masterDb_ДД-ММ-ГГГГ.bz` за последние дни.
+- **Резервные копии.** Сохраняйте каталог `Data/` вместе с `fdb/`, `firstseen/`, `masterDb.bz` и состоянием задач из `temp/`. CrabIndex сам хранит суточные копии `Data/masterDb_ДД-ММ-ГГГГ.bz` за последние дни.
 - **Целостность базы.** Раз в неделю - `/cron/maintenance/Check?mode=report` (уже есть в `Data/crontab`), при проблемах - `crabindex maintain --mode=safe` на остановленном сервере. См. [Обслуживание FileDB](../operations/maintenance.md).
 - **Мониторинг.** `GET /health`, `GET /health/background-jobs`, `GET /lastupdatedb` (время последнего обновления базы) и статистика по трекерам на `/stats`. Если `lastupdatedb` не меняется больше пары часов - парсеры встали: смотрите `Data/log/{трекер}.log` и [Решение проблем](../operations/troubleshooting.md).
 - **Нагрузка.** Каждый клиент раз в `timeSync` минут (не чаще 20) забирает только изменения, а полную базу - только при первой загрузке. Основная нагрузка на главный узел - первые загрузки новых пользователей; её ограничивает `limit_req` в nginx.
