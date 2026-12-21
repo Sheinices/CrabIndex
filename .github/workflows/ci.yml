@@ -58,6 +58,7 @@ jobs:
       - run: |
           shellcheck -S warning scripts/install.sh scripts/tests/*.sh scripts/build-web-ui.sh \
             scripts/bump-version.sh scripts/package-cffetch.sh Data/run-job.sh entrypoint.sh
+      - run: bash scripts/tests/install-stdin.sh
       - run: bash scripts/tests/install-docker-stats.sh
       - run: bash scripts/tests/install-update-checks.sh
       - run: bash scripts/tests/install-cloudflare.sh
