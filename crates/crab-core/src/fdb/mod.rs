@@ -290,9 +290,29 @@ impl FileDb {
         let id = torrent_id_from_url(&torrent.trackerName, &torrent.url);
         let _guard = id_index::write_guard(id);
         let mut migrate: Option<(TorrentDetails, String, bool)> = None;
+        // Read before taking this shard's lock: the copy a changed name leaves behind in
+        // another bucket tells a replaced torrent from a new topic.
+        let moved_from = id_index::lookup(&torrent.trackerName, id)
+            .filter(|k| k.as_ref() != self.key)
+            .and_then(|k| {
+                open_read(&k, false, false)
+                    .into_iter()
+                    .find(|(url, row)| {
+                        row.trackerName.eq_ignore_ascii_case(&torrent.trackerName)
+                            && torrent_id_from_url(&torrent.trackerName, url) == id
+                    })
+                    .map(|(_, row)| row)
+            });
         {
             let mut g = self.inner.lock();
-            if !add_or_update_core(&self.key, &mut g, torrent, &mut migrate, merge) {
+            if !add_or_update_core(
+                &self.key,
+                &mut g,
+                torrent,
+                &mut migrate,
+                merge,
+                moved_from.as_ref(),
+            ) {
                 return false;
             }
         }
@@ -467,6 +487,7 @@ fn add_or_update_core(
     torrent: &TorrentDetails,
     migrate: &mut Option<(TorrentDetails, String, bool)>,
     merge: Option<MergeExisting>,
+    moved_from: Option<&TorrentDetails>,
 ) -> bool {
     let mut found_by_id = false;
     let mut existing: Option<TorrentDetails> = st.db.get(&torrent.url).cloned();
@@ -715,7 +736,15 @@ fn add_or_update_core(
             ..Default::default()
         };
 
-        let candidate = t.createTime;
+        // The topic was renamed into this bucket with another torrent and the same topic
+        // date: a replacement, seen now - exactly as if the row had stayed in its bucket.
+        let replaced = moved_from.is_some_and(|old| {
+            let old_hash = magnet_infohash(&old.magnet);
+            old_hash.is_some()
+                && old_hash != magnet_infohash(&t.magnet)
+                && t.createTime <= old.createTime
+        });
+        let candidate = if replaced { time::now() } else { t.createTime };
         stamp_first_seen(&mut t, torrent, candidate, true, st);
 
         t._sn = search_name_or_empty(&t.name);

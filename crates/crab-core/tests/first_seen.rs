@@ -78,6 +78,27 @@ fn an_infohash_keeps_one_first_seen_time_everywhere() {
     fdb::add_or_update(&[legacy]);
     assert_eq!(stored(&key, b).firstSeen, topic_date);
 
+    // a replacement that also renames the topic lands in another bucket as a new row: it
+    // is still a replacement, not a topic that old
+    let c = "https://rutor.test/torrent/777/show";
+    fdb::add_or_update(&[row("rutor", c, "4444444444444444444444444444444444444444")]);
+    assert_eq!(stored(&key, c).firstSeen, topic_date);
+    let mut moved = row("rutor", c, "5555555555555555555555555555555555555555");
+    moved.name = "First Seen Show Renamed".into();
+    moved.originalname = moved.name.clone();
+    let moved_key = fdb::key_for_torrent(&moved.name, &moved.originalname);
+    let before = time::now() - Duration::seconds(2);
+    fdb::add_or_update(&[moved.clone()]);
+    assert!(!fdb::open_read(&key, false, false).contains_key(c));
+    assert!(stored(&moved_key, c).firstSeen >= before);
+    // a rename alone keeps the torrent's time
+    moved.name = "First Seen Show Renamed Again".into();
+    moved.originalname = moved.name.clone();
+    let again_key = fdb::key_for_torrent(&moved.name, &moved.originalname);
+    let seen = stored(&moved_key, c).firstSeen;
+    fdb::add_or_update(&[moved]);
+    assert_eq!(stored(&again_key, c).firstSeen, seen);
+
     // the field survives the shard file and stays out of rows that have none
     let on_disk = fdb::read_shard(&fdb::path_for_key(&key)).unwrap();
     assert_eq!(on_disk[a].firstSeen, topic_date);
