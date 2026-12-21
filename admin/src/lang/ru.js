@@ -1119,4 +1119,5 @@ export default {
   sync_check_failed: 'Не удалась: {error}',
   sync_check_clean: 'Расхождений с сервером нет',
   sync_check_summary: 'Докачано бакетов: {fetched}, удалено лишних: {deleted}, осталось на следующий раз: {remaining}',
+  sync_check_kept: 'Оставлено локально {count}',
 }

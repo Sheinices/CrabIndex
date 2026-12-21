@@ -30,7 +30,7 @@ const PAUSE: &str = "Data/temp/sync_retry.json";
 struct Host {
     requests: Vec<String>,
     reject: Option<StatusCode>,
-    incomplete: bool,
+    bb_response: Option<Value>,
     delay_first_conf: bool,
 }
 
@@ -104,12 +104,13 @@ async fn bucket(
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     assert_eq!(headers[keys::KEY_HEADER], KEY);
+    assert_eq!(params["exact"], "true");
     let key = &params["key"];
     let mut host = host.lock();
     host.requests.push(key.clone());
     if key == "bb:bb" {
-        if host.incomplete {
-            return Json(json!([{"Key": key, "value": null}])).into_response();
+        if let Some(response) = &host.bb_response {
+            return Json(response.clone()).into_response();
         }
         if let Some(status) = host.reject {
             if status == StatusCode::FORBIDDEN {
@@ -127,7 +128,12 @@ async fn bucket(
     };
     let mut item = row(name, id);
     item.sid = 7;
-    Json(json!([{"Key": key, "value": {(item.url.clone()): item}}])).into_response()
+    // An older host can ignore exact=true and send an unrelated substring match first.
+    Json(json!([
+        {"Key": format!("other{key}"), "value": null},
+        {"Key": key, "value": {(item.url.clone()): item}}
+    ]))
+    .into_response()
 }
 
 // Advance only the worker's startup delay. HTTP, pacing and shutdown use real time.
@@ -295,7 +301,7 @@ async fn a_refusal_stops_all_workers_and_only_completed_buckets_are_acknowledged
 
     // A null response for a known bucket cannot authorise pruning or a new stamp.
     sleep(Duration::from_millis(2050)).await;
-    host.lock().incomplete = true;
+    host.lock().bb_response = Some(json!([{"Key": "bb:bb", "value": null}]));
     let report = check_once().await;
     assert_eq!(host.lock().requests, ["conf", "digest", "bb:bb", "cc:cc"]);
     assert_eq!(report["ok"], false);
@@ -305,7 +311,25 @@ async fn a_refusal_stops_all_workers_and_only_completed_buckets_are_acknowledged
     assert!(fdb::MASTER_DB.contains_key("extra:extra"));
 
     host.lock().requests.clear();
-    host.lock().incomplete = false;
+    // A real, complete substring match from an older host is still the wrong bucket.
+    let mut other = row("otherbb", 42);
+    other.originalname = "bb".into();
+    host.lock().bb_response = Some(json!([{
+        "Key": "otherbb:bb",
+        "value": {(other.url.clone()): other}
+    }]));
+    let report = check_once().await;
+    assert_eq!(host.lock().requests, ["conf", "digest", "bb:bb"]);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["error"], "incomplete sync bucket response");
+    assert_eq!(report["fetchedBuckets"], 0);
+    assert_eq!(report["remaining"], 2);
+    assert_eq!(file_time("bb:bb"), before[0]);
+    assert!(!fdb::MASTER_DB.contains_key("otherbb:bb"));
+    assert!(fdb::MASTER_DB.contains_key("extra:extra"));
+
+    host.lock().requests.clear();
+    host.lock().bb_response = None;
     // Keep the shard open so reading succeeds but the atomic write fails.
     let shard = fdb::open_write("bb:bb").unwrap();
     let path = fdb::path_db("bb:bb");

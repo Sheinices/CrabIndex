@@ -319,6 +319,7 @@ async fn fdb_operations_end_to_end() {
     assert_eq!(rn["removed"], 0);
 
     id_index_scenario();
+    check_bucket_lookup().await;
 }
 
 /// A torrent re-parsed under another name lands in another bucket; with the id index built,
@@ -416,4 +417,38 @@ fn id_index_scenario() {
         fdb::id_index::lookup("rutor", 778).as_deref(),
         Some("матрица:thematrix")
     );
+}
+
+async fn check_bucket_lookup() {
+    let url = "http://rutor.info/torrent/9000";
+    let mut rows = vec![row("rutor", url, "Морозко", "Морозко")];
+    for n in 1..=32 {
+        rows.push(row(
+            "rutor",
+            &format!("http://rutor.info/torrent/{}", 9000 + n),
+            &format!("Сказка {n} Морозко"),
+            "Морозко",
+        ));
+    }
+    fdb::add_or_update(&rows);
+
+    // Older clients need the exact bucket even when the substring search hits its limit.
+    let key = "морозко:морозко";
+    let path = format!("/sync/fdb?key={}", urlencoding::encode(key));
+    let response = get_json(&path).await;
+    let items = response.as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    assert_eq!(items.iter().filter(|item| item["Key"] == key).count(), 1);
+    assert_eq!(items[0]["Key"], key);
+    assert_eq!(items[0]["value"][url]["trackerName"], "rutor");
+
+    let partial = get_json("/sync/fdb?key=морозко").await;
+    assert_eq!(partial.as_array().unwrap().len(), 20);
+
+    let exact = get_json(&format!("{path}&exact=true")).await;
+    assert_eq!(exact.as_array().unwrap().len(), 1);
+    assert_eq!(exact[0], items[0]);
+
+    let absent = get_json("/sync/fdb?key=морозко&exact=true").await;
+    assert_eq!(absent, serde_json::json!([]));
 }

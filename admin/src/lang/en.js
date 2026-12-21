@@ -1116,4 +1116,5 @@ export default {
   sync_check_failed: 'Failed: {error}',
   sync_check_clean: 'No differences with the host',
   sync_check_summary: 'Buckets fetched: {fetched}, extra deleted: {deleted}, left for next run: {remaining}',
+  sync_check_kept: 'Kept locally {count}',
 }

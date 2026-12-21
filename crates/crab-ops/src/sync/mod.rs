@@ -342,14 +342,29 @@ fn sync_rows(key: &str) -> fdb::ShardMap {
     rows
 }
 
-/// Bucket lookup by substring (debug aid for sync peers).
+/// Substring lookup for diagnostics and older peers. An exact match always comes first.
 pub fn fdb_key_items(key: &str) -> Vec<serde_json::Value> {
-    let matches: Vec<(String, MasterDbShard)> = fdb::MASTER_DB
-        .iter()
-        .filter(|e| e.key().contains(key))
-        .take(20)
-        .map(|e| (e.key().clone(), e.value().clone()))
-        .collect();
+    lookup_buckets(key, false)
+}
+
+fn lookup_buckets(key: &str, exact_only: bool) -> Vec<serde_json::Value> {
+    // Applying the substring limit in map iteration order can hide the requested bucket.
+    // Copy the metadata and drop all map guards before reading any shard.
+    let mut matches = Vec::new();
+    if let Some(shard) = fdb::MASTER_DB.get(key) {
+        matches.push((key.to_owned(), shard.value().clone()));
+    }
+    if !exact_only {
+        let remaining = 20 - matches.len();
+        matches.extend(
+            fdb::MASTER_DB
+                .iter()
+                .filter(|e| e.key() != key && e.key().contains(key))
+                .take(remaining)
+                .map(|e| (e.key().clone(), e.value().clone())),
+        );
+    }
+
     matches
         .into_iter()
         .map(|(k, s)| {
@@ -388,7 +403,8 @@ async fn fdb_key(
     let Some(key) = p.str("key").map(|s| s.to_string()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    match tokio::task::spawn_blocking(move || fdb_key_items(&key)).await {
+    let exact_only = p.bool("exact", false);
+    match tokio::task::spawn_blocking(move || lookup_buckets(&key, exact_only)).await {
         Ok(items) => axum::Json(items).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }

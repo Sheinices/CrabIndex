@@ -10,8 +10,8 @@
 //! `[key, fileTime]` per bucket), compares it with its own masterDb and repairs the difference:
 //!
 //! * buckets the host has and the client does not, and buckets whose `fileTime` differs, are
-//!   fetched in full (`/sync/fdb?key=`) and imported; rows of served trackers missing from the
-//!   fetched bucket are dropped;
+//!   fetched in full by exact key (`/sync/fdb?key=…&exact=true`). Rows of served trackers
+//!   missing from the fetched bucket are dropped.
 //! * buckets only the client has are deleted when every row belongs to a tracker the host
 //!   serves and this client accepts (rows of trackers parsed locally stay).
 //!

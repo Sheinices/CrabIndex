@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026 CrabIndex contributors
+
+import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { formatDate } from "../../lib/format.js";
+import { SyncCheckRow } from "../Overview.jsx";
+
+function row(sync) {
+  return (
+    <dl>
+      <SyncCheckRow sync={sync} />
+    </dl>
+  );
+}
+
+describe("SyncCheckRow", () => {
+  it("uses the current start time and clears the previous failure style during a retry", () => {
+    const check = {
+      at: "2026-12-21T10:13:15Z",
+      ok: false,
+      error: "incomplete sync bucket response",
+    };
+    const { rerender } = render(row({ check }));
+    expect(screen.getByText(/incomplete sync bucket response/)).toHaveClass("text-danger");
+
+    const checkProgress = {
+      startedAt: "2026-12-21T15:27:08Z",
+      phase: "fetch",
+      done: 10,
+      total: 12,
+      missing: 11,
+      mismatched: 1,
+      extra: 448,
+    };
+    rerender(row({ check, checkRunning: true, checkProgress }));
+
+    expect(screen.queryByTitle(formatDate(check.at))).not.toBeInTheDocument();
+    expect(screen.getByTitle(formatDate(checkProgress.startedAt))).toBeInTheDocument();
+    const progress = screen.getByText(/докачка бакетов 10 \/ 12/);
+    expect(progress).toHaveTextContent("нет 11, отличаются 1, лишних 448");
+    expect(progress).not.toHaveClass("text-danger");
+    expect(screen.getByRole("button", { name: "Сверить" })).toBeDisabled();
+  });
+
+  it("distinguishes retained local buckets from work left for the next run", () => {
+    const check = {
+      ok: true,
+      missing: 11,
+      mismatched: 1,
+      extra: 448,
+      fetchedBuckets: 12,
+      deletedBuckets: 446,
+      keptLocalBuckets: 2,
+      remaining: 0,
+    };
+    const { rerender } = render(row({ check }));
+    const result = screen.getByText(/Докачано бакетов: 12/);
+    expect(result).toHaveTextContent("удалено лишних: 446");
+    expect(result).toHaveTextContent("Оставлено локально 2");
+    expect(result).toHaveTextContent("осталось на следующий раз: 0");
+
+    rerender(row({ check: { ...check, keptLocalBuckets: undefined, remaining: 2 } }));
+    expect(screen.queryByText(/Оставлено локально/)).not.toBeInTheDocument();
+    expect(screen.getByText(/осталось на следующий раз: 2/)).toBeInTheDocument();
+  });
+});

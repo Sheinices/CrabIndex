@@ -43,11 +43,15 @@ import {
 import { useT } from "../lang/index.jsx";
 
 /// Result of the last integrity check against syncapi plus a "check now" button.
-function SyncCheckRow({ sync, onDone }) {
+export function SyncCheckRow({ sync, onDone }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const c = sync.check;
+  const pr = sync.checkProgress;
   const running = sync.checkRunning || busy;
+  const failed = !running && c?.ok === false;
+  const at = running ? pr?.startedAt : c?.at;
+
   const start = async () => {
     setBusy(true);
     try {
@@ -58,33 +62,50 @@ function SyncCheckRow({ sync, onDone }) {
     setBusy(false);
     onDone?.();
   };
+
   let summary;
-  const pr = sync.checkProgress;
   if (running && pr) {
     const base = t(`sync_check_phase_${pr.phase}`) || pr.phase;
     const counts = pr.total > 0 ? ` ${formatNumber(pr.done)} / ${formatNumber(pr.total)}` : "";
-    const plan = pr.missing != null ? ` · ${t("sync_check_plan", { missing: formatNumber(pr.missing), mismatched: formatNumber(pr.mismatched), extra: formatNumber(pr.extra) })}` : "";
-    summary = `${base}${counts}${plan}`;
-  } else if (running) summary = t("sync_check_running");
-  else if (!c) summary = sync.checkMinutes > 0 ? t("sync_check_never") : t("sync_check_off");
-  else if (c.ok === false) summary = t("sync_check_failed", { error: c.error || "" });
-  else if (c.missing + c.mismatched + c.extra === 0) summary = t("sync_check_clean");
-  else
+    summary = `${base}${counts}`;
+    if (pr.missing != null) {
+      const plan = t("sync_check_plan", {
+        missing: formatNumber(pr.missing),
+        mismatched: formatNumber(pr.mismatched),
+        extra: formatNumber(pr.extra),
+      });
+      summary += ` · ${plan}`;
+    }
+  } else if (running) {
+    summary = t("sync_check_running");
+  } else if (!c) {
+    summary = sync.checkMinutes > 0 ? t("sync_check_never") : t("sync_check_off");
+  } else if (failed) {
+    summary = t("sync_check_failed", { error: c.error || "" });
+  } else if (c.missing + c.mismatched + c.extra === 0) {
+    summary = t("sync_check_clean");
+  } else {
     summary = t("sync_check_summary", {
       fetched: formatNumber(c.fetchedBuckets || 0),
       deleted: formatNumber(c.deletedBuckets || 0),
       remaining: formatNumber(c.remaining || 0),
     });
+    if (c.keptLocalBuckets > 0) {
+      const kept = t("sync_check_kept", { count: formatNumber(c.keptLocalBuckets) });
+      summary += ` · ${kept}`;
+    }
+  }
+
   return (
     <div>
       <div className="flex justify-between gap-3">
         <dt className="text-muted">{t("sync_check")}</dt>
         <dd className="text-right">
-          {c?.at ? <span title={formatDate(c.at)}>{formatRelative(c.at)}</span> : "-"}
+          {at ? <span title={formatDate(at)}>{formatRelative(at)}</span> : "-"}
         </dd>
       </div>
       <div className="mt-1 flex items-start justify-between gap-3 text-xs">
-        <p className={c && c.ok === false ? "text-danger" : "text-muted"}>{summary}</p>
+        <p className={failed ? "text-danger" : "text-muted"}>{summary}</p>
         <button type="button" className="btn btn-sm shrink-0" onClick={start} disabled={running}>
           <RefreshCw className={`size-3.5 ${running ? "animate-spin" : ""}`} aria-hidden="true" /> {t("sync_check_now")}
         </button>

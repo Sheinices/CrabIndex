@@ -910,34 +910,50 @@ paths:
                     type: boolean
                   version:
                     type: integer
+                  count:
+                    type: integer
+                    description: Number of distinct FastDB search keys for the fill indicator
+                  trackers:
+                    type: array
+                    items:
+                      type: string
+                    description: Tracker names for which the source provides complete buckets
 
   /sync/fdb:
     get:
       tags: [Sync]
-      summary: Sync FileDB key listing
+      summary: Fetch a FileDB bucket or search bucket keys
       operationId: syncFdb
       security: []
       description: |
         Requires `opensync: true` in server config.
         When `opensync` is false, returns **200** with body `[]`.
+        Use `exact=true` to refetch a single bucket during sync. Older servers
+        can ignore this parameter, so always compare the returned `Key` with the requested key.
+        A substring search puts the exact match first if present.
       parameters:
         - name: key
           in: query
+          required: true
           schema:
             type: string
-          description: Substring filter on FileDB master keys (first 20 matches)
+          description: Full FileDB bucket key or substring
+        - name: exact
+          in: query
+          schema:
+            type: boolean
+            default: false
+          description: Return only the exact bucket, or an empty array if it is absent
       responses:
         "200":
           description: Matching FDB keys (or `[]` when opensync is false)
           content:
             application/json:
               schema:
-                oneOf:
-                  - type: array
-                    maxItems: 0
-                  - type: array
-                    items:
-                      $ref: "#/components/schemas/SyncFdbKeyItem"
+                type: array
+                maxItems: 20
+                items:
+                  $ref: "#/components/schemas/SyncFdbKeyItem"
 
   /sync/fdb/torrents:
     get:

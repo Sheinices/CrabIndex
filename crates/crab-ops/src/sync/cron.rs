@@ -14,7 +14,7 @@
 //! Unknown slim rows: rows older than `start` come slim (sid/pir/url). When such a url is not
 //! in the local bucket the host renamed or moved the row after the client's last full pass and
 //! the full row never came (a slim row cannot be created locally). The bucket is then fetched
-//! in full through `/sync/fdb?key=` and imported.
+//! in full through `/sync/fdb?key=…&exact=true` and imported.
 //!
 //! Deletions: a page carries whole buckets, so for every tracker the host says it serves
 //! (`trackers` in `/sync/conf`) the bucket content is authoritative - local rows of such a
@@ -300,10 +300,10 @@ pub(super) async fn refetch_buckets(
 ) -> anyhow::Result<()> {
     let planned = keys.len();
     for key in keys {
-        let path = format!("/sync/fdb?key={}", urlencoding::encode(&key));
+        let path = format!("/sync/fdb?key={}&exact=true", urlencoding::encode(&key));
         let items: Vec<BucketIn> = client.get(&path, 120, 100_000_000).await?;
-        // The endpoint also returns substring matches. A bucket may have disappeared
-        // since the digest was taken. Never interpret a missing value as a deletion.
+        // Older hosts ignore exact=true and may return substring matches. A bucket may
+        // also disappear after the digest. Never treat a missing value as a deletion.
         let Some(incoming) = items
             .into_iter()
             .find(|i| i.Key == key)
