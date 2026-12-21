@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.5.7"
+version = "1.5.10"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
@@ -15,6 +15,7 @@ axum = { version = "0.7", features = ["macros", "query", "form", "json"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "compression-gzip", "compression-br", "fs", "trace"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "socks", "json", "cookies", "http2", "stream", "multipart"] }
+httpdate = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"

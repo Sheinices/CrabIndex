@@ -5,7 +5,7 @@
 | Сервис | Роль | Порт по умолчанию |
 | --- | --- | --- |
 | [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) | Запускает Chromium, **решает** challenge и отдаёт cookie и User-Agent | `8191` (второй экземпляр - `8193`) |
-| cffetch (`ghcr.io/jacred-fdb/cffetch`) | Быстро **скачивает** страницы с TLS-отпечатком Chrome (curl_cffi), используя полученную cookie | `8192` |
+| [CrabIndex cffetch](https://github.com/Sheinices/CrabIndex/tree/main/tools/cffetch) | Дополнительный сервис для загрузки страниц после проверки | `8192` |
 
 Скачивание через cffetch занимает доли секунды против 0,5-1,2 секунды у браузерного перехода, а FlareSolverr нужен только для получения и обновления cookie.
 
@@ -130,10 +130,10 @@ cffetch:
 | `enable` | `true` | Использовать cffetch. При `false` или если сервис не запущен, все запросы к защищённым хостам идут через браузер |
 | `url` | `http://127.0.0.1:8192/fetch` | Адрес cffetch |
 | `impersonate` | `chrome136` | Какой браузер имитировать. Не новее версии Chromium во FlareSolverr |
-| `timeoutSeconds` | `25` | Таймаут запроса, секунды |
-| `maxConcurrent` | `4` | Параллельных запросов через cffetch; больше - риск `429` от трекера |
+| `timeoutSeconds` | `25` | Таймаут запроса в секундах. Сервис CrabIndex принимает значения от 1 до 300 |
+| `maxConcurrent` | `4` | Лимит клиента. Сервис CrabIndex обрабатывает до четырёх запросов одновременно |
 | `clearanceMinutes` | `60` | Через сколько минут считать `cf_clearance` устаревшей |
-| `proxy` | пусто | Прокси для cffetch. **Должен совпадать** с `PROXY_URL` FlareSolverr: `cf_clearance` привязана к IP |
+| `proxy` | пусто | Если поле пустое, сервис использует `CFFETCH_PROXY` из окружения контейнера |
 
 ## Установка на сервер
 
@@ -167,31 +167,39 @@ sudo FLARESOLVERR_CPUS=2 FLARESOLVERR_MEMORY=4g bash install.sh --update --flare
 
 Обычный `--update` уже работающие контейнеры не трогает. Чтобы пересоздать их с новыми лимитами (подобранными заново или заданными переменными), запустите `--update --flaresolverr`.
 
-Вручную это те же две команды:
+Начиная с 1.5.10 можно [установить или обновить только cffetch из панели](../admin.md#cffetch), если служба systemd имеет доступ к Docker. FlareSolverr продолжит работать.
+
+С v1.5.9 сервис cffetch входит в релиз CrabIndex. Установщик ищет образ нужной версии локально, затем загружает его из `ghcr.io/sheinices/crabindex-cffetch`. Если загрузить образ не удалось, Docker собирает его из каталога `tools/cffetch` в архиве релиза. Для первой сборки нужен доступ к Docker Hub и PyPI. При установке из исходников используется локальный код. Чтобы выбрать другой совместимый образ, задайте `CFFETCH_IMAGE`.
+
+Установщик проверяет каждый сервис отдельно. При неудачной замене он пытается вернуть прежний управляемый контейнер. Если cffetch недоступен, а FlareSolverr отвечает, в `init.yaml` включается только FlareSolverr. Формат `init.conf` установщик не редактирует.
+
+Для ручной установки на Linux выполните команды из корня распакованного релиза или репозитория.
 
 ```bash
 docker run -d --name flaresolverr --restart unless-stopped -p 127.0.0.1:8191:8191 \
   -e LOG_LEVEL=info -e DISABLE_MEDIA=true \
   --cpus 2 --memory 4g --shm-size 512m ghcr.io/flaresolverr/flaresolverr:latest
 
+docker build -t crabindex-cffetch:local tools/cffetch
 docker run -d --name cffetch --restart unless-stopped --network host \
-  --cpus 0.5 --memory 256m ghcr.io/jacred-fdb/cffetch:latest
+  --cpus 0.5 --memory 256m crabindex-cffetch:local
+curl -fsS http://127.0.0.1:8192/health
 ```
 
 Значения `--cpus` и `--memory` в примере - для сервера от 6 ядер и 12 ГБ памяти; на меньшем сервере возьмите их из таблицы выше.
 
-cffetch внутри контейнера слушает `127.0.0.1:8192`, поэтому ему нужна сеть хоста (`--network host`). `--uninstall` удаляет оба контейнера, если их создал установщик.
+При такой установке cffetch слушает `127.0.0.1:8192` в сети хоста. Флаг `--uninstall` удаляет только контейнеры, созданные установщиком.
 
 ## Docker Compose
 
-Готовый стек - [docker-compose.example.yml](https://github.com/sheinices/crabindex/blob/main/docker-compose.example.yml) в репозитории: CrabIndex, два FlareSolverr (`8191` и `8193`), cffetch и WARP. FlareSolverr и cffetch работают в `network_mode: host`, чтобы выходить в интернет через один и тот же SOCKS-прокси WARP.
+В [примере Compose](https://github.com/sheinices/crabindex/blob/main/docker-compose.example.yml) два FlareSolverr работают в сети хоста. Сервис cffetch подключён к сети Compose вместе с CrabIndex и WARP. Его порт опубликован только на `127.0.0.1` хоста. Для локальной сборки поместите рядом с файлом Compose каталог `tools/cffetch` из того же релиза.
 
 Адреса в `init.yaml` зависят от того, где запущен CrabIndex:
 
 | CrabIndex | `flaresolverr.url` | `flaresolverr.crawlUrl` | `cffetch.url` |
 | --- | --- | --- | --- |
 | На хосте (systemd) | `http://127.0.0.1:8191/v1` | `http://127.0.0.1:8193/v1` | `http://127.0.0.1:8192/fetch` |
-| В compose (bridge-сеть) | `http://host.docker.internal:8191/v1` | `http://host.docker.internal:8193/v1` | `http://host.docker.internal:8192/fetch` |
+| В compose (bridge-сеть) | `http://host.docker.internal:8191/v1` | `http://host.docker.internal:8193/v1` | `http://cffetch:8192/fetch` |
 
 Для варианта «в compose» у сервиса CrabIndex должна быть строка `extra_hosts: ["host.docker.internal:host-gateway"]`. Адрес `http://flaresolverr:8191/v1` работает, только если FlareSolverr в той же bridge-сети (без `network_mode: host`).
 
@@ -201,20 +209,7 @@ cffetch внутри контейнера слушает `127.0.0.1:8192`, по�
 
 ## VPS с IP дата-центра: WARP
 
-С IP дата-центров Cloudflare часто не выдаёт cookie даже браузеру. Решение - выпускать FlareSolverr и cffetch в интернет через Cloudflare WARP (контейнер `caomingjun/warp`, SOCKS5 на `127.0.0.1:20001`):
-
-```yaml
-# фрагмент docker-compose
-  flaresolverr:
-    environment:
-      - PROXY_URL=socks5://127.0.0.1:20001
-  cffetch:
-    environment:
-      - CFFETCH_PROXY=socks5://127.0.0.1:20001
-      - CFFETCH_IMPERSONATE=chrome136
-```
-
-Прокси FlareSolverr задаётся переменной окружения его контейнера, а не в `init.yaml`. Сохраняйте том `/var/lib/cloudflare-warp`: иначе WARP при каждом перезапуске получает новую идентичность и IP, и проверки случаются чаще. Полный пример - [Docker](../deployment/docker.md).
+В [примере Docker Compose](../deployment/docker.md) адреса WARP уже заданы переменными `PROXY_URL` для FlareSolverr и `CFFETCH_PROXY` для cffetch. Они различаются из-за разных сетей контейнеров. Оставьте `cffetch.proxy` пустым в `init.yaml`. Адрес `127.0.0.1` внутри контейнера cffetch указывает на сам контейнер.
 
 ## Раздел FlareSolverr в админ-панели
 

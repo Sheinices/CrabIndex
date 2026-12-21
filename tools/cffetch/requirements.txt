@@ -1,0 +1,11 @@
+# CPython 3.13 on Linux amd64 and arm64. Only wheels are installed.
+certifi==2026.11.20 \
+    --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+cffi==2.1.1 \
+    --hash=sha256:f16c709686a78c727bbbf059f92b0bf41c6fc60deec706d2dc19f529175a6125 \
+    --hash=sha256:a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2
+curl_cffi==0.17.1 \
+    --hash=sha256:e968f45cdd11735b44fff161f2e9ed4b91d1a4b0e195d6de558bc9d6287e788d \
+    --hash=sha256:1772943383feef3e9d3234c0f7955a7a03de8ccf4b9d765a61d03fa3918bd232
+pycparser==3.12 \
+    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e

@@ -28,4 +28,5 @@ flate2.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

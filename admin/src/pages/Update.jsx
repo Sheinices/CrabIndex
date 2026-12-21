@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useOutletContext } from 'react-router'
 import { CheckCircle2, Download, ExternalLink, RefreshCw } from 'lucide-react'
 import { applyUpdate, getUpdate } from '../lib/api.js'
-import { isBusy, notesLines, stageKey } from '../lib/update.js'
+import { isBusy, isCffetchBusy, notesLines, stageKey } from '../lib/update.js'
+import { CffetchUpdate } from '../components/CffetchUpdate.jsx'
 import { useUpdateProgress } from '../hooks/useUpdateProgress.js'
 import { useConfirm } from '../components/Confirm.jsx'
 import { DocsLink, ErrorBox, PageHeader, ProgressBar, Spinner, StatusDot } from '../components/ui.jsx'
@@ -69,7 +70,9 @@ export function UpdatePage() {
   const [starting, setStarting] = useState(false)
   const [progress, setProgress] = useState(null)
   const [failure, setFailure] = useState(null)
-  const busy = checking || starting || !!progress
+  const [cffetch, setCffetch] = useState(null)
+  const serverBusy = checking || starting || !!progress
+  const busy = serverBusy || isCffetchBusy(cffetch)
 
   useUpdateProgress(progress?.target, setProgress, setFailure)
 
@@ -89,6 +92,7 @@ export function UpdatePage() {
       }
       setError(null)
       setInfo(result)
+      setCffetch(result.cffetch || null)
       setFailure(null)
       setUpdateAvailable?.(Boolean(!result.error && result.available))
       setProgress(running ? { ...result.state, target } : null)
@@ -173,46 +177,57 @@ export function UpdatePage() {
       {!info ? <ErrorBox error={error} /> : null}
       {info ? (
         <div className="grid items-start gap-5 wrap-anywhere xl:grid-cols-[minmax(19rem,1fr)_2fr]">
-          <section className="card p-5" aria-labelledby="upd-status">
-            <h2 id="upd-status" className="font-semibold">{t('update_versions')}</h2>
-            <dl className="my-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm tabular-nums">
-              <dt className="text-muted">{t('update_installed')}</dt>
-              <dd className="text-right font-semibold">{info.current}</dd>
-              <dt className="text-muted">{t('update_latest')}</dt>
-              <dd className="text-right font-semibold">{latest?.version || '—'}</dd>
-              {latest?.publishedAt ? (
-                <>
-                  <dt className="text-muted">{t('update_released')}</dt>
-                  <dd className="text-right">{formatDate(latest.publishedAt)}</dd>
-                </>
-              ) : null}
-              {latest?.checkedAt ? (
-                <>
-                  <dt className="text-muted">{t('update_checked')}</dt>
-                  <dd className="text-right">{formatDate(latest.checkedAt)}</dd>
-                </>
-              ) : null}
-            </dl>
-            <div className="space-y-3 border-t border-border pt-4 text-sm">
-              <RequestStatus info={info} progress={progress} error={error} />
-              {lastFailure ? (
-                <p className="text-danger" role="alert">{t('update_last_attempt', { msg: lastFailure })}</p>
-              ) : null}
-              {canOffer && info.canSelfUpdate ? (
-                <button type="button" className="btn btn-primary w-full" onClick={start} disabled={busy}>
-                  {starting ? <Spinner /> : <Download className="size-4 shrink-0" aria-hidden="true" />}
-                  {starting ? t('update_starting') : t('update_to_version', { version: latest.version })}
-                  {!starting && info.asset?.size > 0 ? <span>· {formatBytes(info.asset.size)}</span> : null}
-                </button>
-              ) : null}
-              {canOffer && !info.canSelfUpdate ? (
-                <div>
-                  <p className="font-medium">{t('update_panel_unavailable')}</p>
-                  <p className="mt-1 text-muted">{info.reason}</p>
-                </div>
-              ) : null}
-            </div>
-          </section>
+          <div className="min-w-0 space-y-5">
+            <section className="card p-5" aria-labelledby="upd-status">
+              <h2 id="upd-status" className="font-semibold">{t('update_versions')}</h2>
+              <dl className="my-4 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-sm tabular-nums">
+                <dt className="text-muted">{t('update_installed')}</dt>
+                <dd className="text-right font-semibold">{info.current}</dd>
+                <dt className="text-muted">{t('update_latest')}</dt>
+                <dd className="text-right font-semibold">{latest?.version || '—'}</dd>
+                {latest?.publishedAt ? (
+                  <>
+                    <dt className="text-muted">{t('update_released')}</dt>
+                    <dd className="text-right">{formatDate(latest.publishedAt)}</dd>
+                  </>
+                ) : null}
+                {latest?.checkedAt ? (
+                  <>
+                    <dt className="text-muted">{t('update_checked')}</dt>
+                    <dd className="text-right">{formatDate(latest.checkedAt)}</dd>
+                  </>
+                ) : null}
+              </dl>
+              <div className="space-y-3 border-t border-border pt-4 text-sm">
+                <RequestStatus info={info} progress={progress} error={error} />
+                {lastFailure ? (
+                  <p className="text-danger" role="alert">{t('update_last_attempt', { msg: lastFailure })}</p>
+                ) : null}
+                {canOffer && info.canSelfUpdate ? (
+                  <button type="button" className="btn btn-primary w-full" onClick={start} disabled={busy}>
+                    {starting ? <Spinner /> : <Download className="size-4 shrink-0" aria-hidden="true" />}
+                    {starting ? t('update_starting') : t('update_to_version', { version: latest.version })}
+                    {!starting && info.asset?.size > 0 ? <span>· {formatBytes(info.asset.size)}</span> : null}
+                  </button>
+                ) : null}
+                {canOffer && !info.canSelfUpdate ? (
+                  <div>
+                    <p className="font-medium">{t('update_panel_unavailable')}</p>
+                    <p className="mt-1 text-muted">{info.reason}</p>
+                  </div>
+                ) : null}
+              </div>
+            </section>
+
+            {cffetch ? (
+              <CffetchUpdate
+                info={cffetch}
+                onChange={setCffetch}
+                disabled={serverBusy || !!error}
+                serverUpdate={!!info.available}
+              />
+            ) : null}
+          </div>
 
           {latest ? (
             <section className="card p-5" aria-labelledby="upd-notes">

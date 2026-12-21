@@ -25,7 +25,7 @@ import {
 import { useAuth } from './Auth.jsx'
 import { useTheme } from '../hooks/useTheme.js'
 import { getBase } from '../lib/base.js'
-import { getUpdate } from '../lib/api.js'
+import { getUpdateSummary } from '../lib/api.js'
 import { useLang, useT } from '../lang/index.jsx'
 
 export const NAV = [
@@ -114,7 +114,7 @@ export function Layout() {
     if (onUpdatePage) return undefined
     let alive = true
     const check = () =>
-      getUpdate(false, { silent401: true })
+      getUpdateSummary()
         .then((r) => {
           if (alive && !r?.error) setUpdateAvailable(Boolean(r?.available))
         })

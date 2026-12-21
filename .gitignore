@@ -8,6 +8,7 @@
 /init.yaml
 /init.conf
 node_modules
+/tools/cffetch/__pycache__/
 
 # runtime data written by tests / local runs
 **/Data/log/

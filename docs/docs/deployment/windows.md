@@ -143,5 +143,5 @@ Register-ScheduledTask -TaskName "crabindex-rutor-parse" -Action $action -Trigge
 Запросы с `127.0.0.1` не требуют `devkey`. Расписание и назначение задач - в разделе [Cron](cron.md).
 
 :::note[Примечание]
-Сервисы FlareSolverr и cffetch выпускаются как Docker-образы. На Windows и macOS их удобнее запускать в Docker Desktop, а в `init.yaml` указать `http://127.0.0.1:8191/v1` и `http://127.0.0.1:8192/fetch` с опубликованными портами.
+На Windows и macOS FlareSolverr и cffetch можно запустить в Docker Desktop. [Пример Compose](docker.md) использует образ CrabIndex cffetch или собирает его из каталога `tools/cffetch` в релизе. Если CrabIndex запущен на хосте и порты доступны локально, укажите в `init.yaml` адреса `http://127.0.0.1:8191/v1` и `http://127.0.0.1:8192/fetch`.
 :::

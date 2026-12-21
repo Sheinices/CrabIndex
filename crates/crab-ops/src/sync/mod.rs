@@ -8,6 +8,7 @@
 //! buckets ordered by masterDb `fileTime`.
 
 pub mod check;
+mod client;
 pub mod cron;
 pub mod keys;
 pub mod peers;

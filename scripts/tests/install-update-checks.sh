@@ -78,6 +78,7 @@ docker() {
   printf 'other-container\n'
 }
 managed_container_exists() { return 1; }
+container_ready() { [[ "$2" == other-container ]]; }
 warn() { :; }
 t() { echo "$2"; }
 run_managed_container test-name ignored

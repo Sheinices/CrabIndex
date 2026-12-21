@@ -42,7 +42,20 @@ else
     elif [ -f /app/Data/init.conf ]; then
         apply_config conf /app/Data/init.conf
     elif [ -f /app/defaults/init.yaml ]; then
-        apply_config yaml /app/defaults/init.yaml
+        # Only the example Compose stack opts in. Never rewrite a mounted config.
+        if [ "${CRABINDEX_COMPOSE_SERVICES:-0}" = 1 ]; then
+            template="$(mktemp)"
+            trap 'rm -f "$template"' EXIT
+            sed \
+                -e 's|http://127\.0\.0\.1:8191/v1|http://host.docker.internal:8191/v1|' \
+                -e 's|http://127\.0\.0\.1:8192/fetch|http://cffetch:8192/fetch|' \
+                /app/defaults/init.yaml >"$template"
+            apply_config yaml "$template"
+            rm -f "$template"
+            trap - EXIT
+        else
+            apply_config yaml /app/defaults/init.yaml
+        fi
     elif [ -f /app/defaults/init.conf ]; then
         apply_config conf /app/defaults/init.conf
     else

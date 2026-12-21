@@ -39,7 +39,7 @@ flaresolverr:
 
 cffetch:
   enable: true
-  url: http://127.0.0.1:8192/fetch     # образ ghcr.io/jacred-fdb/cffetch
+  url: http://127.0.0.1:8192/fetch     # при запуске CrabIndex на хосте
   impersonate: chrome136
   timeoutSeconds: 25
   maxConcurrent: 4

@@ -33,6 +33,12 @@ export function isBusy(state) {
   return BUSY_STAGES.has(state?.stage)
 }
 
+const CFFETCH_BUSY = new Set(['starting', 'pulling', 'retrying', 'switching', 'checking', 'rollback', 'connecting'])
+
+export function isCffetchBusy(state) {
+  return CFFETCH_BUSY.has(state?.stage)
+}
+
 /** Version without the `+sha` suffix and a leading `v`. */
 export function cleanVersion(v) {
   return String(v || '')

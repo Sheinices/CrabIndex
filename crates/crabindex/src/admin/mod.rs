@@ -461,10 +461,34 @@ async fn api_request(
             if query.split('&').any(|kv| kv == "status=1") {
                 return json_response(StatusCode::OK, crate::update::status());
             }
+            if query == "summary=1" {
+                // Menu polling must not inspect containers or touch the cffetch port.
+                return json_response(StatusCode::OK, crate::update::check(false).await);
+            }
             let force = query
                 .split('&')
                 .any(|kv| kv == "force=1" || kv == "force=true");
-            return json_response(StatusCode::OK, crate::update::check(force).await);
+            let (mut info, cffetch) = tokio::join!(
+                crate::update::check(force),
+                crate::update::cffetch::status()
+            );
+            info["cffetch"] = cffetch;
+            return json_response(StatusCode::OK, info);
+        }
+        ("GET", "update/cffetch") => {
+            return json_response(StatusCode::OK, crate::update::cffetch::status().await);
+        }
+        ("POST", "update/cffetch") => {
+            let query = req.uri().query().unwrap_or_default();
+            // A confirmation pins the running server version. There is no client-supplied
+            // image, container name, Docker endpoint, or command.
+            let result = crate::update::cffetch::apply(query).await;
+            return match result {
+                Ok(state) => json_response(StatusCode::OK, json!({ "ok": true, "cffetch": state })),
+                Err(code) => {
+                    json_response(StatusCode::CONFLICT, json!({ "ok": false, "error": code }))
+                }
+            };
         }
         ("POST", "update/apply") => {
             let query = req.uri().query().unwrap_or_default();

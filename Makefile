@@ -74,11 +74,12 @@ lint-web: ## Lint web/ and admin/
 	cd web && npm run lint
 	cd admin && npm run lint
 
-dist: web release ## Release bundle in dist/: binary + wwwroot + Data templates
+dist: web release ## Release bundle in dist/: binary + wwwroot + Data templates + cffetch
 	rm -rf dist && mkdir -p dist/Data
 	cp $(RELEASE_DIR)/crabindex dist/
 	cp -a wwwroot dist/wwwroot
 	cp Data/example.yaml Data/example.conf Data/crontab Data/run-job.sh dist/Data/
+	bash scripts/package-cffetch.sh dist
 	install -m 755 scripts/install.sh dist/install.sh
 	@echo "Bundle ready in dist/"
 

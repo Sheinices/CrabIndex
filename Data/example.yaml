@@ -64,9 +64,8 @@ flaresolverr:
   guardedHours: 6
   recheckMinutes: 30
 
-# Fast path after FlareSolverr solve: ghcr.io/jacred-fdb/cffetch (host network).
-# Compose CrabIndex on bridge: http://host.docker.internal:8192/fetch
-# Same WARP SOCKS as FlareSolverr PROXY_URL. Master 2026-09-10: ~0.18s vs ~0.5-1.2s goto.
+# Optional cffetch service. Disable it if only FlareSolverr is running.
+# In the example Compose network use http://cffetch:8192/fetch.
 cffetch:
   enable: true
   url: http://127.0.0.1:8192/fetch
@@ -74,7 +73,7 @@ cffetch:
   timeoutSeconds: 25
   maxConcurrent: 4
   clearanceMinutes: 60
-  proxy: "" # socks5://127.0.0.1:20001 with the WARP container (same as FlareSolverr PROXY_URL)
+  proxy: "" # Leave empty to use the container's CFFETCH_PROXY.
 
 mergeduplicates: true
 mergenumduplicates: true # Объединять дубликаты по номеру (серии и т.п.)
