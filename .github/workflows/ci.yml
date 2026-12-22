@@ -25,9 +25,11 @@ jobs:
       - name: Cargo.lock in step with Cargo.toml
         run: |
           if ! cargo metadata --locked --format-version 1 >/dev/null 2>&1; then
-            echo "::error::Cargo.lock is stale (version bump without refreshing the lock?). Run scripts/bump-version.sh <version> or 'cargo update --workspace' and commit Cargo.lock."
+            echo "::error::Cargo.lock is stale. Run 'cargo update --workspace' and commit Cargo.lock. Publishing a release sets the version automatically."
             exit 1
           fi
+      - name: Test release version sync with a local Git remote
+        run: bash scripts/tests/sync-release-version.sh
       - run: cargo test --workspace --locked
 
   frontend:
@@ -57,7 +59,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: |
           shellcheck -S warning scripts/install.sh scripts/tests/*.sh scripts/build-web-ui.sh \
-            scripts/bump-version.sh scripts/package-cffetch.sh Data/run-job.sh entrypoint.sh
+            scripts/bump-version.sh scripts/sync-release-version.sh scripts/package-cffetch.sh \
+            Data/run-job.sh entrypoint.sh
       - run: bash scripts/tests/install-stdin.sh
       - run: bash scripts/tests/install-docker-stats.sh
       - run: bash scripts/tests/install-update-checks.sh

@@ -173,27 +173,26 @@ cp Data/example.yaml init.yaml
 
 ## Релизы
 
-Сборки выпускает GitHub Actions (`.github/workflows/release.yml`) при публикации релиза на GitHub:
+Версию задаёт тег релиза. Редактировать файлы Cargo и cffetch вручную не требуется.
 
-1. Создайте релиз с тегом `vX.Y.Z` («Create a new release» → «Publish release»).
-2. Workflow собирает `wwwroot/` (сайт, админ-панель, документация) и сервер под Linux x86_64 и arm64 (musl), macOS arm64 и x86_64, Windows x86_64.
-3. К релизу прикрепляются архивы `crabindex-<платформа>.tar.gz` / `.zip` (имена без версии, поэтому ссылка `/releases/latest/download/<имя>` всегда ведёт на последнюю сборку) и `SHA256SUMS`.
-4. В каждый архив входит `tools/cffetch`. Из этого каталога собирается и тестируется отдельный образ. Для Linux amd64 и arm64 публикуются `ghcr.io/sheinices/crabindex` и `ghcr.io/sheinices/crabindex-cffetch` с тегами версии без `v` и `latest`.
+1. Отправьте изменения в `main`.
+2. Откройте **GitHub → Releases → Create a new release** и создайте тег вида `vX.Y.Z`, например `v1.5.17`. В качестве **Target** выберите `main`.
+3. Нажмите **Publish release**. За обновлением версии и сборкой можно следить в **Actions → Release**.
+
+GitHub Actions собирает сайт, панель, документацию и сервер для Linux x86_64 и arm64 (musl), macOS arm64 и x86_64, Windows x86_64. После успешной сборки всех пяти платформ к релизу прикрепляются архивы `crabindex-<платформа>.tar.gz` или `.zip` и `SHA256SUMS`. Ссылка `/releases/latest/download/<имя>` всегда ведёт на последнюю сборку.
+
+В каждый архив входит `tools/cffetch`. Для Linux amd64 и arm64 публикуются образы `ghcr.io/sheinices/crabindex` и `ghcr.io/sheinices/crabindex-cffetch` с тегами версии без `v` и `latest`.
 
 После первой публикации проверьте, что образ cffetch можно скачать без авторизации. Если пакет закрыт, откройте доступ в [настройках GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
 
-### Смена версии
+### Как обновляется версия
 
-Перед созданием тега обновите версию в исходниках. Скрипт синхронизирует `Cargo.toml`, все пакеты workspace в `Cargo.lock` и `tools/cffetch/VERSION`, затем проверяет `cargo metadata --locked`. Версии сторонних зависимостей сохраняются.
+При публикации обычного релиза из основной ветки задание **Sync release version to the default branch** сохраняет версию в `Cargo.toml`, `Cargo.lock` и `tools/cffetch/VERSION` одним коммитом от `github-actions[bot]`. Этот коммит попадёт в локальную копию при следующем `git pull`. Тег остаётся на выбранном коммите. Если версия уже совпадает, дополнительный коммит не создаётся.
 
-```bash
-scripts/bump-version.sh 1.2.3          # или: make bump VERSION=1.2.3
-git add Cargo.toml Cargo.lock tools/cffetch/VERSION && git commit -m "v1.2.3"
-git tag v1.2.3 && git push origin main v1.2.3
-```
+Синхронизация идёт параллельно со сборкой. Предварительные релизы, ручные пересборки и теги вне истории основной ветки её не меняют. Публикация старой версии не понизит текущую. Для записи коммита задание использует встроенный `GITHUB_TOKEN` с разрешением `contents: write`. Если правила ветки запрещают прямую запись, это будет видно в журнале задания.
 
-В GitHub Actions версию задаёт тег. Перед компиляцией workflow запускает тот же скрипт в рабочем каталоге сборки и проверяет версию упакованного cffetch. Так сервер и панель обновления cffetch используют одну версию, даже если в коммите под тегом осталась предыдущая. Сам тег и исходники в репозитории сохраняются. Архивы и образы публикуются после успешной сборки всех пяти платформ.
+Каждая платформа собирается из тега. Перед компиляцией `scripts/bump-version.sh` устанавливает версию в рабочей копии сборки и проверяет `cargo metadata --locked`. Так сервер и cffetch получают одинаковую версию, даже если коммит под тегом ещё содержит предыдущую. Для локальной проверки без публикации можно использовать `make bump VERSION=1.5.17`.
 
 Чтобы пересобрать существующий релиз после исправления workflow, откройте **Actions → Release → Run workflow**, выберите ветку `main` и укажите исходный тег релиза в поле `tag`. Кнопка **Re-run jobs** повторяет запуск с прежней ревизией workflow.
 
-На каждый push в `main` и pull request `.github/workflows/ci.yml` запускает тесты Rust, сайта и админ-панели, сборку документации и shellcheck скриптов.
+При обычной отправке изменений в `main` и создании pull request `.github/workflows/ci.yml` запускает тесты Rust, сайта и админ-панели, сборку документации и ShellCheck. Коммит версии, созданный [встроенным токеном GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow), не запускает дополнительную сборку по событию `push`.

@@ -1,6 +1,7 @@
 # Builds release bundles for every platform and attaches them to the GitHub release.
 #
 # Usage: create a release on GitHub with a tag like v1.0.0 ("Create a new release" → Publish).
+# Stable releases also sync the version files on the default branch. The tag stays put.
 # Assets (stable names, so /releases/latest/download/<name> always works):
 #   crabindex-linux-x86_64.tar.gz   crabindex-linux-arm64.tar.gz
 #   crabindex-macos-arm64.tar.gz    crabindex-macos-x86_64.tar.gz
@@ -18,14 +19,30 @@ on:
         required: true
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
   CARGO_TERM_COLOR: always
 
 jobs:
+  sync-version:
+    name: Sync release version to the default branch
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Commit Cargo and cffetch versions
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/sync-release-version.sh
+
   web:
     name: Web UI, admin panel, docs
     runs-on: ubuntu-latest
@@ -170,6 +187,8 @@ jobs:
     name: Attach to release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -191,6 +210,9 @@ jobs:
     name: Docker image
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
