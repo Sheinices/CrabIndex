@@ -309,12 +309,13 @@ pub fn ffprobe_to_json(model: &FfprobeModel) -> String {
     serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_else(|_| "{}".into())
 }
 
-/// Write a track file: UTF-8 with BOM, indented JSON.
+/// Publish the complete UTF-8 file with its BOM in one rename, including on retries.
 pub fn write_track_file(path: &std::path::Path, model: &FfprobeModel) -> std::io::Result<()> {
-    let mut bytes = Vec::with_capacity(4096);
-    bytes.extend_from_slice(b"\xEF\xBB\xBF");
-    bytes.extend_from_slice(ffprobe_to_json(model).as_bytes());
-    std::fs::write(path, bytes)
+    let path = path.to_str().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid track file path")
+    })?;
+    let content = format!("\u{feff}{}", ffprobe_to_json(model));
+    crab_core::config::write_atomically(path, &content)
 }
 
 /// Write text as UTF-8 with BOM (manifests).

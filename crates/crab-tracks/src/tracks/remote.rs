@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! TorrServer client used by the analyzer: `POST /torrents` (list/add/get/rem) and `GET /ffp/{HASH}/{id}`,
+//! TorrServer and CrabServer client for `/torrents`, `/ffp/status`, `/echo` and `/ffp/{HASH}/{id}`,
 //! plus server selection, per-hash locks and the global analysis concurrency gate.
+
+mod ffprobe;
 
 use crab_core::conf;
 use crab_core::models::FfprobeModel;
@@ -36,6 +38,8 @@ pub enum FfpError {
     Http(String),
     /// Body is not valid ffprobe JSON.
     Json(String),
+    /// The server explicitly reported a missing ffprobe executable.
+    MissingBinary,
 }
 
 pub(crate) enum Outcome<T> {
@@ -194,6 +198,7 @@ struct TsClient {
     client: reqwest::Client,
     base: String,
     auth: Option<(String, String)>,
+    probe: ffprobe::Availability,
 }
 
 static CLIENTS: Lazy<DashMap<String, Arc<TsClient>>> = Lazy::new(DashMap::new);
@@ -262,7 +267,12 @@ fn ts_client(tsuri: &str) -> Arc<TsClient> {
         .no_proxy()
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
-    let c = Arc::new(TsClient { client, base, auth });
+    let c = Arc::new(TsClient {
+        client,
+        base: base.trim_end_matches('/').to_owned(),
+        auth,
+        probe: ffprobe::Availability::default(),
+    });
     CLIENTS.entry(key).or_insert(c).clone()
 }
 
@@ -387,6 +397,17 @@ fn category_matches(t: &TorrentInfo, expected: &str) -> bool {
 
 /// Server with the fewest torrents in `trackscategory` (in-flight picks included, random tiebreak).
 pub async fn select_best_server(token: &CancellationToken) -> Result<Option<String>, Cancelled> {
+    Ok(select_probe_server(token).await?.map(|server| server.uri))
+}
+
+pub(super) struct ProbeServer {
+    pub uri: String,
+    pub crabserver: bool,
+}
+
+pub(super) async fn select_probe_server(
+    token: &CancellationToken,
+) -> Result<Option<ProbeServer>, Cancelled> {
     let c = conf();
     if c.tsuri.is_empty() {
         return Ok(None);
@@ -395,10 +416,17 @@ pub async fn select_best_server(token: &CancellationToken) -> Result<Option<Stri
     let futs = c.tsuri.iter().map(|server| {
         let expected = expected.clone();
         async move {
+            let status = ts_client(server).probe_status(token).await?;
+            if status.missing {
+                return Ok(None);
+            }
             let (torrents, err) = get_torrent_list(server, token, false).await?;
             Ok::<_, Cancelled>(match torrents {
                 Some(list) if !err => Some((
-                    server.clone(),
+                    ProbeServer {
+                        uri: server.clone(),
+                        crabserver: status.crabserver,
+                    },
                     list.iter()
                         .filter(|t| category_matches(t, &expected))
                         .count() as i64,
@@ -419,11 +447,11 @@ pub async fn select_best_server(token: &CancellationToken) -> Result<Option<Stri
     }
     let mut counts = IN_FLIGHT_COUNTS.lock();
     let mut rng = rand::thread_rng();
-    let mut ranked: Vec<(i64, u32, String)> = valid
+    let mut ranked: Vec<_> = valid
         .into_iter()
         .map(|(s, n)| {
             (
-                n + *counts.get(&normalize_tsuri_key(&s)).unwrap_or(&0) as i64,
+                n + *counts.get(&normalize_tsuri_key(&s.uri)).unwrap_or(&0) as i64,
                 rng.gen::<u32>(),
                 s,
             )
@@ -431,7 +459,7 @@ pub async fn select_best_server(token: &CancellationToken) -> Result<Option<Stri
         .collect();
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let chosen = ranked.swap_remove(0).2;
-    *counts.entry(normalize_tsuri_key(&chosen)).or_insert(0) += 1;
+    *counts.entry(normalize_tsuri_key(&chosen.uri)).or_insert(0) += 1;
     Ok(Some(chosen))
 }
 
@@ -545,10 +573,16 @@ pub async fn add_torrent_to_server(
             })
         }
         Outcome::Done(Ok(status)) => {
-            tlog(
-                format!("Ошибка при добавлении торрента ({})", status.as_u16()),
-                typetask,
-            );
+            let code = status.as_u16();
+            let message = if matches!(code, 401 | 403) {
+                format!(
+                    "Ошибка добавления торрента (HTTP {code}). Проверьте авторизацию и права \
+                     на добавление и удаление торрентов. В CrabServer нужна роль user или admin."
+                )
+            } else {
+                format!("Ошибка при добавлении торрента (HTTP {code})")
+            };
+            tlog(message, typetask);
             Ok(AddOutcome {
                 add_attempted: true,
                 ..Default::default()
@@ -602,7 +636,7 @@ pub async fn rem_torrent_on_server(tsuri: &str, infohash: &str, typetask: Option
 }
 
 /// `GET {tsuri}/ffp/{HASH}/{fileId}` → `(model, status)`.
-/// Non-success statuses and empty bodies give `(None, status)`.
+/// Missing ffprobe is a server error. Other non-success statuses give `(None, status)`.
 pub async fn analyze_with_external_api(
     tsuri: &str,
     infohash: &str,
@@ -612,34 +646,37 @@ pub async fn analyze_with_external_api(
     file_id: i32,
 ) -> Result<(Option<FfprobeModel>, i32), FfpError> {
     let timeout = ffp_timeout.unwrap_or_else(|| self::ffp_timeout(1, None));
-    let api_url = format!(
-        "{}/ffp/{}/{file_id}",
-        ts_client(tsuri).base,
-        infohash.to_uppercase()
-    );
+    let client = ts_client(tsuri);
+    let path = format!("/ffp/{}/{file_id}", infohash.to_uppercase());
     tlog(
-        format!(
-            "Запрос /ffp/{file_id} для {infohash} (таймаут {:.0}s)...",
-            timeout.as_secs_f64()
-        ),
+        format!("Запрос {path} (таймаут {:.0}s)...", timeout.as_secs_f64()),
         typetask,
     );
 
-    let client = ts_client(tsuri);
     let fut = async {
-        let resp = client.get(api_url).send().await?;
+        let resp = client
+            .get(format!("{}{path}", client.base))
+            .send()
+            .await
+            .map_err(|e| FfpError::Http(e.without_url().to_string()))?;
         let status = resp.status().as_u16() as i32;
         if !resp.status().is_success() {
+            if status == 404 && ffprobe::binary_missing(resp).await {
+                client.report_missing_binary().await;
+                return Err(FfpError::MissingBinary);
+            }
             return Ok((None, status));
         }
-        let body = resp.text().await?;
-        Ok::<_, reqwest::Error>((Some(body), status))
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| FfpError::Http(e.without_url().to_string()))?;
+        Ok((Some(body), status))
     };
     let (body, status) = match guarded(token, timeout, fut).await {
         Outcome::Cancelled => return Err(FfpError::Cancelled),
         Outcome::Timeout => return Err(FfpError::Timeout),
-        Outcome::Done(Err(e)) => return Err(FfpError::Http(e.to_string())),
-        Outcome::Done(Ok(v)) => v,
+        Outcome::Done(result) => result?,
     };
     let Some(body) = body.filter(|b| !crab_core::util::is_blank(b)) else {
         return Ok((None, status));
@@ -721,6 +758,21 @@ pub async fn wait_torrent_ready(
     typetask: Option<i32>,
     ready_timeout: Option<Duration>,
 ) -> Result<bool, Cancelled> {
+    Ok(
+        wait_for_files(tsuri, infohash, token, typetask, ready_timeout)
+            .await?
+            .is_some(),
+    )
+}
+
+/// Keep the first non-empty file list so a server that reads on demand can be probed immediately.
+pub(super) async fn wait_for_files(
+    tsuri: &str,
+    infohash: &str,
+    token: &CancellationToken,
+    typetask: Option<i32>,
+    ready_timeout: Option<Duration>,
+) -> Result<Option<TorrentInfo>, Cancelled> {
     let timeout = ready_timeout.unwrap_or_else(tracks_read_timeout);
     let deadline = Instant::now() + timeout;
     tlog(
@@ -746,7 +798,7 @@ pub async fn wait_torrent_ready(
                     ),
                     typetask,
                 );
-                return Ok(true);
+                return Ok(info);
             }
             if i.stat == 3 {
                 tlog(
@@ -761,12 +813,12 @@ pub async fn wait_torrent_ready(
 
     tlog(
         format!(
-            "Торрент {infohash} не получил file_stats за {:.0}s - проверяем сиды перед /ffp",
+            "Торрент {infohash} не получил file_stats за {:.0}s",
             timeout.as_secs_f64()
         ),
         typetask,
     );
-    Ok(false)
+    Ok(None)
 }
 
 /// Poll until seeders or downloaded bytes appear.

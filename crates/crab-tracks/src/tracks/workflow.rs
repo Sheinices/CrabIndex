@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! Full analysis of one magnet: pick a TorrServer, add the torrent, wait for metadata/peers/buffer,
+//! Full analysis of one magnet: pick a server, add the torrent, wait for metadata,
 //! probe `/ffp`, save the result to `Data/tracks` and update the FileDB attempt counter.
 
 use crab_core::conf;
+use crab_core::log::Level;
 use crab_core::models::FfprobeModel;
 use std::path::Path;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::db::{self, DATABASE};
-use super::logging::{log_to_file, tlog};
+use super::logging::{self, tlog};
 use super::models;
 use super::paths::{self, normalize_infohash};
 use super::remote::{self, FfpError};
@@ -127,22 +128,27 @@ async fn add_core(
     let expected_category = conf().trackscategory.clone();
     let mut run = Run::default();
 
+    // Recheck server availability after waiting for a slot. Another worker may have
+    // discovered missing ffprobe in the meantime.
+    let slot = remote::acquire_analyze_slot().await;
     let pick_token = CancellationToken::new();
-    let tsuri = {
+    let selected = {
         let _d = Deadline::new(pick_token.clone(), Duration::from_secs(60));
-        remote::select_best_server(&pick_token).await.ok().flatten()
+        remote::select_probe_server(&pick_token)
+            .await
+            .ok()
+            .flatten()
     };
 
-    match &tsuri {
-        None => tlog("Все серверы недоступны.", tt),
-        Some(tsuri) => {
-            let _slot = remote::acquire_analyze_slot().await;
+    match &selected {
+        None => tlog("Нет доступных серверов для анализа дорожек.", tt),
+        Some(server) => {
             let overall = remote::analyze_overall_timeout(sid);
             let token = CancellationToken::new();
             let deadline = Deadline::new(token.clone(), overall);
 
             let outcome = analyze(
-                tsuri,
+                server,
                 magnet,
                 infohash,
                 &expected_category,
@@ -175,15 +181,16 @@ async fn add_core(
                     run.error_message = Some(msg);
                 }
             }
-            remote::cleanup_torrent(tsuri, infohash, tt, run.owned_in_category).await;
+            remote::cleanup_torrent(&server.uri, infohash, tt, run.owned_in_category).await;
         }
     }
+    drop(slot);
 
     let c = conf();
-    if tsuri.is_none() || run.api_status_code == 503 {
+    if selected.is_none() || run.api_status_code == 503 {
         let backoff = c.tracksdelay.max(10_000);
         tlog(
-            format!("Backoff {backoff}ms (TorrServer down/timeout)."),
+            format!("Пауза {backoff} мс перед следующей попыткой обращения к серверу."),
             tt,
         );
         tokio::time::sleep(Duration::from_millis(backoff as u64)).await;
@@ -220,7 +227,7 @@ async fn add_core(
 
 #[allow(clippy::too_many_arguments)]
 async fn analyze(
-    tsuri: &str,
+    server: &remote::ProbeServer,
     magnet: &str,
     infohash: &str,
     expected_category: &str,
@@ -230,6 +237,7 @@ async fn analyze(
     run: &mut Run,
 ) -> Result<(), RunErr> {
     let tt = Some(typetask);
+    let tsuri = server.uri.as_str();
     let add =
         remote::add_torrent_to_server(tsuri, magnet, infohash, expected_category, token, tt).await;
     // Only the pick → server-reflects-it window needs the in-flight count.
@@ -238,7 +246,7 @@ async fn analyze(
 
     if add.server_error {
         run.owned_in_category = add.add_attempted || add.exists_in_correct_category;
-        let msg = "TorrServer недоступен или таймаут add/list".to_string();
+        let msg = "Сервер недоступен или таймаут add/list".to_string();
         run.api_status_code = 503;
         run.skip_result_update = true;
         tlog(format!("{msg}."), tt);
@@ -247,11 +255,15 @@ async fn analyze(
     }
 
     let should_analyze = add.added || add.exists_in_correct_category;
-    run.owned_in_category = should_analyze || add.add_attempted;
+    run.owned_in_category = should_analyze;
     if !should_analyze {
-        let msg = format!("Торрент не в категории '{expected_category}'");
-        tlog(format!("{msg}. Анализ отменен."), tt);
-        run.error_message = Some(msg);
+        // An explicitly rejected add was already logged. It grants no ownership for rem.
+        if !add.add_attempted {
+            tlog(
+                format!("Торрент не в категории '{expected_category}'. Анализ отменен."),
+                tt,
+            );
+        }
         run.skip_result_update = true;
         return Ok(());
     }
@@ -262,27 +274,42 @@ async fn analyze(
         tlog(format!("Торрент {infohash} успешно добавлен в категорию '{expected_category}'. Начинаем анализ..."), tt);
     }
 
-    remote::wait_torrent_ready(tsuri, infohash, token, tt, None)
+    let ready = remote::wait_for_files(tsuri, infohash, token, tt, None)
         .await
         .map_err(|_| RunErr::Cancelled)?;
-    let can_probe = remote::wait_download_progress(tsuri, infohash, token, tt, None)
-        .await
-        .map_err(|_| RunErr::Cancelled)?;
-    if !can_probe {
-        let msg = "нет данных от сидов - /ffp пропущен".to_string();
-        run.api_status_code = 408;
-        tlog(format!("{msg} для {infohash}"), tt);
-        run.error_message = Some(msg);
-        return Ok(());
-    }
+    let peer_info = if server.crabserver {
+        // CrabServer starts the transfer when /ffp opens the file. Before that,
+        // even a healthy torrent can have zero peers and zero buffered bytes.
+        if ready.is_none() {
+            run.api_status_code = 408;
+            run.error_message = Some("CrabServer не вернул список файлов".into());
+            return Ok(());
+        }
+        tlog(
+            format!("CrabServer начнёт чтение {infohash} при запросе /ffp."),
+            tt,
+        );
+        ready
+    } else {
+        let can_probe = remote::wait_download_progress(tsuri, infohash, token, tt, None)
+            .await
+            .map_err(|_| RunErr::Cancelled)?;
+        if !can_probe {
+            let msg = "нет данных от сидов - /ffp пропущен".to_string();
+            run.api_status_code = 408;
+            tlog(format!("{msg} для {infohash}"), tt);
+            run.error_message = Some(msg);
+            return Ok(());
+        }
 
-    let peer_info = remote::get_torrent_from_server(tsuri, infohash, token, tt)
-        .await
-        .map_err(|_| RunErr::Cancelled)?;
-    remote::wait_media_buffer(tsuri, infohash, token, tt, None)
-        .await
-        .map_err(|_| RunErr::Cancelled)?;
-
+        let info = remote::get_torrent_from_server(tsuri, infohash, token, tt)
+            .await
+            .map_err(|_| RunErr::Cancelled)?;
+        remote::wait_media_buffer(tsuri, infohash, token, tt, None)
+            .await
+            .map_err(|_| RunErr::Cancelled)?;
+        info
+    };
     let ffp_timeout = remote::ffp_timeout(sid, peer_info.as_ref());
     let max_files = 1 + remote::ffp_retry_extra();
     let file_stats = peer_info.as_ref().and_then(|p| p.file_stats.as_deref());
@@ -307,11 +334,30 @@ async fn analyze(
             .await
         {
             Ok(v) => v,
+            Err(FfpError::MissingBinary) => {
+                run.skip_result_update = true;
+                return Ok(());
+            }
             Err(FfpError::Cancelled) | Err(FfpError::Timeout) => return Err(RunErr::Cancelled),
             Err(FfpError::Json(e)) => return Err(RunErr::Json(e)),
             Err(FfpError::Http(e)) => return Err(RunErr::Other(e)),
         };
     run.api_status_code = code;
+    if code == 404 {
+        // A proxy or an incompatible build may not expose /ffp. This does not prove
+        // the binary is missing, so do not disable the server for other torrents.
+        run.skip_result_update = true;
+        logging::log(
+            &format!(
+                "Сервер вернул HTTP 404 при запросе /ffp для {infohash}. \
+                 Проверьте /ffp/status, версию сервера и маршрут /ffp/ на прокси. \
+                 Попытка не списана."
+            ),
+            tt,
+            Some(Level::Error),
+        );
+        return Ok(());
+    }
     let stream_count = res
         .as_ref()
         .and_then(|r| r.streams.as_ref())
@@ -321,7 +367,7 @@ async fn analyze(
 
     if stream_count > 0 {
         run.success = true;
-        tlog(format!("API успешно вернул {stream_count} треков"), tt);
+        tlog(format!("API успешно вернул потоки ({stream_count})"), tt);
     } else {
         match err.as_deref() {
             None | Some("") => {
@@ -359,10 +405,11 @@ async fn update_analysis_results(
     let mut key = torrent_key.filter(|k| !k.is_empty()).map(str::to_string);
 
     if success {
-        if let Some(r) =
-            result.filter(|r| r.streams.as_ref().map(|s| !s.is_empty()).unwrap_or(false))
-        {
-            save_track_results(r, infohash, tt);
+        let Some(result) = result else {
+            return;
+        };
+        if !save_track_results(result, infohash, tt) {
+            return;
         }
         tlog(
             format!("Анализ треков для {infohash} успешно завершен!"),
@@ -435,10 +482,10 @@ pub fn find_torrent_key_by_magnet(magnet: &str) -> Option<String> {
     None
 }
 
-/// Store a successful probe in memory and in `Data/tracks` (removing legacy/uppercase copies).
-pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option<i32>) {
+/// Publish a probe in memory and in the index only after the track file was saved.
+pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option<i32>) -> bool {
     let Some(streams) = result.streams.as_ref().filter(|s| !s.is_empty()) else {
-        return;
+        return false;
     };
     let infohash = normalize_infohash(infohash);
     let audio = streams
@@ -449,11 +496,6 @@ pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option
         .iter()
         .filter(|s| s.codec_type.as_deref() == Some("video"))
         .count();
-    tlog(
-        format!("Сохранение данных треков для {infohash}. Аудио: {audio}, видео: {video}"),
-        typetask,
-    );
-
     let mut audio_languages: Vec<String> = Vec::new();
     for s in streams
         .iter()
@@ -466,21 +508,24 @@ pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option
         }
     }
 
-    let result = Arc::new(result);
-    DATABASE.insert(infohash.clone(), result.clone());
-
-    let Some(path) = paths::path_db(&infohash, true) else {
-        return;
+    let Some(path) = paths::path_db(&infohash, false) else {
+        return false;
     };
     if let Err(e) = models::write_track_file(Path::new(&path), &result) {
-        tlog(
-            format!("Ошибка при сохранении данных в файл: {e}"),
+        logging::log(
+            &format!("Не удалось сохранить дорожки в {path}. Ошибка записи: {e}"),
             typetask,
+            Some(Level::Error),
         );
-        log_to_file(&format!("StackTrace: {e:?}"), typetask);
-        return;
+        return false;
     }
+    DATABASE.insert(infohash.clone(), Arc::new(result));
     index::register_track_hash(&infohash);
+    logging::log(
+        &format!("Дорожки сохранены в {path} (аудио {audio}, видео {video})."),
+        typetask,
+        Some(Level::Debug),
+    );
 
     if let Some(legacy) = paths::resolve_legacy_track_path(&infohash, paths::TRACKS_DIR) {
         if !legacy.eq_ignore_ascii_case(&path) {
@@ -502,4 +547,5 @@ pub fn save_track_results(result: FfprobeModel, infohash: &str, typetask: Option
             typetask,
         );
     }
+    true
 }
