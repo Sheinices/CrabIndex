@@ -30,6 +30,8 @@ pub struct WarmupQuery {
 pub struct WarmupResult {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     pub length: usize,
     pub tookSeconds: f64,
@@ -43,7 +45,20 @@ pub async fn warmup(url: &str) -> WarmupResult {
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_string()));
 
-    let html = clearance::fetch_async(url, None, None, &[]).await;
+    if cf::site_paused(url)
+        || host
+            .as_deref()
+            .is_some_and(|h| !crate::backoff::allow_warmup(h))
+    {
+        return WarmupResult {
+            ok: false,
+            skipped: Some("waiting_for_real_request"),
+            host,
+            length: 0,
+            tookSeconds: 0.0,
+        };
+    }
+    let html = clearance::warmup(url).await;
     let ok = html.as_ref().map(|h| !h.trim().is_empty()).unwrap_or(false);
 
     // Mark the host only after a successful warm-up - otherwise, with FlareSolverr down,
@@ -51,12 +66,11 @@ pub async fn warmup(url: &str) -> WarmupResult {
     let h = host.as_deref().unwrap_or_default();
     if ok {
         cf::mark_guarded(h);
-    } else {
-        cf::unguard(h);
     }
 
     WarmupResult {
         ok,
+        skipped: None,
         host,
         length: html
             .as_deref()

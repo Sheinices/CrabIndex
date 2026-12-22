@@ -24,11 +24,11 @@ use tokio_util::sync::CancellationToken;
 use crab_core::conf;
 use crab_core::config::FlareSolverrSettings;
 use crab_core::log::{self, cat};
-use crab_core::net::cf;
+use crab_core::net::cf::{self, BrowserError};
 
 use crate::cffetch::{self, Clearance};
 use crate::json_util::{error_type_name, val_i32, val_str};
-use crate::stats;
+use crate::stats::{self, ErrorKind};
 
 const SESSION_PREFIX: &str = "crabindex";
 
@@ -36,6 +36,7 @@ const SESSION_PREFIX: &str = "crabindex";
 #[derive(Clone, Debug)]
 struct View {
     url: String,
+    warmup: bool,
     max_timeout_ms: i32,
     browser_timeout_retries: i32,
     recycle_after_timeouts: i32,
@@ -46,6 +47,7 @@ impl View {
     fn with_url(c: &FlareSolverrSettings, url: &str) -> Self {
         View {
             url: url.to_string(),
+            warmup: false,
             max_timeout_ms: c.maxTimeoutMs,
             browser_timeout_retries: c.browserTimeoutRetries.max(0),
             recycle_after_timeouts: c.recycleAfterTimeouts.max(1),
@@ -155,35 +157,50 @@ async fn solver_turn(
 /// acquire both locks again because another host may have used the last tab.
 struct BrowserTurn {
     session: Arc<BrowserSession>,
-    _probe: Option<crate::backoff::Probe>,
+    probe: Option<crate::backoff::Probe>,
     _session_lock: OwnedMutexGuard<()>,
     _solver_lock: OwnedMutexGuard<()>,
 }
 
 impl BrowserTurn {
-    async fn start(v: &View, host: &str, caller: &CancellationToken) -> Option<Self> {
+    async fn start(v: &View, host: &str, url: &str, caller: &CancellationToken) -> Option<Self> {
         let solver = solver_turn(v, host, caller).await?;
-        let probe = crate::backoff::admit(host).ok()?;
+        if cf::site_paused(url) {
+            return None;
+        }
+        // A request that was ahead of a queued keep-alive may have timed out.
+        // A keep-alive never owns the probe, even if the deadline just passed.
+        let probe = if v.warmup {
+            if !crate::backoff::allow_warmup(host) {
+                return None;
+            }
+            None
+        } else {
+            crate::backoff::admit(host).ok()?
+        };
         let session = session_for_host(v, host);
         let gate = session.gate.clone().lock_owned().await;
         let ready = session.alive() || create_session(v, &session, caller).await;
-        // A separate crawl solver may have paused the host during setup.
-        // Our own probe also looks busy to retry_at, so allow it through.
-        if caller.is_cancelled()
-            || cf::is_paused()
-            || (probe.is_none() && crate::backoff::retry_at(host).is_some())
-        {
-            if let Some(probe) = probe {
-                probe.cancel();
-            }
-            return None;
-        }
-        ready.then_some(Self {
+        let mut turn = Self {
             session,
-            _probe: probe,
+            probe,
             _session_lock: gate,
             _solver_lock: solver,
-        })
+        };
+        (turn.can_continue(url, caller) && ready).then_some(turn)
+    }
+
+    // Another lane may have paused the host during setup or form validation.
+    // A turn holding the probe must still be able to finish the login.
+    fn can_continue(&mut self, url: &str, caller: &CancellationToken) -> bool {
+        let paused = self.probe.is_none() && crate::backoff::retry_at(&self.session.host).is_some();
+        if caller.is_cancelled() || cf::is_paused() || cf::site_paused(url) || paused {
+            if let Some(probe) = self.probe.take() {
+                probe.cancel();
+            }
+            return false;
+        }
+        true
     }
 }
 
@@ -244,14 +261,18 @@ fn is_our_session(name: &str) -> bool {
 
 enum FastOutcome {
     NotAvailable,
-    Ok(String),
+    Done(cf::Page),
     PageFailed,
     ClearanceLost,
 }
 
-#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+#[derive(PartialEq, Eq, Debug)]
 enum FetchOutcome {
     Ok,
+    Refused {
+        status: u16,
+        retry_after: Option<String>,
+    },
     PageFailed,
     BrowserFailed,
 }
@@ -266,7 +287,24 @@ pub async fn fetch_async(
     referer: Option<&str>,
     extra_headers: &[(String, String)],
 ) -> Option<String> {
-    let v = view()?;
+    fetch_with(view()?, url, cookie, referer, extra_headers)
+        .await?
+        .into_body()
+}
+
+pub(crate) async fn warmup(url: &str) -> Option<String> {
+    let mut v = view()?;
+    v.warmup = true;
+    fetch_with(v, url, None, None, &[]).await?.into_body()
+}
+
+async fn fetch_with(
+    v: View,
+    url: &str,
+    cookie: Option<&str>,
+    referer: Option<&str>,
+    extra_headers: &[(String, String)],
+) -> Option<cf::Page> {
     if url.trim().is_empty() {
         return None;
     }
@@ -274,8 +312,11 @@ pub async fn fetch_async(
 
     let mut renewal = None;
     for _round in 0..3 {
+        if cf::site_paused(url) {
+            return None;
+        }
         match try_fast(&host, url, cookie, referer, extra_headers).await {
-            FastOutcome::Ok(html) => return Some(html),
+            FastOutcome::Done(page) => return Some(page),
             FastOutcome::PageFailed => return None,
             FastOutcome::NotAvailable => break,
             FastOutcome::ClearanceLost => {}
@@ -304,7 +345,7 @@ async fn fetch_browser(
     url: &str,
     cookie: Option<&str>,
     caller: &CancellationToken,
-) -> Option<String> {
+) -> Option<cf::Page> {
     let mut retries = Retries::default();
     let mut recycled = false;
     loop {
@@ -315,13 +356,23 @@ async fn fetch_browser(
                 .run_until_cancelled(tokio::time::sleep(std::time::Duration::from_millis(1500)))
                 .await?;
         }
-        let turn = BrowserTurn::start(v, host, caller).await?;
+        let turn = BrowserTurn::start(v, host, url, caller).await?;
         let session = turn.session.as_ref();
         let (outcome, html, fail) = request(v, session, url, cookie, caller).await;
         if outcome == FetchOutcome::Ok {
             session.st.lock().consecutive_browser_timeouts = 0;
             touch_session(v, session);
-            return html;
+            return html.map(cf::Page::Html);
+        }
+        if let FetchOutcome::Refused {
+            status,
+            retry_after,
+        } = outcome
+        {
+            return Some(cf::Page::Refused {
+                status,
+                retry_after,
+            });
         }
 
         let message = fail.as_deref().unwrap_or_default();
@@ -335,8 +386,9 @@ async fn fetch_browser(
             return None;
         }
 
-        let paused = crate::backoff::retry_at(host).is_some();
-        if !paused && retries.schedule(v, outcome, message) {
+        let paused = crate::backoff::retry_at(host).is_some()
+            || (v.warmup && !crate::backoff::allow_warmup(host));
+        if !paused && retries.schedule(v, &outcome, message) {
             continue;
         }
         if cleanup {
@@ -431,7 +483,12 @@ async fn try_fast(
         at: clearance.at,
     };
 
-    let (status, body, cf_mitigated) = cffetch::get_async(
+    let cffetch::Response {
+        status,
+        body,
+        mitigated,
+        retry_after,
+    } = cffetch::get_page(
         url,
         &c,
         if request_headers.is_empty() {
@@ -445,7 +502,15 @@ async fn try_fast(
     if status == 0 {
         return FastOutcome::NotAvailable;
     }
-    if cffetch::clearance_lost(status, body.as_deref(), cf_mitigated) {
+    // A site-directed limit takes precedence over all browser fallbacks.
+    if status == 429 || ((400..=599).contains(&status) && retry_after.is_some()) {
+        stats::fast(host, false);
+        return FastOutcome::Done(cf::Page::Refused {
+            status: status as u16,
+            retry_after,
+        });
+    }
+    if cffetch::clearance_lost(status, body.as_deref(), mitigated) {
         stats::fast(host, false);
         if cffetch::should_drop_clearance(host) {
             cffetch::forget(host);
@@ -457,7 +522,8 @@ async fn try_fast(
     if status == 200 {
         if let Some(b) = body.as_ref().filter(|b| !b.trim().is_empty()) {
             stats::fast(host, true);
-            return FastOutcome::Ok(b.clone());
+            crate::backoff::site_available(host);
+            return FastOutcome::Done(cf::Page::Html(b.clone()));
         }
     }
     stats::fast(host, false);
@@ -465,6 +531,15 @@ async fn try_fast(
     // Not PageFailed - fall through to FlareSolverr.
     if should_skip_fast_path_for_origin_503(status, body.as_deref(), referer) {
         return FastOutcome::NotAvailable;
+    }
+    if (400..=599).contains(&status) {
+        if matches!(status, 404 | 410) {
+            crate::backoff::site_available(host);
+        }
+        return FastOutcome::Done(cf::Page::Refused {
+            status: status as u16,
+            retry_after: None,
+        });
     }
     FastOutcome::PageFailed
 }
@@ -665,7 +740,7 @@ impl Retries {
         self.timeouts > 0 || self.challenges > 0
     }
 
-    fn schedule(&mut self, v: &View, outcome: FetchOutcome, msg: &str) -> bool {
+    fn schedule(&mut self, v: &View, outcome: &FetchOutcome, msg: &str) -> bool {
         match outcome {
             FetchOutcome::PageFailed
                 if msg == CHALLENGE_HTML_MSG && self.challenges < CHALLENGE_HTML_RETRIES =>
@@ -709,16 +784,20 @@ async fn request(
     let started = std::time::Instant::now();
     let r = request_inner(v, session, url, cookie, caller).await;
     let ms = started.elapsed().as_millis() as u64;
-    let ok = r.0 == FetchOutcome::Ok;
-    record_browser(
-        &session.host,
-        ms,
-        if ok {
-            None
-        } else {
-            Some(r.2.as_deref().unwrap_or("failed"))
-        },
-    );
+    let error = r.2.as_deref();
+    if matches!(
+        r.0,
+        FetchOutcome::Refused {
+            status: 404 | 410,
+            retry_after: None
+        }
+    ) {
+        // A missing topic is a page error, but the browser reached the site.
+        stats::browser(&session.host, ms, error);
+        crate::backoff::note(&session.host, true);
+    } else {
+        record_browser(&session.host, ms, error);
+    }
     r
 }
 
@@ -754,6 +833,30 @@ fn record_browser(host: &str, ms: u64, error: Option<&str>) {
             pause.level + 1
         ),
     );
+}
+
+/// A solver diagnostic can include request data, even on a GET in an existing session.
+fn browser_error(message: &str) -> BrowserError {
+    match stats::classify(message) {
+        ErrorKind::TabCrashed => BrowserError::TabCrashed,
+        ErrorKind::BrowserTimeout if message.to_ascii_lowercase().contains("challenge") => {
+            BrowserError::ChallengeTimeout
+        }
+        ErrorKind::BrowserTimeout => BrowserError::Timeout,
+        ErrorKind::Unreachable => BrowserError::Unreachable,
+        _ if is_session_broken_message(message) => BrowserError::SessionBroken,
+        ErrorKind::ChallengeFailed => BrowserError::Challenge,
+        _ => BrowserError::Failed,
+    }
+}
+
+fn solution_header<'a>(solution: &'a Value, name: &str) -> Option<&'a str> {
+    solution
+        .get("headers")?
+        .as_object()?
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .and_then(|(_, value)| value.as_str())
 }
 
 async fn request_inner(
@@ -792,14 +895,33 @@ async fn request_inner(
         .map(|s| s.eq_ignore_ascii_case("ok"))
         .unwrap_or(false)
     {
-        let message = val_str(root.get("message")).unwrap_or_default();
-        log::error(cat::HOST, format!("FlareSolverr отказал: {message}"));
+        let message = browser_error(root["message"].as_str().unwrap_or_default()).to_string();
+        log::error(
+            cat::HOST,
+            format!("{}: FlareSolverr отказал: {message}", session.host),
+        );
         return (FetchOutcome::BrowserFailed, None, Some(message));
     }
 
-    let solution = root.get("solution").filter(|s| s.is_object());
-    let status = solution.and_then(|s| val_i32(s.get("status"))).unwrap_or(0);
-    let html = solution.and_then(|s| val_str(s.get("response")));
+    let solution = &root["solution"];
+    let status = val_i32(solution.get("status")).unwrap_or(0);
+    let html = val_str(solution.get("response"));
+
+    if (400..=599).contains(&status) {
+        let retry_after = solution_header(solution, "retry-after").map(str::to_owned);
+        let challenge = solution_header(solution, "cf-mitigated").is_some()
+            || html.as_deref().is_some_and(cf::is_challenge_body);
+        if status == 429 || retry_after.is_some() || !challenge {
+            return (
+                FetchOutcome::Refused {
+                    status: status as u16,
+                    retry_after,
+                },
+                None,
+                Some(format!("http {status}")),
+            );
+        }
+    }
 
     let Some(html) = html.filter(|h| status == 200 && !h.trim().is_empty()) else {
         return (
@@ -826,11 +948,9 @@ async fn request_inner(
         return (FetchOutcome::PageFailed, None, Some("origin 503".into()));
     }
 
-    if let Some(sol) = solution {
-        caller
-            .run_until_cancelled(remember_clearance(url, sol))
-            .await;
-    }
+    caller
+        .run_until_cancelled(remember_clearance(url, solution))
+        .await;
     (FetchOutcome::Ok, Some(html), None)
 }
 
@@ -925,11 +1045,10 @@ async fn create_session(v: &View, session: &BrowserSession, caller: &Cancellatio
             format!("FlareSolverr: сессия {} создана", session.name),
         );
     } else {
-        let msg = match root {
-            Ok(r) => val_str(r.get("message")).unwrap_or_default(),
-            Err(reason) => reason.to_owned(),
+        let reason = match root {
+            Ok(r) => browser_error(r["message"].as_str().unwrap_or_default()),
+            Err(reason) => browser_error(reason),
         };
-        let reason = if msg.is_empty() { "unreachable" } else { &msg };
         record_browser(
             &session.host,
             0,
@@ -938,7 +1057,7 @@ async fn create_session(v: &View, session: &BrowserSession, caller: &Cancellatio
         log::error(
             cat::HOST,
             format!(
-                "FlareSolverr: сессию {} создать не удалось: {msg}",
+                "FlareSolverr: сессию {} создать не удалось: {reason}",
                 session.name
             ),
         );
@@ -1328,128 +1447,19 @@ async fn call(url: &str, payload: Value, timeout_ms: i64) -> Result<Value, &'sta
     Err("empty response / unreachable")
 }
 
-enum PostOutcome {
-    Ok(Value),
-    /// Request refused; the session is still usable.
-    Failed,
-    /// The browser behind the session is dead (crashed tab, unknown session).
-    SessionBroken,
-}
+mod login;
 
-/// One `request.post` on the session; records stats and marks a dead session.
-async fn post_once(
-    v: &View,
-    session: &BrowserSession,
-    host: &str,
-    url: &str,
-    form: &str,
-) -> PostOutcome {
-    let payload = json!({
-        "cmd": "request.post",
-        "session": session.name,
-        "url": url,
-        "postData": form,
-        "maxTimeout": v.max_timeout_ms,
-    });
-    let started = std::time::Instant::now();
-    let root = call(&v.url, payload, v.max_timeout_ms as i64 + 30_000).await;
-    let ms = started.elapsed().as_millis() as u64;
-    let root = match root {
-        Ok(root) => root,
-        Err(reason) => {
-            record_browser(host, ms, Some(&format!("login POST: {reason}")));
-            session.set_alive(false);
-            return PostOutcome::Failed;
-        }
-    };
-    if !val_str(root.get("status"))
-        .map(|s| s.eq_ignore_ascii_case("ok"))
-        .unwrap_or(false)
-    {
-        let message = val_str(root.get("message")).unwrap_or_default();
-        record_browser(host, ms, Some(&message));
-        log::error(
-            cat::HOST,
-            format!("{host}: FlareSolverr POST отказал: {message}"),
-        );
-        if is_session_broken_message(&message) {
-            session.set_alive(false);
-            return PostOutcome::SessionBroken;
-        }
-        return PostOutcome::Failed;
-    }
-    record_browser(host, ms, None);
-    touch_session(v, session);
-    PostOutcome::Ok(root)
-}
-
-/// Form POST from the host's browser session (FlareSolverr `request.post`), for logins behind
-/// Cloudflare where a plain client gets 403. Returns the page after redirects and the
-/// browser's cookie jar (it includes the cookies the login just set).
-pub async fn post_form_async(url: &str, form: &str) -> Option<cf::BrowserPost> {
-    let v = view()?;
-    let url = url.to_string();
-    let form = form.to_string();
-    browser_task(|caller| async move { post_form_inner(v, &url, &form, &caller).await }).await
-}
-
-async fn post_form_inner(
-    v: View,
-    url: &str,
-    form: &str,
-    caller: &CancellationToken,
-) -> Option<cf::BrowserPost> {
-    let host = host_of(url)?;
-    let mut recycled = false;
-    let root = loop {
-        let turn = BrowserTurn::start(&v, &host, caller).await?;
-        match post_once(&v, &turn.session, &host, url, form).await {
-            PostOutcome::Ok(root) => break root,
-            PostOutcome::SessionBroken if !recycled => {}
-            _ => return None,
-        }
-        if caller.is_cancelled() || browser_paused(&host) {
-            return None;
-        }
-        log::warn(
-            cat::HOST,
-            format!("{host}: FlareSolverr session recycle after POST failure"),
-        );
-        if !destroy_session(&v, &turn.session).await {
-            return None;
-        }
-        recycled = true;
-    };
-
-    let solution = root.get("solution").filter(|s| s.is_object())?;
-    let status = val_i32(solution.get("status"))
-        .unwrap_or(0)
-        .clamp(0, u16::MAX as i32) as u16;
-    let body = val_str(solution.get("response")).unwrap_or_default();
-    let cookies = solution
-        .get("cookies")
-        .and_then(|j| j.as_array())
-        .map(|jar| {
-            jar.iter()
-                .filter_map(|c| {
-                    let name = val_str(c.get("name")).filter(|n| !n.trim().is_empty())?;
-                    Some((name, val_str(c.get("value")).unwrap_or_default()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(cf::BrowserPost {
-        status,
-        body,
-        cookies,
-    })
-}
+pub use login::post_form_async;
 
 /// [`cf::ChallengeSolver`] backed by [`fetch_async`] and [`post_form_async`].
 pub struct FlareSolverrSolver;
 
 #[async_trait::async_trait]
 impl cf::ChallengeSolver for FlareSolverrSolver {
+    fn site_available(&self, host: &str) {
+        crate::backoff::site_available(host);
+    }
+
     fn retry_at(&self, host: &str) -> Option<DateTime<Utc>> {
         crate::backoff::retry_at(host)
     }
@@ -1464,8 +1474,27 @@ impl cf::ChallengeSolver for FlareSolverrSolver {
         fetch_async(url, cookie, referer, headers).await
     }
 
+    async fn fetch_page(
+        &self,
+        url: &str,
+        cookie: Option<&str>,
+        referer: Option<&str>,
+        headers: &[(String, String)],
+    ) -> Option<cf::Page> {
+        fetch_with(view()?, url, cookie, referer, headers).await
+    }
+
     async fn post_form(&self, url: &str, form: &str) -> Option<cf::BrowserPost> {
         post_form_async(url, form).await
+    }
+
+    async fn login(
+        &self,
+        page: cf::LoginPage,
+        action: &str,
+        form: &str,
+    ) -> Result<cf::BrowserPost, cf::BrowserError> {
+        login::submit(Some(page), action, form).await
     }
 }
 

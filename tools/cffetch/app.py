@@ -101,11 +101,15 @@ def fetch(task):
         },
         content_callback=receive,
     )
-    return {
+    result = {
         "status": response.status_code,
         "cfMitigated": "cf-mitigated" in response.headers,
         "body": decode_page(content, response.headers.get("content-type", "")),
     }
+    retry = response.headers.get("retry-after")
+    if response.status_code >= 400 and retry:
+        result["retryAfter"] = retry
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):

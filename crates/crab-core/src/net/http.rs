@@ -9,6 +9,7 @@
 //! * GET falls back to the Cloudflare solver on `cf-mitigated` / interstitial bodies.
 //! * Failures return `None`; cancellation via `Req::cancel`.
 
+use chrono::{DateTime, TimeDelta, Utc};
 use dashmap::DashMap;
 use encoding_rs::Encoding;
 use once_cell::sync::Lazy;
@@ -30,6 +31,17 @@ pub const USER_AGENT: &str =
 /// windows-1251.
 pub fn cp1251() -> &'static Encoding {
     encoding_rs::WINDOWS_1251
+}
+
+/// Retry-After accepts either a delay in seconds or an HTTP date.
+/// Trackers choose the fallback and minimum delay for their own queues.
+pub fn retry_deadline(value: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let value = value.trim();
+    let until = match value.parse::<i64>() {
+        Ok(seconds) => now.checked_add_signed(TimeDelta::try_seconds(seconds)?)?,
+        Err(_) => DateTime::parse_from_rfc2822(value).ok()?.to_utc(),
+    };
+    Some(until.max(now))
 }
 
 /// Request options for GET/POST/download.
@@ -139,6 +151,8 @@ pub struct BaseResponse {
     pub status: u16,
     pub headers: HeaderMap,
     pub url: String,
+    /// The site required verification and the configured solver returned no page.
+    pub verification_failed: bool,
 }
 
 impl BaseResponse {
@@ -147,6 +161,7 @@ impl BaseResponse {
             status: 500,
             headers: HeaderMap::new(),
             url: url.to_string(),
+            verification_failed: false,
         }
     }
     fn ok_synthetic(url: &str) -> Self {
@@ -154,6 +169,7 @@ impl BaseResponse {
             status: 200,
             headers: HeaderMap::new(),
             url: url.to_string(),
+            verification_failed: false,
         }
     }
     pub fn is_ok(&self) -> bool {
@@ -422,9 +438,30 @@ fn host_of(url: &str) -> String {
 
 static NON_CF_BLOCK_LOGGED: Lazy<DashMap<String, bool>> = Lazy::new(DashMap::new);
 
-async fn fetch_guarded(url: &str, o: &Req) -> Option<String> {
-    let fetch = cf::fetch(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers);
-    with_cancel(&o.cancel, fetch).await.flatten()
+async fn fetch_guarded(
+    url: &str,
+    o: &Req,
+    mut fallback: BaseResponse,
+) -> (Option<String>, BaseResponse) {
+    let fetch = cf::fetch_page(url, o.cookie.as_deref(), o.referer.as_deref(), &o.headers);
+    match with_cancel(&o.cancel, fetch).await.flatten() {
+        Some(cf::Page::Html(body)) => (Some(body), BaseResponse::ok_synthetic(url)),
+        Some(cf::Page::Refused {
+            status,
+            retry_after,
+        }) => {
+            let mut meta = BaseResponse::failed(url);
+            meta.status = status;
+            if let Some(value) = retry_after.and_then(|s| HeaderValue::from_str(&s).ok()) {
+                meta.headers.insert(reqwest::header::RETRY_AFTER, value);
+            }
+            (None, meta)
+        }
+        None => {
+            fallback.verification_failed = true;
+            (None, fallback)
+        }
+    }
 }
 
 /// GET returning body + response meta.
@@ -432,10 +469,7 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
     let host = host_of(url);
 
     if cf::is_guarded(&host) {
-        return match fetch_guarded(url, o).await {
-            Some(b) => (Some(b), BaseResponse::ok_synthetic(url)),
-            None => (None, BaseResponse::failed(url)),
-        };
+        return fetch_guarded(url, o, BaseResponse::failed(url)).await;
     }
 
     let mut last = BaseResponse::failed(url);
@@ -459,7 +493,16 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
             status: status.as_u16(),
             headers: resp.headers().clone(),
             url: resp.url().to_string(),
+            verification_failed: false,
         };
+
+        // A server-directed pause applies to the whole request. Leave the
+        // original status and deadline intact for the tracker's retry queue.
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || (!status.is_success() && meta.headers.contains_key(reqwest::header::RETRY_AFTER))
+        {
+            return (None, meta);
+        }
 
         if status == StatusCode::OK {
             let Some(Some(bytes)) = with_cancel(&o.cancel, read_body(resp, o.max_size)).await
@@ -472,10 +515,7 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
             }
             if cf::is_challenge_body(&body) {
                 cf::mark_guarded(&host);
-                if let Some(b) = fetch_guarded(url, o).await {
-                    return (Some(b), BaseResponse::ok_synthetic(url));
-                }
-                continue;
+                return fetch_guarded(url, o, BaseResponse::failed(url)).await;
             }
             cf::unguard(&host);
             return (Some(body), meta);
@@ -495,9 +535,7 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
         }
         if challenge {
             cf::mark_guarded(&host);
-            if let Some(b) = fetch_guarded(url, o).await {
-                return (Some(b), BaseResponse::ok_synthetic(url));
-            }
+            return fetch_guarded(url, o, meta).await;
         }
         last = meta;
     }
@@ -572,6 +610,7 @@ pub async fn base_post(url: &str, body: &PostBody, o: &Req) -> (Option<String>, 
             status: resp.status().as_u16(),
             headers: resp.headers().clone(),
             url: resp.url().to_string(),
+            verification_failed: false,
         };
         if meta.status != 200 {
             last = meta;

@@ -188,6 +188,50 @@ async fn paused_hosts_do_not_wait_for_the_busy_solver() {
 }
 
 #[tokio::test]
+async fn a_site_deadline_also_holds_back_queued_requests_and_warmup() {
+    let _serial = SERIAL.lock().await;
+    let solver = start().await;
+    let active = tokio::spawn(get(OTHER));
+    timeout(Duration::from_secs(3), solver.started.notified())
+        .await
+        .unwrap();
+    let url = "https://rate-limited.test/topic";
+    let mut queued = Box::pin(get(url));
+    assert!(futures::poll!(&mut queued).is_pending());
+    let until = chrono::Utc::now() + chrono::Duration::minutes(20);
+    cf::defer_site(url, until);
+    let warmup = timeout(
+        Duration::from_secs(2),
+        crab_cloudflare::controller::warmup("https://rate-limited.test/tracker.php"),
+    )
+    .await
+    .expect("warmup must not join the busy solver during Retry-After");
+    assert_eq!(warmup.skipped, Some("waiting_for_real_request"));
+    solver.release.notify_one();
+    assert!(active.await.unwrap().is_some());
+    assert!(queued.await.is_none());
+    assert_eq!(solver.pages.lock().as_slice(), [OTHER]);
+}
+
+#[tokio::test]
+async fn queued_warmup_yields_when_the_active_request_times_out() {
+    let _serial = SERIAL.lock().await;
+    let solver = start().await;
+    let active = tokio::spawn(clearance::post_form_async(SLOW, "a=b"));
+    timeout(Duration::from_secs(3), solver.started.notified())
+        .await
+        .unwrap();
+    let mut warmup = Box::pin(crab_cloudflare::controller::warmup(
+        "https://slow.test/tracker.php",
+    ));
+    assert!(futures::poll!(&mut warmup).is_pending());
+    solver.release.notify_one();
+    assert!(active.await.unwrap().is_none());
+    assert!(!warmup.await.ok);
+    assert_eq!(solver.pages.lock().as_slice(), [SLOW]);
+}
+
+#[tokio::test]
 async fn a_cancelled_session_setup_never_starts_the_page() {
     let _serial = SERIAL.lock().await;
     let solver = start().await;

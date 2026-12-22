@@ -191,6 +191,8 @@ fn ordinary_failure_page_is_not_a_challenge() {
         "504 Gateway Time-out",
         "",
         "a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';",
+        "<title>Forum</title><script src='/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js'></script>",
+        "<title>Listing</title><script src='/cdn-cgi/challenge-platform/h/g/scripts/jsd/main.js'></script>",
     ] {
         assert!(!cf::is_challenge_body(body), "{body}");
     }

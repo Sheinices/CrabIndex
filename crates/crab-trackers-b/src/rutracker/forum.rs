@@ -12,16 +12,7 @@ use parking_lot::Mutex;
 
 use super::{feed, TRACKER_NAME};
 
-static RETRY: Mutex<Option<(String, DateTime<Utc>)>> = Mutex::new(None);
-
-pub(super) fn retry_at(host: &str) -> Option<DateTime<Utc>> {
-    let http = RETRY
-        .lock()
-        .as_ref()
-        .filter(|(source, until)| source == host && *until > Utc::now())
-        .map(|(_, until)| *until);
-    http.max(net::cf::retry_at(host))
-}
+pub(super) use crab_core::net::cf::retry_at;
 
 #[derive(Clone, Copy)]
 pub(super) struct TopicPause {
@@ -79,10 +70,17 @@ async fn read(host: &str, url: &str, req: &Req, topic: bool) -> Result<String, R
         return Err(ReadError::Forum);
     }
     let (body, response) = net::http::base_get(url, req).await;
+    if req.cancel.as_ref().is_some_and(|ct| ct.is_cancelled()) {
+        return Err(ReadError::Forum);
+    }
+    if response.verification_failed && retry_at(host).is_some() {
+        return Err(ReadError::Forum);
+    }
     let retry = response.header("retry-after");
     let status = response.status;
-    let repeated = topic && repeated_forbidden(host, status);
-    if topic
+    let topic_response = topic && !response.verification_failed;
+    let repeated = topic_response && repeated_forbidden(host, status);
+    if topic_response
         && matches!(status, 403 | 404 | 410 | 451)
         && retry.is_none()
         && !repeated
@@ -101,19 +99,17 @@ async fn read(host: &str, url: &str, req: &Req, topic: bool) -> Result<String, R
         }
         return Err(ReadError::Topic(pause));
     }
-    if matches!(status, 401 | 403 | 429 | 451) || retry.is_some() {
+    if response.verification_failed || matches!(status, 401 | 403 | 429 | 451) || retry.is_some() {
         let until = feed::retry_time(retry.as_deref(), Utc::now());
-        let mut current = RETRY.lock();
-        if current
-            .as_ref()
-            .is_none_or(|(source, time)| source != host || *time < until)
-        {
-            *current = Some((host.to_owned(), until));
-        }
-        drop(current);
+        let until = net::cf::defer_site(host, until);
+        let reason = if response.verification_failed {
+            "verification unavailable".to_owned()
+        } else {
+            format!("HTTP {status}")
+        };
         parser_log::write(
             TRACKER_NAME,
-            format!("Forum HTTP {status}, deferred until {until}"),
+            format!("Forum {reason}, deferred until {until}"),
         );
         return Err(ReadError::Forum);
     }

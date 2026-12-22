@@ -352,6 +352,17 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     assert!(slots()["842"][0].parseAllDeferredAt.is_none());
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 0);
 
+    // The solver can fail before its timeout streak reaches the pause
+    // threshold. The listing itself was never read in that case.
+    let before = parse_status::snapshot()[TRACKER].consecutive_failures;
+    cf::mark_guarded("127.0.0.1");
+    let log = rutracker::parse(1, Some("842".to_owned()), 1).await;
+    assert!(log.contains("deferred until"), "{log}");
+    assert_eq!(
+        parse_status::snapshot()[TRACKER].consecutive_failures,
+        before
+    );
+
     std::env::set_current_dir(original).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }

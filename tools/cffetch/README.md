@@ -30,6 +30,7 @@ docker run --rm --network none crabindex-cffetch:local python -m unittest -v
 - `POST /fetch` принимает JSON с полем `url` для HTTP GET. Дополнительные поля
   `cookies`, `userAgent`, `headers`, `timeout` в секундах, `proxy` и `impersonate`
   соответствуют клиенту CrabIndex. Ответ содержит `status`, `body` и `cfMitigated`.
+  При HTTP-ошибке с заголовком `Retry-After` его значение передаётся в `retryAfter`.
   При ошибке сервиса `status` равен нулю, причина указана в `error`.
 - Максимальный размер запроса 256 КиБ, распакованной страницы 8 МиБ.
   Одновременно выполняются до четырёх запросов.

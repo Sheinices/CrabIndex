@@ -90,11 +90,12 @@ services:
     depends_on:
       - warp
     environment:
-      - LOG_LEVEL=info
+      # FlareSolverr logs the full request body, including forms and cookies, at info.
+      - LOG_LEVEL=warning
+      - LOG_HTML=false
       - TZ=Europe/London
       - PROXY_URL=socks5://127.0.0.1:20001
       - DISABLE_MEDIA=true
-      # Debug: LOG_LEVEL=debug (LOG_HTML=true is very noisy)
     shm_size: 512m
     deploy:
       resources:
@@ -115,7 +116,8 @@ services:
     depends_on:
       - warp
     environment:
-      - LOG_LEVEL=info
+      - LOG_LEVEL=warning
+      - LOG_HTML=false
       - TZ=Europe/London
       - PORT=8193
       - PROXY_URL=socks5://127.0.0.1:20001

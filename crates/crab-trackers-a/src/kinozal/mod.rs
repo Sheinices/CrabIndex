@@ -6,9 +6,12 @@
 
 mod batch;
 pub mod categories;
+mod login;
 pub mod parser;
 mod quota;
+mod source;
 
+pub use login::{cookie_from_set_cookies, extract_cookie_value, login_checker};
 pub use quota::last_quota;
 
 use crab_core::trackers::parse_status::ListingAttempt;
@@ -31,10 +34,10 @@ use crab_core::conf;
 use crab_core::models::{NestedTaskMap, TaskParse, TorrentDetails};
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
-use crab_core::rx;
 use crab_core::trackers::{self, cycle, LatestLock, ParseLock, WorkFlag};
 
 use self::batch::Batch;
+use self::login::{cookie_header, login_for_job};
 use crate::common::{self, q_i32};
 
 pub const TRACKER_NAME: &str = "kinozal";
@@ -49,13 +52,7 @@ static TASK_PARSE: Lazy<Mutex<NestedTaskMap>> = Lazy::new(|| {
     Mutex::new(trackers::read_json_file::<NestedTaskMap>(TASK_PARSE_PATH).unwrap_or_default())
 });
 
-static COOKIE: Mutex<Option<String>> = parking_lot::const_mutex(None);
-static LAST_LOGIN_ERROR: Mutex<Option<String>> = parking_lot::const_mutex(None);
-static LOGIN_SEMAPHORE: Lazy<Semaphore> = Lazy::new(|| Semaphore::new(1));
 static HASH_REQUEST: Semaphore = Semaphore::const_new(1);
-/// Failed login: next attempt not before [`LOGIN_RETRY_AFTER`] (every page would retry otherwise).
-static LAST_LOGIN_FAIL: Mutex<Option<Instant>> = parking_lot::const_mutex(None);
-const LOGIN_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 static CONSECUTIVE_STALES: AtomicI32 = AtomicI32::new(0);
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
@@ -98,281 +95,12 @@ async fn note_stale_browse(ct: &CancellationToken) -> Result<(), trackers::Cance
         .ok_or(trackers::Cancelled)
 }
 
-fn cookie_header() -> Option<String> {
-    if let Some(c) = conf().Kinozal.cookie_opt() {
-        return Some(c.to_string());
-    }
-    COOKIE.lock().clone()
-}
-
-fn has_cookie() -> bool {
-    cookie_header()
-        .map(|c| !c.trim().is_empty())
-        .unwrap_or(false)
-}
-
-fn set_login_error(e: Option<String>) {
-    crab_core::trackers::login_status::report(
-        TRACKER_NAME,
-        match &e {
-            Some(err) => Err(err.clone()),
-            None => Ok(()),
-        },
-    );
-    *LAST_LOGIN_ERROR.lock() = e;
-}
-
-/// Value of cookie `name` from raw Set-Cookie lines (first line containing `name=`).
-pub fn extract_cookie_value(lines: &[String], name: &str) -> Option<String> {
-    let key = format!("{name}=");
-    for line in lines {
-        if line.trim().is_empty() || !line.contains(&key) {
-            continue;
-        }
-        let start = line.find(&key)? + key.len();
-        let v = rx::group(&line[start..], "([^;]+)(;|$)", 1);
-        if !v.is_empty() {
-            return Some(v);
-        }
-    }
-    None
-}
-
-/// `uid=…; pass=…;` from Set-Cookie lines: exact cookie names first, substring match as fallback.
-pub fn cookie_from_set_cookies(lines: &[String]) -> Option<String> {
-    let mut uid = None;
-    let mut pass = None;
-    for line in lines {
-        let pair = line.split(';').next().unwrap_or("").trim();
-        if let Some((k, v)) = pair.split_once('=') {
-            match k.trim() {
-                "uid" => uid = Some(v.trim().to_string()),
-                "pass" => pass = Some(v.trim().to_string()),
-                _ => {}
-            }
-        }
-    }
-    let ok = |v: &Option<String>| v.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
-    if !ok(&uid) || !ok(&pass) {
-        uid = extract_cookie_value(lines, "uid");
-        pass = extract_cookie_value(lines, "pass");
-    }
-    if !ok(&uid) || !ok(&pass) {
-        return None;
-    }
-    Some(format!(
-        "uid={}; pass={};",
-        uid.unwrap_or_default(),
-        pass.unwrap_or_default()
-    ))
-}
-
-async fn take_login() -> bool {
-    if has_cookie() {
-        return true;
-    }
-    let permit =
-        match tokio::time::timeout(Duration::from_secs(15), LOGIN_SEMAPHORE.acquire()).await {
-            Ok(Ok(p)) => p,
-            _ => {
-                set_login_error(Some("login wait timeout".into()));
-                parser_log::write(
-                    TRACKER_NAME,
-                    "TakeLogin skipped: login semaphore timeout (15s)",
-                );
-                return false;
-            }
-        };
-    let _permit = permit;
-    if has_cookie() {
-        return true;
-    }
-
-    let c = conf();
-    if c.Kinozal.login_u().trim().is_empty() || c.Kinozal.login_p().trim().is_empty() {
-        let e = "credentials not configured (set Kinozal.login.u/p or Kinozal.cookie)".to_string();
-        parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {e}"));
-        set_login_error(Some(e));
-        return false;
-    }
-    let host = c.Kinozal.host.trim_end_matches('/').to_string();
-    if host.trim().is_empty() {
-        let e = "host is not configured".to_string();
-        parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {e}"));
-        set_login_error(Some(e));
-        return false;
-    }
-
-    if let Some(at) = *LAST_LOGIN_FAIL.lock() {
-        if at.elapsed() < LOGIN_RETRY_AFTER {
-            return false;
-        }
-    }
-
-    let form = [
-        ("username", c.Kinozal.login_u()),
-        ("password", c.Kinozal.login_p()),
-        ("returnto", ""),
-    ];
-    let login_url = format!("{host}/takelogin.php");
-    // Behind Cloudflare the plain POST gets 403: skip it once the host is known to be guarded.
-    let blocked = net::cf::is_guarded(&tracker_host())
-        || match take_login_direct(&host, &login_url, &form).await {
-            Some(true) => return true,
-            Some(false) => true,
-            None => false,
-        };
-    if blocked {
-        if let Some(cookie) = take_login_browser(&login_url, &form).await {
-            return login_ok(cookie, "TakeLogin OK (browser)");
-        }
-    }
-    *LAST_LOGIN_FAIL.lock() = Some(Instant::now());
-    false
-}
-
-fn login_ok(cookie: String, msg: &str) -> bool {
-    *COOKIE.lock() = Some(cookie);
-    *LAST_LOGIN_FAIL.lock() = None;
-    set_login_error(None);
-    parser_log::write(TRACKER_NAME, msg);
-    true
-}
-
-/// Plain POST to `takelogin.php`. `Some(true)` = logged in, `Some(false)` = Cloudflare-like
-/// block (403/503/network error, worth retrying in the browser), `None` = rejected by the site.
-async fn take_login_direct(host: &str, login_url: &str, form: &[(&str, &str); 3]) -> Option<bool> {
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-    {
-        Ok(cl) => cl,
-        Err(e) => {
-            set_login_error(Some(e.to_string()));
-            parser_log::write(TRACKER_NAME, format!("TakeLogin error: {e}"));
-            return Some(false);
-        }
-    };
-    let resp = client
-        .post(login_url)
-        .header("user-agent", net::http::USER_AGENT)
-        .header("cache-control", "no-cache")
-        .header("dnt", "1")
-        .header("origin", host)
-        .header("pragma", "no-cache")
-        .header("referer", format!("{host}/"))
-        .header("upgrade-insecure-requests", "1")
-        .form(form)
-        .send()
-        .await;
-    match resp {
-        Ok(resp) => {
-            let lines: Vec<String> = resp
-                .headers()
-                .get_all("set-cookie")
-                .iter()
-                .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
-                .collect();
-            if let Some(cookie) = cookie_from_set_cookies(&lines) {
-                return Some(login_ok(cookie, "TakeLogin OK"));
-            }
-            let status = resp.status().as_u16();
-            let e = format!("no uid/pass cookies in response, status={status}");
-            parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {e}"));
-            set_login_error(Some(e));
-            if status == 403 || status == 503 {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        Err(e) => {
-            set_login_error(Some(e.to_string()));
-            parser_log::write(TRACKER_NAME, format!("TakeLogin error: {e}"));
-            Some(false)
-        }
-    }
-}
-
-/// Login form submitted from the FlareSolverr session of the host (passes Cloudflare);
-/// `uid` / `pass` come from the browser's cookie jar.
-async fn take_login_browser(login_url: &str, form: &[(&str, &str); 3]) -> Option<String> {
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(form.iter())
-        .finish();
-    let Some(r) = net::cf::post_form(login_url, &body).await else {
-        let e = "browser login failed (FlareSolverr disabled or unavailable)".to_string();
-        parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {e}"));
-        set_login_error(Some(e));
-        return None;
-    };
-    let lines: Vec<String> = r.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    let cookie = cookie_from_set_cookies(&lines);
-    if cookie.is_none() {
-        let hint = if parser::is_logged_in(&r.body) {
-            "logged-in page without uid/pass"
-        } else if r.body.contains("Не найдено имя пользователя") {
-            "unknown username (login.u must be the kinozal nickname, not e-mail)"
-        } else if r.body.contains("Неверный пароль") {
-            "wrong password"
-        } else {
-            "wrong login/password?"
-        };
-        let e = format!(
-            "browser login: no uid/pass cookies, status={}, {hint}",
-            r.status
-        );
-        parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {e}"));
-        set_login_error(Some(e));
-    }
-    cookie
-}
-
-/// Admin panel "check login": drop the cached cookie and log in again.
-pub fn login_checker() -> crab_core::trackers::login_status::Checker {
-    std::sync::Arc::new(|| {
-        Box::pin(async {
-            if crab_core::util::is_blank(conf().Kinozal.login_u())
-                && crab_core::util::is_blank(conf().Kinozal.cookie.as_deref().unwrap_or(""))
-            {
-                return Err("credentials not configured (login.u / login.p or cookie)".to_string());
-            }
-            *COOKIE.lock() = None;
-            if ensure_logged_in().await {
-                Ok(())
-            } else {
-                Err(LAST_LOGIN_ERROR
-                    .lock()
-                    .clone()
-                    .unwrap_or_else(|| "login failed".into()))
-            }
-        })
-    })
-}
-
-async fn ensure_logged_in() -> bool {
-    if has_cookie() {
-        return true;
-    }
-    take_login().await
-}
-
-async fn login_for_job(ct: &CancellationToken) -> anyhow::Result<()> {
-    let logged_in = ct
-        .run_until_cancelled(ensure_logged_in())
-        .await
-        .ok_or(trackers::Cancelled)?;
-    anyhow::ensure!(logged_in, "login failed");
-    Ok(())
-}
-
 async fn get_browse_html(
     browse_url: &str,
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
     trackers::check(ct)?;
-    anyhow::ensure!(net::cf::retry_at(browse_url).is_none(), "source paused");
+    anyhow::ensure!(source::retry_at(browse_url).is_none(), "source paused");
     let c = conf();
     let req = Req::new()
         .cp1251()
@@ -382,12 +110,31 @@ async fn get_browse_html(
         .cancel(ct);
     let (body, response) = net::http::base_get(browse_url, &req).await;
     trackers::check(ct)?;
-    if matches!(response.status, 401 | 403 | 429) || response.header("retry-after").is_some() {
+    anyhow::ensure!(
+        !response.verification_failed,
+        "site verification unavailable"
+    );
+    if let Some(reason) = source::note_limit(browse_url, response.status, &response.headers) {
+        anyhow::bail!(reason);
+    }
+    if matches!(response.status, 401 | 403) {
         parser_log::write(
             TRACKER_NAME,
             format!("browse refused HTTP {}: {browse_url}", response.status),
         );
         anyhow::bail!("browse refused HTTP {}", response.status);
+    }
+    if c.Kinozal.cookie_opt().is_some() {
+        if parser::is_login_wall(body.as_deref()) {
+            let error = "cookie rejected by Kinozal";
+            trackers::login_status::report(TRACKER_NAME, Err(error.into()));
+            anyhow::bail!(error);
+        }
+        if body.as_deref().is_some_and(parser::is_logged_in)
+            && trackers::login_status::get(TRACKER_NAME).is_none_or(|status| !status.ok)
+        {
+            trackers::login_status::report(TRACKER_NAME, Ok(()));
+        }
     }
     Ok(body)
 }
@@ -451,16 +198,24 @@ async fn get_details(
     trackers::throttle(TRACKER_NAME, delay, ct)
         .await
         .map_err(|_| HashError::Unavailable("cancelled".into()))?;
-    if ct.is_cancelled() || net::cf::retry_at(url).is_some() {
+    if ct.is_cancelled() || source::retry_at(url).is_some() {
         return Err(HashError::Unavailable("source paused".into()));
     }
     trackers::note_request(TRACKER_NAME);
     let (body, response) = net::http::base_get(url, req).await;
-    if matches!(response.status, 401 | 403 | 429) || response.header("retry-after").is_some() {
+    if response.verification_failed {
+        return Err(HashError::Unavailable(
+            "site verification unavailable".into(),
+        ));
+    }
+    if let Some(reason) = source::note_limit(url, response.status, &response.headers) {
+        return Err(HashError::Unavailable(reason));
+    }
+    if matches!(response.status, 401 | 403) {
         return Err(HashError::Unavailable(format!("HTTP {}", response.status)));
     }
     if parser::is_login_wall(body.as_deref()) {
-        *COOKIE.lock() = None;
+        login::forget_cookie();
         return Err(HashError::Unavailable("login required".into()));
     }
     Ok((body, response.status))
@@ -503,7 +258,7 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
             || (status == 200
                 && (parser::is_transient_browse_failure(html)
                     || parser::is_valid_browse_page(html)));
-        if transient && !retried && net::cf::retry_at(&url).is_none() {
+        if transient && !retried && source::retry_at(&url).is_none() {
             retried = true;
             trackers::sleep(1500, ct)
                 .await
@@ -513,11 +268,11 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
         let body = html.unwrap_or_default();
         let kind = parser::hash_failure_kind(body);
         let reason = format!("status={status} bytes={} kind={kind}", body.len());
-        if transient || net::cf::retry_at(&url).is_some() {
+        if transient || source::retry_at(&url).is_some() {
             return Err(HashError::Unavailable(reason));
         }
         if kind == "login" {
-            *COOKIE.lock() = None;
+            login::forget_cookie();
             return Err(HashError::Unavailable(reason));
         }
         if matches!(kind, "refused" | "ajax-required") {
@@ -544,7 +299,7 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
         let shape = parser::hash_reply_shape(body);
         let reason = format!("{reason} details={page_status} control={control} {shape}");
         if page_status >= 500
-            || net::cf::retry_at(&url).is_some()
+            || source::retry_at(&url).is_some()
             || (page_status == 200 && parser::is_transient_browse_failure(page.as_deref()))
         {
             return Err(HashError::Unavailable(reason));
@@ -565,10 +320,6 @@ async fn read_listing(
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<Vec<TorrentDetails>>> {
     trackers::check(ct)?;
-    anyhow::ensure!(
-        net::cf::retry_at(&conf().Kinozal.host).is_none(),
-        "source paused"
-    );
     login_for_job(ct).await?;
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
 
@@ -585,7 +336,7 @@ async fn read_listing(
             TRACKER_NAME,
             format!("browse transient failure, skip login: {browse_url}"),
         );
-        anyhow::ensure!(net::cf::retry_at(&browse_url).is_none(), "source paused");
+        anyhow::ensure!(source::retry_at(&browse_url).is_none(), "source paused");
         return Ok(None);
     }
 
@@ -660,7 +411,7 @@ async fn read_listing(
     if parser::is_login_wall(html.as_deref())
         || (parser::is_valid_browse_page(html.as_deref()) && !logged_in)
     {
-        *COOKIE.lock() = None;
+        login::forget_cookie();
         login_for_job(ct).await?;
 
         html = get_browse_html_retrying_transient(&browse_url, ct).await?;
@@ -823,15 +574,8 @@ pub async fn update_tasks_parse() -> String {
         return trackers::WORK_RESULT.into();
     }
 
-    if !ensure_logged_in().await {
-        return match LAST_LOGIN_ERROR
-            .lock()
-            .clone()
-            .filter(|e| !e.trim().is_empty())
-        {
-            Some(e) => format!("login failed: {e}"),
-            None => "login failed".into(),
-        };
+    if let Err(error) = login::ensure_logged_in().await {
+        return format!("login failed: {error}");
     }
 
     trackers::run_in_background(
@@ -851,6 +595,10 @@ pub async fn update_tasks_parse() -> String {
                     )
                     .await?;
                     trackers::check(&ct)?;
+                    if parser::is_login_wall(html.as_deref()) {
+                        login::forget_cookie();
+                        anyhow::bail!("login required during task update");
+                    }
                     if delay_ms > 0 {
                         trackers::sleep(delay_ms as u64, &ct).await?;
                     }
@@ -1121,7 +869,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_a_job_stops_waiting_for_another_login() {
-        let _held = LOGIN_SEMAPHORE.acquire().await.unwrap();
+        let _held = login::LOGIN_SEMAPHORE.acquire().await.unwrap();
         let ct = CancellationToken::new();
         let mut login = Box::pin(login_for_job(&ct));
         assert!(futures::poll!(&mut login).is_pending());

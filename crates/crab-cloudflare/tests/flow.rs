@@ -14,9 +14,14 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy, PartialEq)]
 enum FsMode {
     Ok,
+    TopicMissing,
+    Limited,
     OkWithCookies,
     BrowserTimeout,
     Challenge,
+    PostChallenge,
+    PostDenied,
+    PostError,
     /// `request.post` answers "tab crashed" until the session is destroyed and re-created.
     PostTabCrashed,
 }
@@ -24,6 +29,7 @@ enum FsMode {
 #[derive(Clone, Copy, PartialEq)]
 enum CfMode {
     Page,
+    Limited,
     Error,
     Mitigated,
 }
@@ -63,6 +69,28 @@ async fn fs_handler(Json(v): Json<Value>) -> Json<Value> {
         (m.fs, m.recreated.contains(&session))
     };
     if cmd == "request.post" {
+        let error = match mode {
+            FsMode::PostChallenge => Some(json!({
+                "status": "ok",
+                "solution": {
+                    "status": 200,
+                    "response": "<title>Just a moment...</title>",
+                    "cookies": [{"name": "uid", "value": "stale"}]
+                }
+            })),
+            FsMode::PostDenied => Some(json!({
+                "status": "ok",
+                "solution": {"status": 403, "response": "Access denied"}
+            })),
+            FsMode::PostError => Some(json!({
+                "status": "error",
+                "message": "Timeout after 300 seconds, postData: password=must-not-leak"
+            })),
+            _ => None,
+        };
+        if let Some(error) = error {
+            return Json(error);
+        }
         return Json(if mode == FsMode::PostTabCrashed && !recreated {
             json!({"status":"error","message":"Error: Error solving the challenge. Message: tab crashed\n  (Session info: chrome=152.0.7977.82)"})
         } else {
@@ -74,15 +102,29 @@ async fn fs_handler(Json(v): Json<Value>) -> Json<Value> {
         return Json(json!({"status": "ok", "message": ""}));
     }
     Json(match mode {
-        FsMode::Ok => {
-            json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>","cookies":[]}})
+        FsMode::TopicMissing => json!({
+            "status":"ok", "solution":{"status":404, "response":"Gone"}
+        }),
+        FsMode::Limited => json!({
+            "status":"ok", "solution":{
+                "status":503, "headers":{"Retry-After":"1200"}, "response":"Busy"
+            }
+        }),
+        FsMode::Ok | FsMode::PostChallenge | FsMode::PostDenied | FsMode::PostError => {
+            json!({"status":"ok","solution":{
+                "status":200, "url":v["url"], "response":"<html>browser page</html>", "cookies":[]
+            }})
         }
         FsMode::OkWithCookies => {
             json!({"status":"ok","solution":{"status":200,"response":"<html>browser page</html>",
             "cookies":[{"name":"cf_clearance","value":"xyz"},{"name":"","value":"skip"}],"userAgent":"UA-FS"}})
         }
         FsMode::BrowserTimeout => {
-            json!({"status":"error","message":"Error: Error solving the challenge. Timeout after 60.0 seconds."})
+            let message = format!(
+                "Error solving the challenge. Timeout after 60.0 seconds. must-not-leak {}",
+                v["cookies"]
+            );
+            json!({"status":"error","message":message})
         }
         FsMode::Challenge => {
             json!({"status":"ok","solution":{"status":200,"response":"<title>Just a moment...</title>"}})
@@ -101,6 +143,9 @@ async fn cf_handler(Json(v): Json<Value>) -> Json<Value> {
     };
     Json(match mode {
         CfMode::Page => json!({"status":200,"body":"<html>fast page</html>","cfMitigated":false}),
+        CfMode::Limited => json!({
+            "status":429, "body":"Busy", "cfMitigated":true, "retryAfter":"3600"
+        }),
         CfMode::Error => json!({"status":0,"error":"boom"}),
         CfMode::Mitigated => json!({"status":403,"body":"","cfMitigated":true}),
     })
@@ -312,6 +357,156 @@ async fn interstitial_solution_is_page_failure() {
         fs_calls()
     );
     assert_eq!(fs_calls()[4], "sessions.destroy:crabindex-chl_test");
+}
+
+#[tokio::test]
+async fn login_rejects_unsolved_pages_and_does_not_log_form_values() {
+    let _s = SERIAL.lock().await;
+    let (fs, cf) = start().await;
+    configure(&fs, &cf, false, "");
+    let host = "rejected-login.test";
+    for mode in [FsMode::PostChallenge, FsMode::PostDenied, FsMode::PostError] {
+        set_modes(mode, CfMode::Error);
+        assert!(crab_cloudflare::clearance::post_form_async(
+            "https://rejected-login.test/login",
+            "password=must-not-leak"
+        )
+        .await
+        .is_none());
+    }
+    let stats = crab_cloudflare::stats::hosts()
+        .into_iter()
+        .find(|h| h.host == host)
+        .unwrap();
+    assert_eq!((stats.browser_ok, stats.browser_failed), (0, 3));
+    assert_eq!(stats.browser_timeouts, 1);
+    assert!(!stats.last_error.unwrap().contains("must-not-leak"));
+}
+
+#[tokio::test]
+async fn guarded_requests_keep_topic_errors_and_rate_limits_separate_from_verification_failures() {
+    use crab_core::net::{cf, http, Req};
+
+    let _s = SERIAL.lock().await;
+    let (fs, adapter) = start().await;
+    crab_cloudflare::init();
+    let url = "https://guarded-results.test/topic";
+    for (mode, adapter_mode, status, retry) in [
+        (FsMode::TopicMissing, CfMode::Error, 404, None),
+        (FsMode::Limited, CfMode::Error, 503, Some("1200")),
+        (FsMode::Ok, CfMode::Limited, 429, Some("3600")),
+    ] {
+        configure(&fs, &adapter, adapter_mode == CfMode::Limited, "");
+        set_modes(mode, adapter_mode);
+        cf::mark_guarded("guarded-results.test");
+        let (body, response) = http::base_get(url, &Req::new()).await;
+        assert!(body.is_none());
+        assert_eq!(response.status, status);
+        assert_eq!(response.header("retry-after").as_deref(), retry);
+        assert!(!response.verification_failed);
+        if adapter_mode == CfMode::Limited {
+            assert!(fs_calls().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn deleted_topics_do_not_pause_the_whole_site() {
+    let _s = SERIAL.lock().await;
+    let (fs, adapter) = start().await;
+    configure(&fs, &adapter, false, "");
+    set_modes(FsMode::TopicMissing, CfMode::Error);
+    for id in 0..8 {
+        let url = format!("https://archive.test/topic/{id}");
+        assert!(fetch_async(&url, None, None, &[]).await.is_none());
+    }
+
+    set_modes(FsMode::Ok, CfMode::Error);
+    let body = fetch_async("https://archive.test/live", None, None, &[]).await;
+    assert_eq!(body.as_deref(), Some("<html>browser page</html>"));
+}
+
+#[tokio::test]
+async fn authenticated_get_errors_do_not_expose_cookie_values() {
+    let _s = SERIAL.lock().await;
+    let (fs, cf) = start().await;
+    configure(&fs, &cf, false, "");
+    set_modes(FsMode::BrowserTimeout, CfMode::Error);
+    let body = fetch_async(
+        "https://cookie.test/list",
+        Some("pass=must-not-leak"),
+        None,
+        &[],
+    )
+    .await;
+    assert!(body.is_none());
+    let stats = crab_cloudflare::stats::hosts()
+        .into_iter()
+        .find(|h| h.host == "cookie.test")
+        .unwrap();
+    assert_eq!(stats.browser_timeouts, 1);
+    assert!(!stats.last_error.unwrap().contains("must-not-leak"));
+    // A login cookie can also be present inside the browser session alone.
+    assert!(
+        fetch_async("https://session-only.test/list", None, None, &[])
+            .await
+            .is_none()
+    );
+    let stats = crab_cloudflare::stats::hosts()
+        .into_iter()
+        .find(|h| h.host == "session-only.test")
+        .unwrap();
+    assert_eq!(
+        stats.last_error.as_deref(),
+        Some("site challenge timed out")
+    );
+}
+
+#[tokio::test]
+async fn opening_the_form_does_not_clear_consecutive_login_timeouts() {
+    use crab_core::net::cf::{self, BrowserError, LoginPage};
+
+    let _s = SERIAL.lock().await;
+    let (fs, cf) = start().await;
+    configure(&fs, &cf, false, "");
+    crab_cloudflare::init();
+    set_modes(FsMode::PostError, CfMode::Error);
+    let action = "https://login-timeouts.test/takelogin.php";
+    for _ in 0..3 {
+        let page = LoginPage {
+            url: "https://login-timeouts.test/login.php".into(),
+            accepts: |body| body.contains("browser page"),
+        };
+        let result = cf::login(page, action, "password=must-not-leak").await;
+        assert_eq!(result.unwrap_err(), BrowserError::Timeout);
+    }
+
+    assert!(cf::retry_at(action).is_some());
+    assert_eq!(
+        fs_calls()
+            .iter()
+            .filter(|s| s.starts_with("request.post"))
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn warmup_yields_to_real_requests_after_a_timeout() {
+    let _s = SERIAL.lock().await;
+    let (fs, cf) = start().await;
+    configure(&fs, &cf, false, "");
+    set_modes(FsMode::BrowserTimeout, CfMode::Error);
+    let page = "https://waiting.test/forum/viewforum.php";
+    assert!(fetch_async(page, None, None, &[]).await.is_none());
+    let calls = fs_calls();
+
+    set_modes(FsMode::Ok, CfMode::Error);
+    let search = "https://waiting.test/forum/tracker.php";
+    assert!(!crab_cloudflare::controller::warmup(search).await.ok);
+    assert_eq!(fs_calls(), calls);
+    assert!(fetch_async(page, None, None, &[]).await.is_some());
+    assert!(crab_cloudflare::controller::warmup(search).await.ok);
 }
 
 #[tokio::test]

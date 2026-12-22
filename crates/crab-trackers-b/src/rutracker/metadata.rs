@@ -201,12 +201,15 @@ impl Batch {
         if scheduled {
             queue.save();
         }
+        let pause = forum::retry_at(&host)
+            .map(|until| format!(", forumDeferredUntil={}", until.to_rfc3339()))
+            .unwrap_or_default();
         parser_log::write(
             TRACKER_NAME,
             format!(
                 "Atom metadata: {enriched} topics enriched, {attempted} forums requested, \
                  {failed} incomplete, timeout={timed_out}, sizeRequests={requests}, \
-                 sizesFilled={filled}, sizesPending={}",
+                 sizesFilled={filled}, sizesPending={}{pause}",
                 queue.len()
             ),
         );

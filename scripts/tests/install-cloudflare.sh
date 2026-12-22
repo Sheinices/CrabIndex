@@ -132,6 +132,9 @@ never_called() {
 }
 
 check_install fresh true true
+grep -Eq '^create .* -e LOG_LEVEL=warning -e LOG_HTML=false .* browser$' "$calls"
+[[ "$(grep -c -- '- LOG_LEVEL=warning$' "$BUNDLE_ROOT/docker-compose.example.yml")" -eq 2 ]]
+[[ "$(grep -c -- '- LOG_HTML=false$' "$BUNDLE_ROOT/docker-compose.example.yml")" -eq 2 ]]
 grep -Fxq "pull $image" "$calls"
 grep -Fq "256m $image" "$calls"
 never_called '^build '

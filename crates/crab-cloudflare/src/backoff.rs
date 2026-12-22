@@ -163,6 +163,31 @@ pub(crate) fn retry_at(host: &str) -> Option<DateTime<Utc>> {
     }
 }
 
+/// A keep-alive must not spend the first retry on an unrelated search page.
+/// After a single timeout, give the next real request priority for one window.
+pub(crate) fn allow_warmup(host: &str) -> bool {
+    if !settings().0 {
+        return true;
+    }
+    let Some(st) = HOSTS.get(&host.trim().to_ascii_lowercase()) else {
+        return true;
+    };
+    let cutoff = Utc::now() - Duration::minutes(WINDOW_MINUTES);
+    st.until.is_none()
+        && (st.consecutive_timeouts == 0 || st.outcomes.back().is_none_or(|(at, _)| *at < cutoff))
+}
+
+/// A regular request may recover without needing a browser. Do not clear an
+/// active pause, or interfere with the result of a running browser probe.
+pub(crate) fn site_available(host: &str) {
+    let Some(mut st) = HOSTS.get_mut(&host.trim().to_ascii_lowercase()) else {
+        return;
+    };
+    if !st.probing && st.until.is_some_and(|until| until <= Utc::now()) {
+        st.resume();
+    }
+}
+
 /// An active pause rejects the request. After expiry, exactly one caller owns the probe.
 pub(crate) fn admit(host: &str) -> Result<Option<Probe>, DateTime<Utc>> {
     let (enabled, _, _) = settings();
@@ -320,6 +345,31 @@ mod tests {
         c.flaresolverr.backoffMaxMinutes = 120;
         set_current(c);
         reset();
+    }
+
+    #[test]
+    fn only_a_real_request_can_end_a_pause_after_the_deadline() {
+        let _g = SERIAL.lock();
+        configure(true);
+        let host = "forum.test";
+        assert!(allow_warmup(host));
+        for _ in 0..3 {
+            note_timeout(host);
+            assert!(!allow_warmup(host));
+        }
+        site_available(host);
+        assert!(retry_at(host).is_some());
+
+        HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        assert!(retry_at(host).is_none());
+        assert!(!allow_warmup(host));
+        let probe = admit(host).unwrap().unwrap();
+        site_available(host);
+        assert!(!allow_warmup(host));
+        probe.cancel();
+        site_available(host);
+        assert!(allow_warmup(host));
+        assert!(active().is_empty());
     }
 
     #[test]

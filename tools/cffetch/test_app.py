@@ -24,10 +24,15 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        self.send_response(403 if self.path == "/blocked" else 200)
+        status = {"/blocked": 403, "/limited": 429}.get(self.path, 200)
+        self.send_response(status)
         if self.path == "/blocked":
             self.send_header("cf-mitigated", "challenge")
             body = b"blocked"
+        elif self.path == "/limited":
+            self.send_header("Retry-After", "3600")
+            self.send_header("Set-Cookie", "pass=private")
+            body = b"busy"
         elif self.path == "/html":
             body = '<meta charset="windows-1251">Фильм'.encode("cp1251")
         elif self.path == "/gzip":
@@ -102,6 +107,14 @@ class AdapterTests(unittest.TestCase):
         status, result = self.request({"url": self.base + "/blocked"})
         self.assertEqual(status, 200, result)
         self.assertEqual(result, {"status": 403, "cfMitigated": True, "body": "blocked"})
+
+    def test_only_the_retry_deadline_is_forwarded_on_a_rate_limit(self):
+        status, result = self.request({"url": self.base + "/limited"})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(
+            result,
+            {"status": 429, "cfMitigated": False, "body": "busy", "retryAfter": "3600"},
+        )
 
     def test_decoded_size_limit(self):
         with patch.object(app, "PAGE_LIMIT", 1024):

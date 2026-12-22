@@ -459,6 +459,15 @@ fn cookie_from_set_cookie_headers() {
         kinozal::extract_cookie_value(&["x=1; pass=zz".to_string()], "pass").as_deref(),
         Some("zz")
     );
+    for line in [
+        "notuid=123; pass=abc",
+        "uid=123; old_pass=abc",
+        "uid=123; pass=abc; pass=deleted",
+        "uid=123; pass=",
+        "uid=123; pass=abc\r\nextra=1",
+    ] {
+        assert!(kinozal::cookie_from_set_cookies(&[line.to_owned()]).is_none());
+    }
 }
 
 // ---------------------------------------------------------------- listing time

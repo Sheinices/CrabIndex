@@ -314,16 +314,33 @@ pub async fn get_async(
     clearance: &Clearance,
     extra_headers: Option<&IndexMap<String, String>>,
 ) -> (i32, Option<String>, bool) {
+    let response = get_page(url, clearance, extra_headers).await;
+    (response.status, response.body, response.mitigated)
+}
+
+#[derive(Default)]
+pub(crate) struct Response {
+    pub status: i32,
+    pub body: Option<String>,
+    pub mitigated: bool,
+    pub retry_after: Option<String>,
+}
+
+pub(crate) async fn get_page(
+    url: &str,
+    clearance: &Clearance,
+    extra_headers: Option<&IndexMap<String, String>>,
+) -> Response {
     let Some(s) = settings() else {
-        return (0, None, false);
+        return Response::default();
     };
     if url.trim().is_empty() {
-        return (0, None, false);
+        return Response::default();
     }
 
     let sem = gate(&s);
     let Ok(_permit) = sem.acquire_owned().await else {
-        return (0, None, false);
+        return Response::default();
     };
 
     let mut payload = Map::new();
@@ -367,13 +384,19 @@ pub async fn get_async(
         Ok(root) => {
             let status = val_i32(root.get("status")).unwrap_or(0);
             let body = val_str(root.get("body"));
-            if status == 0 {
-                if let Some(error) = val_str(root.get("error")).filter(|e| !e.trim().is_empty()) {
-                    log::warn(cat::HOST, format!("cffetch: {url}: {error}"));
-                }
+            if status == 0 && root.get("error").is_some() {
+                let host = url::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .unwrap_or_default();
+                log::warn(cat::HOST, format!("cffetch: {host}: нет ответа от сайта"));
             }
-            let mitigated = val_bool(root.get("cfMitigated")).unwrap_or(false);
-            (status, body, mitigated)
+            Response {
+                status,
+                body,
+                mitigated: val_bool(root.get("cfMitigated")).unwrap_or(false),
+                retry_after: val_str(root.get("retryAfter")),
+            }
         }
         Err(type_name) => {
             let now = Utc::now();
@@ -385,7 +408,7 @@ pub async fn get_async(
                     format!("cffetch недоступен ({type_name}), уходим на браузер"),
                 );
             }
-            (0, None, false)
+            Response::default()
         }
     }
 }

@@ -168,19 +168,9 @@ fn merge(row: &mut TorrentDetails, stored: &TorrentDetails) {
 }
 
 pub(super) fn retry_time(value: Option<&str>, now: DateTime<Utc>) -> DateTime<Utc> {
-    if let Some(value) = value {
-        if let Ok(seconds) = value.trim().parse::<i64>() {
-            if let Some(until) =
-                Duration::try_seconds(seconds).and_then(|d| now.checked_add_signed(d))
-            {
-                return until.max(now);
-            }
-        }
-        if let Ok(date) = DateTime::parse_from_rfc2822(value) {
-            return date.to_utc().max(now);
-        }
-    }
-    now + Duration::minutes(5)
+    value
+        .and_then(|v| net::http::retry_deadline(v, now))
+        .unwrap_or(now + Duration::minutes(5))
 }
 
 pub(super) async fn read(

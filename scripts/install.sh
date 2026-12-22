@@ -1549,8 +1549,9 @@ install_flaresolverr() {
   fi
   # Only on 127.0.0.1: the browser API must never be reachable from outside.
   # shm-size: Chrome crashes or hangs on start with Docker's default 64 MB /dev/shm.
+  # FlareSolverr logs cookies and login forms at info level.
   if ! run_managed_container flaresolverr "$FLARESOLVERR_IMAGE" -p 127.0.0.1:8191:8191 \
-    -e LOG_LEVEL=info -e DISABLE_MEDIA=true -e TZ="${TZ:-UTC}" \
+    -e LOG_LEVEL=warning -e LOG_HTML=false -e DISABLE_MEDIA=true -e TZ="${TZ:-UTC}" \
     --cpus "$FLARESOLVERR_CPUS" --memory "$FLARESOLVERR_MEMORY" --shm-size 512m; then
     warn "$(t 'FlareSolverr недоступен на 127.0.0.1:8191. Установка CrabIndex продолжится без него.' \
       'FlareSolverr is unavailable at 127.0.0.1:8191. Continuing without it.')"
