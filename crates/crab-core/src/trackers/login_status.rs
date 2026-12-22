@@ -15,11 +15,22 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+/// Checkers return plain text. Keep the category stable when they append
+/// a safe diagnostic or the time of the next permitted attempt.
+pub const SITE_VERIFICATION: &str = "site verification unavailable";
+
+fn is_site_verification(error: &str) -> bool {
+    error
+        .strip_prefix(SITE_VERIFICATION)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" ("))
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginStatus {
     pub ok: bool,
     pub at: DateTime<Utc>,
+    pub verification_pending: bool,
     /// Failure reason, empty when `ok`.
     pub error: String,
 }
@@ -52,6 +63,7 @@ pub fn report(tracker: &str, result: Result<(), String>) {
         LoginStatus {
             ok,
             at: Utc::now(),
+            verification_pending: is_site_verification(&error),
             error,
         },
     );
@@ -106,5 +118,26 @@ mod tests {
         assert_eq!(check("demo").await, Some(Err("no cookie".to_string())));
         assert_eq!(get("demo").map(|s| s.error), Some("no cookie".to_string()));
         assert_eq!(check("none").await, None);
+    }
+
+    #[test]
+    fn verification_is_distinct_from_rejected_credentials_and_clears_on_success() {
+        let tracker = "verification-test";
+        for error in [
+            SITE_VERIFICATION.to_owned(),
+            format!("{SITE_VERIFICATION} (site challenge timed out) (retry after 12:00)"),
+        ] {
+            report(tracker, Err(error));
+            let status = get(tracker).unwrap();
+            assert!(!status.ok);
+            assert!(status.verification_pending);
+            assert_eq!(serde_json::json!(status)["verificationPending"], true);
+        }
+        report(tracker, Err("wrong password".into()));
+        assert!(!get(tracker).unwrap().verification_pending);
+        report(tracker, Ok(()));
+        let status = get(tracker).unwrap();
+        assert!(status.ok);
+        assert!(!status.verification_pending);
     }
 }

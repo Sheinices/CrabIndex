@@ -7,9 +7,25 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use crab_core::net::cf;
 use crab_core::net::http::retry_deadline;
+use crab_core::trackers::login_status;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 pub(super) use cf::retry_at;
+
+/// Checking during browser backoff must not turn a pending verification
+/// into a credential error. An explicit site deadline takes precedence.
+pub(super) fn ensure_ready(url: &str) -> Result<(), String> {
+    let Some(until) = retry_at(url) else {
+        return Ok(());
+    };
+    let reason = format!("source paused until {until}");
+    if !cf::site_paused(url)
+        && login_status::get(super::TRACKER_NAME).is_some_and(|s| s.verification_pending)
+    {
+        return Err(format!("{} ({reason})", login_status::SITE_VERIFICATION));
+    }
+    Err(reason)
+}
 
 pub(super) fn note_limit(url: &str, status: u16, headers: &HeaderMap) -> Option<String> {
     let retry = headers.get(RETRY_AFTER);

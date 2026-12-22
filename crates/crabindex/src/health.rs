@@ -41,6 +41,10 @@ pub(crate) fn login_configured(slug: &str, settings: &TrackerSettings) -> bool {
     if slug == "toloka" {
         return crab_trackers_b::toloka::configured(settings);
     }
+    if slug == "kinozal" {
+        return settings.cookie_opt().is_some()
+            || (!util::is_blank(settings.login_u()) && !util::is_blank(settings.login_p()));
+    }
     settings.cookie_opt().is_some() || !util::is_blank(settings.login_u())
 }
 
@@ -112,6 +116,28 @@ fn parsed_here(c: &AppOptions, slug: &str) -> bool {
 
 fn parse_stats_date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s.trim(), "%d.%m.%Y").ok()
+}
+
+fn login_issue(slug: &str, status: login_status::LoginStatus) -> Option<Issue> {
+    if status.ok {
+        return None;
+    }
+    if status.verification_pending {
+        return Some(Issue::new(
+            "login_verification",
+            slug,
+            "warn",
+            "/cloudflare",
+            json!({ "tracker": slug, "at": status.at }),
+        ));
+    }
+    Some(Issue::new(
+        "login_failed",
+        slug,
+        "error",
+        "/trackers",
+        json!({ "tracker": slug, "error": status.error, "at": status.at }),
+    ))
 }
 
 /// Current signals, most severe first.
@@ -211,16 +237,8 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
             ));
             continue;
         }
-        if let Some(st) = login_status::get(slug) {
-            if !st.ok {
-                out.push(Issue::new(
-                    "login_failed",
-                    slug,
-                    "error",
-                    "/trackers",
-                    json!({ "tracker": slug, "error": st.error, "at": st.at }),
-                ));
-            }
+        if let Some(issue) = login_status::get(slug).and_then(|st| login_issue(slug, st)) {
+            out.push(issue);
         }
     }
 
@@ -735,6 +753,10 @@ pub fn describe(i: &Issue) -> String {
             p["tracker"].as_str().unwrap_or(""),
             p["error"].as_str().unwrap_or("")
         ),
+        "login_verification" => format!(
+            "{} ожидает проверки Cloudflare. Подтвердить вход пока не удалось. Парсер повторит попытку по расписанию.",
+            p["tracker"].as_str().unwrap_or("")
+        ),
         "parser_source_refused" => format!(
             "{} вернул {}. Следующая попытка возможна после {}.",
             p["tracker"].as_str().unwrap_or(""),
@@ -967,13 +989,14 @@ pub fn counts() -> (usize, usize) {
 }
 
 /// Every signal id the checks can produce; history rows are mapped back to these.
-const ISSUE_IDS: [&str; 16] = [
+const ISSUE_IDS: [&str; 17] = [
     "sync_stale",
     "sync_unreachable",
     "sync_check_failed",
     "sync_check_backlog",
     "login_missing",
     "login_failed",
+    "login_verification",
     "tracker_stale",
     "parser_pages_failed",
     "parser_source_refused",
@@ -1099,6 +1122,48 @@ mod tests {
 
     fn issue(id: &'static str, key: &str) -> Issue {
         Issue::new(id, key, "warn", "/", json!({}))
+    }
+
+    #[test]
+    fn kinozal_requires_a_cookie_or_both_login_fields() {
+        let mut settings = TrackerSettings::default();
+        settings.login.u = Some("nickname".into());
+        settings.login.p = Some("  ".into());
+        assert!(!login_configured("kinozal", &settings));
+        settings.login.p = Some("fixture".into());
+        assert!(login_configured("kinozal", &settings));
+        settings.login.u = None;
+        assert!(!login_configured("kinozal", &settings));
+        settings.cookie = Some("uid=1; pass=test;".into());
+        assert!(login_configured("kinozal", &settings));
+    }
+
+    #[test]
+    fn site_verification_is_a_warning_and_a_rejection_is_an_error() {
+        let mut status = login_status::LoginStatus {
+            ok: false,
+            at: Utc::now(),
+            verification_pending: true,
+            error: login_status::SITE_VERIFICATION.into(),
+        };
+        let warning = login_issue("kinozal", status.clone()).unwrap();
+        assert_eq!(warning.uid(), "login_verification:kinozal");
+        assert_eq!(warning.severity, "warn");
+        assert_eq!(warning.link, "/cloudflare");
+        assert!(warning.params.get("error").is_none());
+        assert!(describe(&warning).contains("Cloudflare"));
+
+        status.verification_pending = false;
+        status.error = "wrong password".into();
+        let error = login_issue("kinozal", status.clone()).unwrap();
+        assert_eq!(error.id, "login_failed");
+        assert_eq!(error.severity, "error");
+        assert_eq!(error.link, "/trackers");
+        assert_eq!(error.params["error"], "wrong password");
+
+        status.ok = true;
+        status.error.clear();
+        assert!(login_issue("kinozal", status).is_none());
     }
 
     #[test]
@@ -1307,6 +1372,7 @@ mod tests {
             "sync_check_backlog",
             "login_missing",
             "login_failed",
+            "login_verification",
             "tracker_stale",
             "parser_pages_failed",
             "parser_source_refused",

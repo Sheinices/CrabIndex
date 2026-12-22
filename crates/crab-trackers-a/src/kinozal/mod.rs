@@ -18,6 +18,7 @@ use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::Query;
@@ -31,6 +32,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crab_core::conf;
+use crab_core::config::TrackerSettings;
 use crab_core::models::{NestedTaskMap, TaskParse, TorrentDetails};
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
@@ -95,27 +97,47 @@ async fn note_stale_browse(ct: &CancellationToken) -> Result<(), trackers::Cance
         .ok_or(trackers::Cancelled)
 }
 
+/// The request and any later invalidation must refer to the same cookie
+/// and site, even when the panel changes the configuration mid-request.
+struct BrowseSession<'a> {
+    settings: &'a TrackerSettings,
+    cookie: Option<Arc<str>>,
+}
+
+impl<'a> BrowseSession<'a> {
+    fn new(settings: &'a TrackerSettings) -> Self {
+        Self {
+            settings,
+            cookie: cookie_header(settings),
+        }
+    }
+}
+
 async fn get_browse_html(
+    session: &BrowseSession<'_>,
     browse_url: &str,
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
     trackers::check(ct)?;
-    anyhow::ensure!(source::retry_at(browse_url).is_none(), "source paused");
-    let c = conf();
+    source::ensure_ready(browse_url).map_err(anyhow::Error::msg)?;
+    let settings = session.settings;
+    login::check_settings(settings).map_err(anyhow::Error::msg)?;
     let req = Req::new()
         .cp1251()
-        .cookie_opt(cookie_header())
-        .referer(format!("{}/", c.Kinozal.host))
-        .useproxy(c.Kinozal.useproxy)
+        .cookie_opt(session.cookie.as_deref())
+        .referer(format!("{}/", settings.host.trim_end_matches('/')))
+        .useproxy(settings.useproxy)
         .cancel(ct);
     let (body, response) = net::http::base_get(browse_url, &req).await;
     trackers::check(ct)?;
-    anyhow::ensure!(
-        !response.verification_failed,
-        "site verification unavailable"
-    );
     if let Some(reason) = source::note_limit(browse_url, response.status, &response.headers) {
         anyhow::bail!(reason);
+    }
+    login::check_settings(settings).map_err(anyhow::Error::msg)?;
+    if response.verification_failed {
+        let error = trackers::login_status::SITE_VERIFICATION;
+        trackers::login_status::report(TRACKER_NAME, Err(error.into()));
+        anyhow::bail!(error);
     }
     if matches!(response.status, 401 | 403) {
         parser_log::write(
@@ -124,32 +146,31 @@ async fn get_browse_html(
         );
         anyhow::bail!("browse refused HTTP {}", response.status);
     }
-    if c.Kinozal.cookie_opt().is_some() {
-        if parser::is_login_wall(body.as_deref()) {
-            let error = "cookie rejected by Kinozal";
-            trackers::login_status::report(TRACKER_NAME, Err(error.into()));
-            anyhow::bail!(error);
-        }
-        if body.as_deref().is_some_and(parser::is_logged_in)
-            && trackers::login_status::get(TRACKER_NAME).is_none_or(|status| !status.ok)
-        {
-            trackers::login_status::report(TRACKER_NAME, Ok(()));
-        }
+    if settings.cookie_opt().is_some() && parser::is_login_wall(body.as_deref()) {
+        let error = "cookie rejected by Kinozal";
+        trackers::login_status::report(TRACKER_NAME, Err(error.into()));
+        anyhow::bail!(error);
+    }
+    if body.as_deref().is_some_and(parser::is_logged_in)
+        && trackers::login_status::get(TRACKER_NAME).is_none_or(|status| !status.ok)
+    {
+        trackers::login_status::report(TRACKER_NAME, Ok(()));
     }
     Ok(body)
 }
 
 async fn get_browse_html_retrying_transient(
+    session: &BrowseSession<'_>,
     browse_url: &str,
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
-    let html = get_browse_html(browse_url, ct).await?;
+    let html = get_browse_html(session, browse_url, ct).await?;
     trackers::check(ct)?;
     if !parser::is_transient_browse_failure(html.as_deref()) {
         return Ok(html);
     }
     trackers::sleep(1500, ct).await?;
-    get_browse_html(browse_url, ct).await
+    get_browse_html(session, browse_url, ct).await
 }
 
 #[derive(Default)]
@@ -192,6 +213,7 @@ impl HashStats {
 async fn get_details(
     url: &str,
     req: &Req,
+    cookie: Option<&Arc<str>>,
     ct: &CancellationToken,
 ) -> Result<(Option<String>, u16), HashError> {
     let delay = conf().Kinozal.parse_delay();
@@ -205,7 +227,7 @@ async fn get_details(
     let (body, response) = net::http::base_get(url, req).await;
     if response.verification_failed {
         return Err(HashError::Unavailable(
-            "site verification unavailable".into(),
+            trackers::login_status::SITE_VERIFICATION.into(),
         ));
     }
     if let Some(reason) = source::note_limit(url, response.status, &response.headers) {
@@ -215,7 +237,7 @@ async fn get_details(
         return Err(HashError::Unavailable(format!("HTTP {}", response.status)));
     }
     if parser::is_login_wall(body.as_deref()) {
-        login::forget_cookie();
+        login::forget_cookie(cookie);
         return Err(HashError::Unavailable("login required".into()));
     }
     Ok((body, response.status))
@@ -233,9 +255,10 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
     }
     let url = format!("{host}/get_srv_details.php?id={id}&action=2");
     let details_url = parser::details_url(host, id);
+    let cookie = cookie_header(&c.Kinozal);
     let req = Req::new()
         .cp1251()
-        .cookie_opt(cookie_header())
+        .cookie_opt(cookie.as_deref())
         .useproxy(c.Kinozal.useproxy)
         .cancel(ct);
     let ajax = req
@@ -245,7 +268,7 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
 
     let mut retried = false;
     loop {
-        let (body, status) = get_details(&url, &ajax, ct).await?;
+        let (body, status) = get_details(&url, &ajax, cookie.as_ref(), ct).await?;
         let html = body.as_deref();
         if let Some(limit) = html.and_then(parser::daily_limit) {
             return Err(HashError::Unavailable(quota::pause(host, limit)));
@@ -272,7 +295,7 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
             return Err(HashError::Unavailable(reason));
         }
         if kind == "login" {
-            login::forget_cookie();
+            login::forget_cookie(cookie.as_ref());
             return Err(HashError::Unavailable(reason));
         }
         if matches!(kind, "refused" | "ajax-required") {
@@ -285,7 +308,7 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
             });
         }
 
-        let (page, page_status) = get_details(&details_url, &req, ct).await?;
+        let (page, page_status) = get_details(&details_url, &req, cookie.as_ref(), ct).await?;
         let control = match page.as_deref() {
             Some(html) => match parser::release_hash(html, host, id) {
                 Ok(hash) => {
@@ -323,12 +346,14 @@ async fn read_listing(
     login_for_job(ct).await?;
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
 
+    let c = conf();
+    let session = BrowseSession::new(&c.Kinozal);
     let browse_url = format!(
         "{}/browse.php?c={cat}&page={page}{}",
-        conf().Kinozal.host,
+        c.Kinozal.host,
         arg.unwrap_or("")
     );
-    let mut html = get_browse_html_retrying_transient(&browse_url, ct).await?;
+    let mut html = get_browse_html_retrying_transient(&session, &browse_url, ct).await?;
     let diag = |h: &Option<String>| parser::format_browse_diag(h.as_deref());
 
     if parser::is_transient_browse_failure(html.as_deref()) {
@@ -350,7 +375,7 @@ async fn read_listing(
             let mut retry = 0;
             while empty_here(&html) && retry < 2 {
                 trackers::sleep(STALE_RETRY_DELAY_MS, ct).await?;
-                html = get_browse_html(&browse_url, ct).await?;
+                html = get_browse_html(&session, &browse_url, ct).await?;
                 retry += 1;
             }
         }
@@ -371,7 +396,7 @@ async fn read_listing(
         && retry < STALE_MAX_RETRIES
     {
         trackers::sleep(STALE_RETRY_DELAY_MS, ct).await?;
-        html = get_browse_html(&browse_url, ct).await?;
+        html = get_browse_html(&session, &browse_url, ct).await?;
         retry += 1;
     }
 
@@ -411,10 +436,11 @@ async fn read_listing(
     if parser::is_login_wall(html.as_deref())
         || (parser::is_valid_browse_page(html.as_deref()) && !logged_in)
     {
-        login::forget_cookie();
+        login::forget_cookie(session.cookie.as_ref());
         login_for_job(ct).await?;
 
-        html = get_browse_html_retrying_transient(&browse_url, ct).await?;
+        let renewed = BrowseSession::new(&c.Kinozal);
+        html = get_browse_html_retrying_transient(&renewed, &browse_url, ct).await?;
         if parser::browse_filters_mismatch(html.as_deref(), cat, arg) {
             parser_log::write(
                 TRACKER_NAME,
@@ -589,14 +615,17 @@ pub async fn update_tasks_parse() -> String {
             for cat in categories::ids() {
                 for year in (1990..=this_year).rev() {
                     trackers::check(&ct)?;
+                    let c = conf();
+                    let session = BrowseSession::new(&c.Kinozal);
                     let html = get_browse_html(
-                        &format!("{}/browse.php?c={cat}&d={year}&t=1", conf().Kinozal.host),
+                        &session,
+                        &format!("{}/browse.php?c={cat}&d={year}&t=1", c.Kinozal.host),
                         &ct,
                     )
                     .await?;
                     trackers::check(&ct)?;
                     if parser::is_login_wall(html.as_deref()) {
-                        login::forget_cookie();
+                        login::forget_cookie(session.cookie.as_ref());
                         anyhow::bail!("login required during task update");
                     }
                     if delay_ms > 0 {

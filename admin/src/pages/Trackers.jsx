@@ -9,6 +9,7 @@ import { actionsFor, cleanParams, hasParseAll, TRACKER_ACTIONS, trackerLogName }
 import { usePolling } from '../hooks/usePolling.js'
 import { useResult } from '../components/ResultDrawer.jsx'
 import { useConfirm } from '../components/Confirm.jsx'
+import { useToast } from '../components/Toast.jsx'
 import { Modal } from '../components/Modal.jsx'
 import { ErrorBox, PageHeader, ProgressBar, Spinner, StatusDot } from '../components/ui.jsx'
 import { formatNumber } from '../lib/format.js'
@@ -128,6 +129,9 @@ function LoginCell({ tracker, busy, onCheck }) {
       tone = 'ok'
       label = t('tr_login_ok')
       title = l.status.at
+    } else if (l.status.verificationPending) {
+      label = t('tr_login_verification')
+      title = t('issue_login_verification_text')
     } else {
       tone = 'danger'
       label = t('tr_login_failed')
@@ -140,7 +144,13 @@ function LoginCell({ tracker, busy, onCheck }) {
         <StatusDot tone={tone} label={label} />
       </span>
       {l.canCheck && l.configured ? (
-        <button type="button" className="btn btn-sm btn-ghost" onClick={onCheck} disabled={busy} title={t('tr_login_check_hint')}>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={onCheck}
+          disabled={busy}
+          title={t(tracker.slug === 'kinozal' ? 'tr_login_session_hint' : 'tr_login_check_hint')}
+        >
           {busy ? <Spinner className="size-3.5" /> : <KeyRound className="size-3.5" aria-hidden="true" />} {t('tr_login_check')}
         </button>
       ) : null}
@@ -160,6 +170,7 @@ export function TrackersPage() {
   const hist = history.data && typeof history.data === 'object' ? history.data : null
   const { run } = useResult()
   const confirm = useConfirm()
+  const toast = useToast()
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(null)
   const [params, setParams] = useState(null)
@@ -182,11 +193,25 @@ export function TrackersPage() {
   }
 
   const checkLogin = async (tracker) => {
+    const title = t('tr_check_login_of', { slug: tracker.slug })
     setBusy(`${tracker.slug}:login`)
-    await run(t('tr_check_login_of', { slug: tracker.slug }), () => checkTrackerLogin(tracker.slug))
-    setBusy(null)
-    reload()
-    reload()
+    try {
+      const result = await checkTrackerLogin(tracker.slug)
+      if (result?.ok) {
+        toast.success(title, t('tr_login_confirmed'))
+      } else if (result?.status?.verificationPending) {
+        toast.info(title, t('issue_login_verification_text'))
+      } else {
+        toast.error(title, result?.error || t('tr_login_failed'))
+      }
+    } catch (error) {
+      if (error?.status !== 401) {
+        toast.error(title, error?.message || t('error'))
+      }
+    } finally {
+      setBusy(null)
+      reload()
+    }
   }
 
   const start = async (tracker, action) => {

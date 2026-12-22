@@ -8,6 +8,23 @@ import { formatDate } from "../../lib/format.js";
 import { HealthCard, SyncCheckRow } from "../Overview.jsx";
 
 describe("HealthCard", () => {
+  it("links a pending Kinozal login to the Cloudflare panel", () => {
+    const issue = {
+      id: "login_verification",
+      key: "kinozal",
+      severity: "warn",
+      link: "/cloudflare",
+      params: { tracker: "kinozal" },
+    };
+    render(
+      <MemoryRouter>
+        <HealthCard issues={[issue]} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("kinozal ожидает проверки Cloudflare")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Открыть" })).toHaveAttribute("href", "/cloudflare");
+  });
+
   it.each([
     [{ timeoutStreak: 3, okPercent: 0, requests: 3 }, /После 3 тайм-аутов подряд/],
     [{ okPercent: 25, requests: 8 }, /25% из 8 браузерных запросов/],

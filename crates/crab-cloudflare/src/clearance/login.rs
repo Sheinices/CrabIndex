@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     browser_error, browser_paused, browser_task, call, destroy_session, host_of, record_browser,
-    touch_session, view, BrowserSession, BrowserTurn, View,
+    timeout_needs_recycle, touch_session, view, BrowserSession, BrowserTurn, View,
 };
 use crate::json_util::{val_i32, val_str};
 use crate::stats;
@@ -194,8 +194,25 @@ async fn run(
         }
         .await;
         match result {
+            Err(BrowserError::Timeout | BrowserError::ChallengeTimeout) => {
+                // Release a stalled tab, even if this timeout started host backoff.
+                // Never replay the form. Only the next admitted job may start a tab.
+                if timeout_needs_recycle(v, &turn.session) {
+                    if caller.is_cancelled() || cf::is_paused() {
+                        turn.session.set_alive(false);
+                    } else {
+                        destroy_session(v, &turn.session).await;
+                    }
+                }
+                return result;
+            }
             Err(BrowserError::TabCrashed | BrowserError::SessionBroken) if !recycled => {}
-            _ => return result,
+            Err(BrowserError::Paused) => return result,
+            _ => {
+                // A successful preflight alone does not interrupt POST timeouts.
+                turn.session.st.lock().consecutive_browser_timeouts = 0;
+                return result;
+            }
         }
         if caller.is_cancelled()
             || browser_paused(&host)

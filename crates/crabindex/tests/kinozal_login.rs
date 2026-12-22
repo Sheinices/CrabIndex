@@ -28,6 +28,9 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 enum Mode {
     Ready,
     Redirect,
+    ExpiredSession,
+    UnavailableListing,
+    ConcurrentRenewal,
     Rejected,
     Paused,
     RateLimited,
@@ -37,6 +40,9 @@ enum Mode {
     OtherOrigin,
     MissingOrigin,
     Timeout,
+    SubmitTimeout,
+    FirstCheckTimeout,
+    FirstListingTimeout,
     Wait,
     Cookie,
 }
@@ -51,7 +57,10 @@ struct Site {
 async fn direct(State(site): State<Arc<Site>>) -> Response {
     site.requests.lock().push("direct");
     match site.mode {
-        Mode::Redirect => (
+        Mode::Redirect
+        | Mode::ExpiredSession
+        | Mode::UnavailableListing
+        | Mode::ConcurrentRenewal => (
             StatusCode::FOUND,
             AppendHeaders([
                 ("location", "/browse.php"),
@@ -76,9 +85,33 @@ async fn direct(State(site): State<Arc<Site>>) -> Response {
 }
 
 async fn browse(State(site): State<Arc<Site>>, headers: HeaderMap) -> Response {
-    site.requests.lock().push("browse");
+    let browse_number = {
+        let mut requests = site.requests.lock();
+        requests.push("browse");
+        requests
+            .iter()
+            .filter(|&&request| request == "browse")
+            .count()
+    };
     if site.mode == Mode::BrowsePaused {
         return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "3600")]).into_response();
+    }
+    if browse_number == 1 && site.mode == Mode::UnavailableListing {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Service temporarily unavailable",
+        )
+            .into_response();
+    }
+    if browse_number == 1 && site.mode == Mode::ExpiredSession {
+        return FORM.into_response();
+    }
+    if site.mode == Mode::ConcurrentRenewal && browse_number <= 2 {
+        if browse_number == 1 {
+            site.started.notify_one();
+            site.release.notified().await;
+        }
+        return FORM.into_response();
     }
     let valid = headers
         .get("cookie")
@@ -110,7 +143,9 @@ async fn solver(State(site): State<Arc<Site>>, Json(cmd): Json<Value>) -> Json<V
                     }
                 }));
             }
-            if site.mode == Mode::Timeout {
+            if site.mode == Mode::Timeout
+                || (site.mode == Mode::FirstCheckTimeout && site.requests.lock().len() == 1)
+            {
                 return Json(json!({
                     "status": "error",
                     "message": "Error solving the challenge. Timeout after 300.0 seconds."
@@ -139,6 +174,12 @@ async fn solver(State(site): State<Arc<Site>>, Json(cmd): Json<Value>) -> Json<V
                 .as_str()
                 .unwrap()
                 .contains("password=fixture-password"));
+            if site.mode == Mode::SubmitTimeout {
+                return Json(json!({
+                    "status": "error",
+                    "message": "Error solving the challenge. Timeout after 300.0 seconds."
+                }));
+            }
             solution["response"] = json!(AUTHENTICATED);
             solution["cookies"] = json!([
                 {"name": "uid", "value": "1"},
@@ -146,9 +187,17 @@ async fn solver(State(site): State<Arc<Site>>, Json(cmd): Json<Value>) -> Json<V
             ]);
         }
         "request.get" => {
-            site.requests.lock().push("listing");
+            let mut requests = site.requests.lock();
+            let first_listing = !requests.contains(&"listing");
+            requests.push("listing");
             assert!(url.contains("/browse.php?"));
             assert_eq!(cmd["cookies"].as_array().unwrap().len(), 2);
+            if site.mode == Mode::FirstListingTimeout && first_listing {
+                return Json(json!({
+                    "status": "error",
+                    "message": "Error solving the challenge. Timeout after 300.0 seconds."
+                }));
+            }
             solution["response"] = json!(AUTHENTICATED);
         }
         _ => return Json(json!({"status": "ok"})),
@@ -191,6 +240,140 @@ async fn start(mode: Mode) -> Arc<Site> {
     site
 }
 
+async fn browser_login(host: &str) -> Result<cf::BrowserPost, cf::BrowserError> {
+    let page = cf::LoginPage {
+        url: format!("https://{host}/login.php"),
+        accepts: |body| body == FORM,
+    };
+    cf::login(
+        page,
+        &format!("https://{host}/takelogin.php"),
+        "username=fixture&password=fixture-password",
+    )
+    .await
+}
+
+fn browser_session(host: &str) -> Value {
+    crab_cloudflare::clearance::sessions_snapshot()
+        .into_iter()
+        .find(|session| session["host"] == host)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn login_timeouts_release_the_session_without_replaying_or_bypassing_backoff() {
+    let _guard = SERIAL.lock().await;
+    for (mode, host) in [
+        (Mode::Timeout, "check-timeout.test"),
+        (Mode::SubmitTimeout, "submit-timeout.test"),
+    ] {
+        let site = start(mode).await;
+        for n in 1..=3 {
+            assert!(matches!(
+                browser_login(host).await,
+                Err(cf::BrowserError::ChallengeTimeout)
+            ));
+            let session = browser_session(host);
+            if n < 3 {
+                assert_eq!(session["consecutiveTimeouts"], n);
+                assert_eq!(session["alive"], true);
+            } else {
+                assert_eq!(session["alive"], false);
+                assert_eq!(session["cleanupPending"], false);
+            }
+        }
+        assert_eq!(stats::hosts()[0].sessions_recycled, 1);
+        assert_eq!(backoff::active()[0].timeout_streak, 3);
+        assert!(matches!(
+            browser_login(host).await,
+            Err(cf::BrowserError::Paused)
+        ));
+        let commands = if mode == Mode::Timeout {
+            vec!["check"]
+        } else {
+            vec!["check", "submit"]
+        };
+        assert_eq!(*site.requests.lock(), commands.repeat(3));
+    }
+}
+
+#[tokio::test]
+async fn a_completed_browser_login_resets_the_session_timeout_count() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::FirstCheckTimeout).await;
+    let host = "login-recovered.test";
+    assert!(matches!(
+        browser_login(host).await,
+        Err(cf::BrowserError::ChallengeTimeout)
+    ));
+    assert_eq!(browser_session(host)["consecutiveTimeouts"], 1);
+    browser_login(host).await.unwrap();
+    assert_eq!(browser_session(host)["consecutiveTimeouts"], 0);
+    assert_eq!(*site.requests.lock(), ["check", "check", "submit"]);
+}
+
+#[tokio::test]
+async fn a_new_session_uses_its_own_timeout_limit_without_resetting_host_backoff() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::Timeout).await;
+    let mut config = (*crab_core::conf()).clone();
+    config.flaresolverr.recycleAfterTimeouts = 2;
+    set_current(config);
+    let host = "custom-limit.test";
+    for _ in 0..3 {
+        assert!(matches!(
+            browser_login(host).await,
+            Err(cf::BrowserError::ChallengeTimeout)
+        ));
+    }
+    let stats = &stats::hosts()[0];
+    assert_eq!(stats.sessions_recycled, 1);
+    assert_eq!(stats.sessions_created, 2);
+    assert_eq!(browser_session(host)["consecutiveTimeouts"], 1);
+    assert_eq!(backoff::active()[0].timeout_streak, 3);
+    assert_eq!(*site.requests.lock(), ["check", "check", "check"]);
+}
+
+#[tokio::test]
+async fn a_panel_check_during_browser_backoff_keeps_the_verification_warning() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::Timeout).await;
+    login_status::register_checker("kinozal", kinozal::login_checker());
+    for _ in 0..2 {
+        assert!(matches!(
+            browser_login("127.0.0.1").await,
+            Err(cf::BrowserError::ChallengeTimeout)
+        ));
+    }
+    let check = || login_status::check("kinozal");
+    assert!(check().await.unwrap().is_err());
+    assert!(login_status::get("kinozal").unwrap().verification_pending);
+    let reason = check().await.unwrap().unwrap_err();
+    assert!(reason.contains("source paused until"), "{reason}");
+    assert!(login_status::get("kinozal").unwrap().verification_pending);
+    assert_eq!(*site.requests.lock(), ["check", "check", "direct", "check"]);
+}
+
+#[tokio::test]
+async fn a_scheduled_listing_clears_a_challenge_warning_using_the_original_cookie() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::FirstListingTimeout).await;
+    let mut config = (*crab_core::conf()).clone();
+    config.flaresolverr.browserTimeoutRetries = 0;
+    set_current(config);
+    kinozal::login_checker()().await.unwrap();
+    assert!(kinozal::login_checker()().await.is_err());
+    assert!(login_status::get("kinozal").unwrap().verification_pending);
+    let result = kinozal::parse(1).await;
+    assert_eq!(result.lines().count(), 25);
+    let status = login_status::get("kinozal").unwrap();
+    assert!(status.ok);
+    assert!(!status.verification_pending);
+    let requests = site.requests.lock();
+    assert_eq!(requests.len(), 29);
+    assert!(requests[3..].iter().all(|&request| request == "listing"));
+}
+
 #[tokio::test]
 async fn login_checks_the_page_before_submitting_and_reuses_the_session() {
     let _guard = SERIAL.lock().await;
@@ -221,6 +404,93 @@ async fn redirect_cookies_work_without_a_second_login_or_a_browser() {
 }
 
 #[tokio::test]
+async fn panel_checks_a_live_session_without_resubmitting_the_password() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::Redirect).await;
+    kinozal::login_checker()().await.unwrap();
+    kinozal::login_checker()().await.unwrap();
+    assert_eq!(*site.requests.lock(), ["direct", "browse"]);
+}
+
+#[tokio::test]
+async fn a_failed_panel_probe_keeps_the_session_for_the_next_check() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::UnavailableListing).await;
+    kinozal::login_checker()().await.unwrap();
+    assert!(kinozal::login_checker()().await.is_err());
+    kinozal::login_checker()().await.unwrap();
+    assert_eq!(*site.requests.lock(), ["direct", "browse", "browse"]);
+}
+
+#[tokio::test]
+async fn the_panel_renews_a_session_only_after_the_site_returns_the_login_form() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::ExpiredSession).await;
+    kinozal::login_checker()().await.unwrap();
+    kinozal::login_checker()().await.unwrap();
+    kinozal::login_checker()().await.unwrap();
+    assert_eq!(
+        *site.requests.lock(),
+        ["direct", "browse", "direct", "browse"]
+    );
+}
+
+#[tokio::test]
+async fn editing_the_password_invalidates_the_session_but_other_settings_do_not() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::Redirect).await;
+    kinozal::login_checker()().await.unwrap();
+    let mut config = (*crab_core::conf()).clone();
+    config.Kinozal.log = !config.Kinozal.log;
+    set_current(config.clone());
+    kinozal::login_checker()().await.unwrap();
+    config.Kinozal.login.p = Some("replacement-fixture-password".into());
+    set_current(config);
+    kinozal::login_checker()().await.unwrap();
+    assert_eq!(*site.requests.lock(), ["direct", "browse", "direct"]);
+}
+
+#[tokio::test]
+async fn a_delayed_login_form_cannot_trigger_a_login_for_a_different_account() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::ConcurrentRenewal).await;
+    kinozal::login_checker()().await.unwrap();
+    let panel = tokio::spawn(kinozal::login_checker()());
+    tokio::time::timeout(std::time::Duration::from_secs(3), site.started.notified())
+        .await
+        .unwrap();
+    let mut config = (*crab_core::conf()).clone();
+    config.Kinozal.login.u = Some("new-account".into());
+    set_current(config);
+    site.release.notify_one();
+    assert!(panel.await.unwrap().is_err());
+    assert_eq!(*site.requests.lock(), ["direct", "browse"]);
+    kinozal::login_checker()().await.unwrap();
+    assert_eq!(*site.requests.lock(), ["direct", "browse", "direct"]);
+}
+
+#[tokio::test]
+async fn a_delayed_panel_response_cannot_drop_a_session_renewed_by_cron() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::ConcurrentRenewal).await;
+    kinozal::login_checker()().await.unwrap();
+    let panel = tokio::spawn(kinozal::login_checker()());
+    tokio::time::timeout(std::time::Duration::from_secs(3), site.started.notified())
+        .await
+        .unwrap();
+    let result = kinozal::parse(1).await;
+    site.release.notify_one();
+    panel.await.unwrap().unwrap();
+    assert_eq!(result.lines().count(), 25);
+    let requests = site.requests.lock();
+    let logins = requests
+        .iter()
+        .filter(|&&request| request == "direct")
+        .count();
+    assert_eq!(logins, 2, "{requests:?}");
+}
+
+#[tokio::test]
 async fn unavailable_pages_do_not_receive_a_form_or_report_a_bad_password() {
     let _guard = SERIAL.lock().await;
     for (mode, reason) in [
@@ -233,7 +503,9 @@ async fn unavailable_pages_do_not_receive_a_form_or_report_a_bad_password() {
         let error = kinozal::login_checker()().await.unwrap_err();
         assert!(error.contains(reason), "{error}");
         assert!(!error.contains("password"));
-        assert_eq!(login_status::get("kinozal").unwrap().error, error);
+        let status = login_status::get("kinozal").unwrap();
+        assert_eq!(status.error, error);
+        assert_eq!(status.verification_pending, mode == Mode::Timeout);
         assert!(kinozal::login_checker()().await.is_err());
         assert_eq!(*site.requests.lock(), ["direct", "check"]);
         assert_eq!(stats::hosts()[0].browser_failed, 1);

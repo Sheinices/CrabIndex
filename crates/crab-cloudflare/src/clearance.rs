@@ -414,31 +414,31 @@ async fn fetch_browser(
 }
 
 fn needs_recycle(v: &View, session: &BrowserSession, message: &str) -> bool {
-    let host = &session.host;
     if is_browser_timeout_message(message) && !is_session_broken_message(message) {
-        let n = {
-            let mut st = session.st.lock();
-            st.consecutive_browser_timeouts += 1;
-            st.consecutive_browser_timeouts
-        };
-        if n < v.recycle_after_timeouts {
-            log::warn(
-                cat::HOST,
-                format!("{host}: FlareSolverr browser timeout ({n}/{}) - сессию оставляем, caller ретраит", v.recycle_after_timeouts),
-            );
-            return false;
-        }
-        log::warn(
-            cat::HOST,
-            format!("{host}: session recycled after {n} browser timeouts"),
-        );
-    } else {
-        log::warn(
-            cat::HOST,
-            format!("{host}: FlareSolverr session recycle - {message}"),
-        );
+        return timeout_needs_recycle(v, session);
     }
+    log::warn(
+        cat::HOST,
+        format!("{}: FlareSolverr session recycle - {message}", session.host),
+    );
     true
+}
+
+fn timeout_needs_recycle(v: &View, session: &BrowserSession) -> bool {
+    let n = {
+        let mut st = session.st.lock();
+        st.consecutive_browser_timeouts += 1;
+        st.consecutive_browser_timeouts
+    };
+    let limit = v.recycle_after_timeouts;
+    log::warn(
+        cat::HOST,
+        format!(
+            "{}: FlareSolverr browser timeout ({n}/{limit})",
+            session.host
+        ),
+    );
+    n >= limit
 }
 
 /// Hold the per-host permit until this renewal finishes, including early exits.
@@ -1039,6 +1039,7 @@ async fn create_session(v: &View, session: &BrowserSession, caller: &Cancellatio
         .unwrap_or(false);
     session.set_alive(ok);
     if ok {
+        session.st.lock().consecutive_browser_timeouts = 0;
         stats::session_created(&session.host);
         log::warn(
             cat::HOST,

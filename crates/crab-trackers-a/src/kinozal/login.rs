@@ -10,13 +10,17 @@ use crab_core::net::{self, cf};
 use crab_core::parsing::parser_log;
 use crab_core::trackers::{self, login_status};
 use crab_core::{conf, rx};
+use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use reqwest::header::SET_COOKIE;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use super::{get_browse_html, parser, source, TRACKER_NAME};
+use super::{get_browse_html, parser, source, BrowseSession, TRACKER_NAME};
 
 pub(super) static LOGIN_SEMAPHORE: Semaphore = Semaphore::const_new(1);
 static COOKIE: Mutex<Option<Session>> = Mutex::new(None);
@@ -24,8 +28,29 @@ static LAST_FAILURE: Mutex<Option<Failure>> = Mutex::new(None);
 
 struct Session {
     host: String,
-    account: String,
-    cookie: String,
+    account: u64,
+    cookie: Arc<str>,
+}
+
+// A process-local cache key lets a password change invalidate the session
+// without keeping another copy of the password or reacting to unrelated edits.
+fn account_key(settings: &TrackerSettings) -> u64 {
+    static KEYS: Lazy<RandomState> = Lazy::new(RandomState::new);
+    KEYS.hash_one((settings.login_u(), settings.login_p()))
+}
+
+/// An old response cannot confirm or renew a different account after hot reload.
+pub(super) fn check_settings(settings: &TrackerSettings) -> Result<(), &'static str> {
+    let c = conf();
+    let active = &c.Kinozal;
+    if settings.host != active.host
+        || settings.cookie_opt() != active.cookie_opt()
+        || settings.login_u() != active.login_u()
+        || settings.login_p() != active.login_p()
+    {
+        return Err("Kinozal login settings changed during request");
+    }
+    Ok(())
 }
 
 struct Failure {
@@ -34,20 +59,29 @@ struct Failure {
     reason: String,
 }
 
-pub(super) fn forget_cookie() {
-    *COOKIE.lock() = None;
+/// A delayed response must not invalidate a newer session, even when the
+/// tracker returned exactly the same cookie bytes after renewal.
+pub(super) fn forget_cookie(used: Option<&Arc<str>>) {
+    let Some(used) = used else {
+        return;
+    };
+    let mut cached = COOKIE.lock();
+    if cached
+        .as_ref()
+        .is_some_and(|s| Arc::ptr_eq(&s.cookie, used))
+    {
+        *cached = None;
+    }
 }
 
-pub(super) fn cookie_header() -> Option<String> {
-    let c = conf();
-    let settings = &c.Kinozal;
+pub(super) fn cookie_header(settings: &TrackerSettings) -> Option<Arc<str>> {
     if let Some(cookie) = settings.cookie_opt() {
-        return Some(cookie.to_owned());
+        return Some(Arc::from(cookie));
     }
     COOKIE
         .lock()
         .as_ref()
-        .filter(|s| s.host == settings.host && s.account == settings.login_u())
+        .filter(|s| s.host == settings.host && s.account == account_key(settings))
         .map(|s| s.cookie.clone())
 }
 
@@ -202,6 +236,9 @@ async fn browser(host: &str, url: &str, form: &Form<'_>) -> Result<String, Strin
     let response = cf::login(page, url, &body).await.map_err(|error| {
         let reason = match error {
             cf::BrowserError::Limited { status, until } => source::pause(url, status, until),
+            cf::BrowserError::Challenge | cf::BrowserError::ChallengeTimeout => {
+                format!("{} ({error})", login_status::SITE_VERIFICATION)
+            }
             _ => format!("browser login: {error}"),
         };
         record_failure(host, reason)
@@ -223,25 +260,21 @@ async fn browser(host: &str, url: &str, form: &Form<'_>) -> Result<String, Strin
 }
 
 pub(super) async fn ensure_logged_in() -> Result<(), String> {
-    if let Some(until) = source::retry_at(&conf().Kinozal.host) {
-        return Err(format!("source paused until {until}"));
-    }
-    if cookie_header().is_some() {
+    let current = conf();
+    source::ensure_ready(&current.Kinozal.host)?;
+    if cookie_header(&current.Kinozal).is_some() {
         return Ok(());
     }
     let _permit = tokio::time::timeout(Duration::from_secs(15), LOGIN_SEMAPHORE.acquire())
         .await
         .map_err(|_| "login already in progress")?
         .expect("login semaphore is never closed");
-    if cookie_header().is_some() {
-        return Ok(());
-    }
-
     let c = conf();
     let settings = &c.Kinozal;
     let host = settings.host.trim_end_matches('/');
-    if let Some(until) = source::retry_at(host) {
-        return Err(format!("source paused until {until}"));
+    source::ensure_ready(host)?;
+    if cookie_header(settings).is_some() {
+        return Ok(());
     }
     if let Some(failure) = LAST_FAILURE.lock().as_ref() {
         if failure.host == host && failure.until > Utc::now() {
@@ -281,10 +314,11 @@ pub(super) async fn ensure_logged_in() -> Result<(), String> {
             (cookie, "TakeLogin OK (browser)")
         }
     };
+    check_settings(settings)?;
     *COOKIE.lock() = Some(Session {
         host: settings.host.clone(),
-        account: settings.login_u().to_owned(),
-        cookie,
+        account: account_key(settings),
+        cookie: cookie.into(),
     });
     *LAST_FAILURE.lock() = None;
     login_status::report(TRACKER_NAME, Ok(()));
@@ -299,26 +333,28 @@ pub(super) async fn login_for_job(ct: &CancellationToken) -> anyhow::Result<()> 
         .map_err(|reason| anyhow::anyhow!("login failed: {reason}"))
 }
 
-/// A configured cookie must actually open an authenticated page.
+/// Check the current session first. A blocked or unavailable listing says
+/// nothing about the validity of the session or the account password.
 pub fn login_checker() -> login_status::Checker {
-    std::sync::Arc::new(|| {
+    Arc::new(|| {
         Box::pin(async {
             let c = conf();
             let host = c.Kinozal.host.trim_end_matches('/');
-            if let Some(until) = source::retry_at(host) {
-                return Err(format!("source paused until {until}"));
+            let session = BrowseSession::new(&c.Kinozal);
+            let Some(cookie) = session.cookie.as_ref() else {
+                return ensure_logged_in().await;
+            };
+            let url = format!("{host}/browse.php?c=45&page=0");
+            let html = get_browse_html(&session, &url, &trackers::app_stopping())
+                .await
+                .map_err(|e| e.to_string())?;
+            if html.as_deref().is_some_and(parser::is_logged_in) {
+                return Ok(());
             }
-            if c.Kinozal.cookie_opt().is_some() {
-                let url = format!("{host}/browse.php?c=45&page=0");
-                let html = get_browse_html(&url, &trackers::app_stopping())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                return match html {
-                    Some(body) if parser::is_logged_in(&body) => Ok(()),
-                    _ => Err("could not verify Kinozal cookie".into()),
-                };
+            if c.Kinozal.cookie_opt().is_some() || !html.as_deref().is_some_and(login_form) {
+                return Err("could not verify Kinozal session".into());
             }
-            forget_cookie();
+            forget_cookie(Some(cookie));
             ensure_logged_in().await
         })
     })
