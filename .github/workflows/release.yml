@@ -30,9 +30,15 @@ jobs:
     name: Web UI, admin panel, docs
     runs-on: ubuntu-latest
     steps:
+      - name: Validate release tag
+        run: |
+          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a release tag like v1.2.3"
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
       - name: Use Node.js 22 for tags predating .nvmrc
         if: hashFiles('.nvmrc') == ''
         run: echo 22 > .nvmrc
@@ -68,15 +74,23 @@ jobs:
           - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v7
+        # Older bump-version.sh scripts expect LF in Cargo.toml, including on Windows.
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
           fetch-depth: 0
 
       - name: Version from tag
         shell: bash
         run: |
-          echo "CRABINDEX_VERSION=${TAG#v}" >> "$GITHUB_ENV"
-          echo "CRABINDEX_GIT_BRANCH=${TAG}" >> "$GITHUB_ENV"
+          {
+            echo "CRABINDEX_VERSION=${TAG#v}"
+            echo "CRABINDEX_GIT_BRANCH=${TAG}"
+            echo "BUNDLE_DIR=dist/crabindex-${TAG#v}-${{ matrix.name }}"
+          } >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -90,11 +104,26 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      # A tag made right after a version bump may carry a Cargo.lock that still lists the old
-      # workspace version; syncing only the workspace members keeps dependencies pinned.
-      - name: Sync workspace versions in Cargo.lock
+      # The updater uses CARGO_PKG_VERSION to select the cffetch image. Apply
+      # the tag to the runner's checkout before compiling, also on manual rebuilds.
+      - name: Prepare workspace and cffetch for the release tag
         shell: bash
-        run: cargo update --workspace
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/bump-version.sh ]]; then
+            bash scripts/bump-version.sh "$CRABINDEX_VERSION"
+          else
+            # Older tags predate the version script and the bundled helper.
+            cargo update --workspace
+          fi
+
+          if [[ -f scripts/package-cffetch.sh ]]; then
+            bash scripts/package-cffetch.sh "$BUNDLE_DIR"
+            if [[ "$(<"$BUNDLE_DIR/tools/cffetch/VERSION")" != "$CRABINDEX_VERSION" ]]; then
+              echo "::error::cffetch version does not match the release tag"
+              exit 1
+            fi
+          fi
 
       - name: Build
         shell: bash
@@ -112,22 +141,14 @@ jobs:
         run: |
           set -euo pipefail
           name="crabindex-${{ matrix.name }}"
-          dir="dist/crabindex-${CRABINDEX_VERSION}-${{ matrix.name }}"
+          dir="$BUNDLE_DIR"
           mkdir -p "$dir/Data"
           ext=""
           [[ "$RUST_TARGET" == *windows* ]] && ext=".exe"
           cp "target/$RUST_TARGET/release/crabindex${ext}" "$dir/"
-          cp -r wwwroot "$dir/wwwroot"
+          cp -R wwwroot "$dir/wwwroot"
           cp Data/example.yaml Data/example.conf Data/crontab Data/run-job.sh "$dir/Data/"
           cp README.md LICENSE "$dir/"
-          # Manual rebuilds of older tags can predate the bundled helper.
-          if [[ -f scripts/package-cffetch.sh ]]; then
-            bash scripts/package-cffetch.sh "$dir"
-            if [[ "$(<"$dir/tools/cffetch/VERSION")" != "$CRABINDEX_VERSION" ]]; then
-              echo "::error::cffetch version does not match the release tag"
-              exit 1
-            fi
-          fi
           if [[ -z "$ext" ]]; then
             cp scripts/install.sh "$dir/install.sh"
             chmod 755 "$dir/install.sh" "$dir/crabindex" "$dir/Data/run-job.sh"
@@ -142,12 +163,12 @@ jobs:
         with:
           name: bundle-${{ matrix.name }}
           path: ${{ env.ASSET }}
+          if-no-files-found: error
           retention-days: 3
 
   publish:
     name: Attach to release
     needs: build
-    if: always() && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -173,7 +194,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
       - uses: actions/download-artifact@v8
         with:
           pattern: bundle-linux-*

@@ -184,7 +184,7 @@ cp Data/example.yaml init.yaml
 
 ### Смена версии
 
-Версия workspace живёт в `Cargo.toml` (`[workspace.package] version`) и дублируется в `Cargo.lock` для каждого крейта. Если поднять её руками и не пересобрать, `cargo … --locked` в CI и в сборке релиза падает с «cannot update the lock file». Поэтому версию меняет скрипт:
+Перед созданием тега обновите версию в исходниках. Скрипт синхронизирует `Cargo.toml`, все пакеты workspace в `Cargo.lock` и `tools/cffetch/VERSION`, затем проверяет `cargo metadata --locked`. Версии сторонних зависимостей сохраняются.
 
 ```bash
 scripts/bump-version.sh 1.2.3          # или: make bump VERSION=1.2.3
@@ -192,8 +192,8 @@ git add Cargo.toml Cargo.lock tools/cffetch/VERSION && git commit -m "v1.2.3"
 git tag v1.2.3 && git push origin main v1.2.3
 ```
 
-Скрипт обновляет `Cargo.toml` и `tools/cffetch/VERSION`, выполняет `cargo update --workspace` и проверяет `cargo metadata --locked`. Сторонние зависимости в `Cargo.lock` остаются прежними. При упаковке версия cffetch должна совпадать с версией в `Cargo.toml` и тегом релиза.
+В GitHub Actions версию задаёт тег. Перед компиляцией workflow запускает тот же скрипт в рабочем каталоге сборки и проверяет версию упакованного cffetch. Так сервер и панель обновления cffetch используют одну версию, даже если в коммите под тегом осталась предыдущая. Сам тег и исходники в репозитории сохраняются. Архивы и образы публикуются после успешной сборки всех пяти платформ.
 
-Версия берётся из тега и видна в баннере, `/version`, админ-панели и Swagger. Пересобрать уже существующий тег можно вручную: Actions → Release → «Run workflow» с указанием тега.
+Чтобы пересобрать существующий релиз после исправления workflow, откройте **Actions → Release → Run workflow**, выберите ветку `main` и укажите исходный тег релиза в поле `tag`. Кнопка **Re-run jobs** повторяет запуск с прежней ревизией workflow.
 
 На каждый push в `main` и pull request `.github/workflows/ci.yml` запускает тесты Rust, сайта и админ-панели, сборку документации и shellcheck скриптов.
