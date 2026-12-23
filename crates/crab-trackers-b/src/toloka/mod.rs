@@ -249,18 +249,17 @@ async fn update_map(session: Arc<Session>, ct: CancellationToken) -> anyhow::Res
 }
 
 async fn h_update_tasks_parse() -> (StatusCode, String) {
-    if trackers::is_tracker_disabled(TRACKER_NAME) {
-        return (StatusCode::OK, trackers::DISABLED_RESULT.into());
+    if let Some(reason) = trackers::archive_skip(&Starter) {
+        return (StatusCode::OK, reason.into());
     }
     let session = match session::get(false, &trackers::app_stopping()).await {
         Ok(session) => session,
         Err(error) => return unavailable(error),
     };
-    let body = trackers::run_update_tasks_parse_in_background(
-        TRACKER_NAME,
-        &UPDATE_TASKS_WORK,
-        move |ct| update_map(session, ct),
-    );
+    let body =
+        trackers::run_update_tasks_parse_in_background(&Starter, &UPDATE_TASKS_WORK, move |ct| {
+            update_map(session, ct)
+        });
     (StatusCode::OK, body)
 }
 
@@ -269,28 +268,24 @@ pub async fn update_tasks_parse() -> String {
 }
 
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(
-        TRACKER_NAME,
-        &PARSE_ALL_TASK_WORK,
-        |ct| async move {
-            session::get(false, &ct).await?;
-            flat::flat_parse_all(
-                TRACKER_NAME,
-                &TASK_PARSE,
-                TASK_PARSE_PATH,
-                &PARSE_LOCK,
-                || conf().Toloka.parse_delay(),
-                ct,
-                parse_page,
-            )
-            .await
-        },
-    )
+    trackers::run_parse_all_task_in_background(&Starter, &PARSE_ALL_TASK_WORK, |ct| async move {
+        session::get(false, &ct).await?;
+        flat::flat_parse_all(
+            TRACKER_NAME,
+            &TASK_PARSE,
+            TASK_PARSE_PATH,
+            &PARSE_LOCK,
+            || conf().Toloka.parse_delay(),
+            ct,
+            parse_page,
+        )
+        .await
+    })
 }
 
 async fn h_parse_all_task() -> (StatusCode, String) {
-    if trackers::is_tracker_disabled(TRACKER_NAME) {
-        return (StatusCode::OK, trackers::DISABLED_RESULT.into());
+    if let Some(reason) = trackers::archive_skip(&Starter) {
+        return (StatusCode::OK, reason.into());
     }
     match session::get(false, &trackers::app_stopping()).await {
         Ok(_) => (StatusCode::OK, parse_all_task()),
@@ -299,7 +294,7 @@ async fn h_parse_all_task() -> (StatusCode, String) {
 }
 
 async fn latest_response(pages: i32) -> (StatusCode, String) {
-    flat::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || async {
+    flat::run_latest_response(&Starter, &PARSE_LATEST_LOCK, || async {
         if pages > 0 {
             if let Err(error) = session::get(false, &trackers::app_stopping()).await {
                 return unavailable(error);

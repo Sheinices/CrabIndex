@@ -451,6 +451,10 @@ mod tests {
 
     #[test]
     fn prepare_rejects_invalid() {
+        for field in ["invalid address", "127.0.0.1:9117"] {
+            let error = prepare(&json!({"listenip": field})).unwrap_err();
+            assert!(error.starts_with("listenip:"), "{error}");
+        }
         assert_eq!(
             prepare(&json!({"tracksmod": 5})).unwrap_err(),
             "tracksmod: допустимы только 0 или 1"

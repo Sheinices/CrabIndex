@@ -175,6 +175,7 @@ curl -b jar -X POST "$BASE/api/config/validate" \
 
 | Поле | Допустимые значения |
 | --- | --- |
+| `listenip` | `any`, пустая строка или IP-адрес без порта |
 | `listenport` | Целое число от 1 до 65535 |
 | `tracksmod` | `0` или `1` |
 | `timeSync`, `maxreadfile`, `tracksatempt` | Целое число от 1 |
@@ -188,7 +189,7 @@ curl -b jar -X POST "$BASE/api/config/validate" \
 | `trustedProxies` | IP-адреса и подсети CIDR |
 | `clientIpHeader` | `xff`, `x-real-ip` или `cloudflare`. См. [Обратный прокси](../deployment/reverse-proxy.md) |
 
-Предупреждения выдаются для неизвестных slug в `synctrackers` и `disable_trackers`, некорректных URL в `tsuri`, `listenip`, который не равен `any` и не является IP-адресом, `fdbPathLevels` вне диапазона 1-4 и пустого `admin.token` (панель будет недоступна до перезапуска, при котором токен сгенерируется).
+Предупреждения выдаются для неизвестных slug в `synctrackers` и `disable_trackers`, некорректных URL в `tsuri`, `fdbPathLevels` вне диапазона 1-4 и пустого `admin.token` (панель будет недоступна до перезапуска, при котором токен сгенерируется).
 
 ## POST config/diff
 

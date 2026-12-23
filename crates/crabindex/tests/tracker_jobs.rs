@@ -102,11 +102,15 @@ async fn disabled_cron_and_resume_leave_queues_intact_and_clear_old_alerts() {
     static JOB: trackers::WorkFlag = trackers::WorkFlag::new();
     let stopped = Arc::new(Notify::new());
     let signal = stopped.clone();
-    trackers::run_parse_all_task_in_background("toloka", &JOB, move |ct| async move {
-        ct.cancelled().await;
-        signal.notify_one();
-        Ok(())
-    });
+    trackers::run_parse_all_task_in_background(
+        &crab_trackers_b::toloka::Starter,
+        &JOB,
+        move |ct| async move {
+            ct.cancelled().await;
+            signal.notify_one();
+            Ok(())
+        },
+    );
     let mut config = AppOptions::default();
     config.disable_trackers = TRACKER_SLUGS
         .iter()
@@ -761,7 +765,10 @@ async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
     pending.parseAllFailCount = 2;
     tasks.insert("32".into(), vec![skipped, pending]);
     cycle::write_json_atomic(&path, &tasks).unwrap();
-    cycle::save_state(&cycle::cycle_path_for_tracker("anibelka"), &legacy);
+    let cycle_path = cycle::cycle_path_for_tracker("anibelka");
+    cycle::save_state(&cycle_path, &legacy);
+    let initial_map = std::fs::read(&path).unwrap();
+    let initial_cycle = std::fs::read(&cycle_path).unwrap();
     assert_eq!(cycle::read_cycle_progress("anibelka").1, 2);
 
     let (status, body) = cron(&api, "anibelka/parse").await;
@@ -773,16 +780,20 @@ async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
     assert!(saved.contains("503") && !saved.contains("private-database"));
     assert_eq!(cron(&api, "anibelka/parselatest").await.0, 503);
     for job in ["anibelka/parsealltask", "anibelka/updatetasksparse"] {
-        assert_eq!(cron(&api, job).await.0, 200);
-        wait_for_jobs().await;
+        assert_eq!(cron(&api, job).await, (200, "paused".into()));
     }
+    let resume = crab_ops::maintenance::resume::resume_with(vec![Arc::new(
+        crab_trackers_d::anibelka::Starter,
+    )])
+    .await;
+    assert_eq!(resume["started"], 0);
+    assert_eq!(resume["jobs"][0]["result"], "paused");
+    assert_eq!(resume["jobs"][0]["pending"], 2);
+    assert!(trackers::get_active_jobs().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), initial_map);
+    assert_eq!(std::fs::read(&cycle_path).unwrap(), initial_cycle);
     assert_eq!(listings.load(SeqCst), 1);
     assert_eq!(parse_status::snapshot()["anibelka"].consecutive_failures, 1);
-    let queue: TaskMap = trackers::read_json_file(&path).unwrap();
-    assert!(queue["32"].iter().all(|s| s.parseAllFailCount == 0));
-    let (active, pending, _) = cycle::read_cycle_progress("anibelka");
-    assert_eq!(pending, 2);
-    assert!(active.unwrap().ConfirmedPagesOnly);
 
     mode.store(1, SeqCst);
     let wait = (pause.until - chrono::Utc::now())
@@ -791,7 +802,12 @@ async fn anibelka_shares_source_pauses_and_resumes_the_unfinished_page() {
     tokio::time::sleep(wait + Duration::from_millis(10)).await;
     let latest = "anibelka/parselatest?pages=1";
     assert_eq!(cron(&api, latest).await.0, 503);
-    assert_eq!(cycle::read_cycle_progress("anibelka").1, 2);
+    // Migration belongs to the first admitted crawl, even if a download fails.
+    let queue: TaskMap = trackers::read_json_file(&path).unwrap();
+    assert!(queue["32"].iter().all(|s| s.parseAllFailCount == 0));
+    let (active, pending, _) = cycle::read_cycle_progress("anibelka");
+    assert_eq!(pending, 2);
+    assert!(active.unwrap().ConfirmedPagesOnly);
     assert_eq!(cron(&api, latest).await.0, 200);
     assert_eq!(downloads.load(SeqCst), 3);
     assert_eq!(cycle::read_cycle_progress("anibelka").1, 1);

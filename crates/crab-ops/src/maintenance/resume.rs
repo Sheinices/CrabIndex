@@ -3,8 +3,8 @@
 
 //! Continue incomplete ParseAll cycles (after restart / deploy).
 //!
-//! A tracker is kicked only when its cycle file exists and still has pending pages;
-//! a running ParseAllTask reports `work`, nothing to do reports `idle`.
+//! Resume pending pages only when the source is ready. Merely checking the
+//! deadline must not claim a browser probe, start a worker or rotate a cycle.
 
 use chrono::{DateTime, Utc};
 use crab_core::log::{self, cat};
@@ -33,12 +33,37 @@ pub struct ParseAllResumeSnapshot {
         skip_serializing_if = "Option::is_none"
     )]
     pub cycleStartedAtUtc: Option<DateTime<Utc>>,
+    #[serde(
+        with = "crab_core::time::net_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub retryAtUtc: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pagesCompleted: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pagesTotal: Option<i64>,
     #[serde(flatten)]
     pub outcomes: Option<trackers::PageCounts>,
+}
+
+impl ParseAllResumeSnapshot {
+    fn has_pending_cycle(&self) -> bool {
+        self.pending > 0 && self.cycleId.as_deref().is_some_and(|id| !id.is_empty())
+    }
+
+    fn skip_reason(&self) -> Option<&'static str> {
+        if self.disabled {
+            Some(trackers::DISABLED_RESULT)
+        } else if self.running {
+            Some(trackers::WORK_RESULT)
+        } else if !self.has_pending_cycle() {
+            Some(trackers::IDLE_RESULT)
+        } else if self.retryAtUtc.is_some() {
+            Some(trackers::PAUSED_RESULT)
+        } else {
+            None
+        }
+    }
 }
 
 fn sorted(mut starters: Vec<Arc<dyn ParseAllStarter>>) -> Vec<Arc<dyn ParseAllStarter>> {
@@ -61,15 +86,26 @@ pub fn describe(tracker: &str) -> ParseAllResumeSnapshot {
         pending,
         mapCount: map_count,
         cycleStartedAtUtc: c.as_ref().map(|c| c.StartedAtUtc),
+        retryAtUtc: None,
         pagesCompleted: job.as_ref().map(|j| j.pages_completed),
         pagesTotal: job.as_ref().map(|j| j.pages_total),
     }
 }
 
+fn describe_starter(starter: &dyn ParseAllStarter) -> ParseAllResumeSnapshot {
+    let mut snap = describe(starter.tracker_name());
+    if !snap.disabled && !snap.running && snap.has_pending_cycle() {
+        snap.retryAtUtc = starter
+            .archive_retry_at()
+            .filter(|until| *until > Utc::now());
+    }
+    snap
+}
+
 pub fn status_with(starters: Vec<Arc<dyn ParseAllStarter>>) -> Vec<ParseAllResumeSnapshot> {
     sorted(starters)
         .iter()
-        .map(|s| describe(s.tracker_name()))
+        .map(|s| describe_starter(s.as_ref()))
         .collect()
 }
 
@@ -83,25 +119,9 @@ pub async fn resume_with(starters: Vec<Arc<dyn ParseAllStarter>>) -> Value {
     let mut started = 0;
     for starter in sorted(starters) {
         let name = starter.tracker_name();
-        let mut snap = describe(name);
-        if snap.disabled {
-            snap.result = Some(trackers::DISABLED_RESULT.into());
-            items.push(snap);
-            continue;
-        }
-        if snap.running {
-            snap.result = Some(trackers::WORK_RESULT.into());
-            items.push(snap);
-            continue;
-        }
-        if snap
-            .cycleId
-            .as_deref()
-            .map(|s| s.is_empty())
-            .unwrap_or(true)
-            || snap.pending <= 0
-        {
-            snap.result = Some(trackers::IDLE_RESULT.into());
+        let mut snap = describe_starter(starter.as_ref());
+        if let Some(reason) = snap.skip_reason() {
+            snap.result = Some(reason.into());
             items.push(snap);
             continue;
         }

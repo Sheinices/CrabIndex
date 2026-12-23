@@ -338,6 +338,57 @@ async fn browser_timeouts_recycle_session_after_threshold() {
 }
 
 #[tokio::test]
+async fn timeout_limit_takes_priority_over_remaining_same_session_retries() {
+    let _s = SERIAL.lock().await;
+    let (fs, cf) = start().await;
+    configure(&fs, &cf, false, "");
+    let mut config = (*crab_core::conf()).clone();
+    config.flaresolverr.browserTimeoutRetries = 1;
+    config.flaresolverr.recycleAfterTimeouts = 1;
+    set_current(config);
+    set_modes(FsMode::BrowserTimeout, CfMode::Error);
+
+    assert!(fetch_async("https://limit.test/a", None, None, &[])
+        .await
+        .is_none());
+    assert_eq!(
+        fs_calls(),
+        [
+            "sessions.create:crabindex-limit_test",
+            "request.get:crabindex-limit_test",
+            "sessions.destroy:crabindex-limit_test",
+            "sessions.create:crabindex-limit_test",
+            "request.get:crabindex-limit_test",
+            "sessions.destroy:crabindex-limit_test",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_missing_topic_interrupts_a_browser_timeout_streak() {
+    let _s = SERIAL.lock().await;
+    let (fs, cf) = start().await;
+    configure(&fs, &cf, false, "");
+    let url = "https://interrupted.test/a";
+    for mode in [
+        FsMode::BrowserTimeout,
+        FsMode::TopicMissing,
+        FsMode::BrowserTimeout,
+    ] {
+        set_modes(mode, CfMode::Error);
+        assert!(fetch_async(url, None, None, &[]).await.is_none());
+    }
+
+    let session = crab_cloudflare::clearance::sessions_snapshot()
+        .into_iter()
+        .find(|s| s["host"] == "interrupted.test")
+        .unwrap();
+    assert_eq!(session["consecutiveTimeouts"], 1);
+    assert_eq!(session["alive"], true);
+    assert_eq!(fs_calls().len(), 4);
+}
+
+#[tokio::test]
 async fn interstitial_solution_is_page_failure() {
     let _s = SERIAL.lock().await;
     let (fs, cf) = start().await;

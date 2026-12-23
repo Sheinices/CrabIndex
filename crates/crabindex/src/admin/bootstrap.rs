@@ -107,8 +107,8 @@ pub fn bootstrap_file(path: &str, env_path: Option<&str>) -> Result<Option<Gener
 
 /// Startup hook: generate missing values into the active config file (or `init.yaml`),
 /// reload it and log the entry URL + devkey once.
-pub fn run_startup() {
-    let c = crab_core::conf();
+pub fn run_startup() -> Result<(), String> {
+    let c = config::try_conf()?;
     let has_devkey = c
         .devkey
         .as_deref()
@@ -125,7 +125,7 @@ pub fn run_startup() {
                 ),
             );
         }
-        return;
+        return Ok(());
     }
     let path = config::get_config_source()
         .map(|(p, _)| p)
@@ -133,32 +133,23 @@ pub fn run_startup() {
     let env = std::env::var(ADMIN_PATH_ENV)
         .ok()
         .filter(|v| !v.trim().is_empty());
-    match bootstrap_file(&path, env.as_deref()) {
-        Ok(Some(_)) => {
-            if let Err(e) = config::reload_from_disk(&path) {
-                log::error(
-                    "admin",
-                    format!("{path}: reload after bootstrap failed: {e}"),
-                );
-                return;
-            }
-            let c = crab_core::conf();
-            log::warn(
-                "admin",
-                format!("generated admin credentials in {path} (run `crabindex admin` to display)"),
-            );
-            // Print generated credentials to stderr only (visible in docker logs / journalctl),
-            // never persist plaintext secrets into Data/log/app.log.
-            for line in credential_lines(&c) {
-                eprintln!("admin: {line}");
-            }
-        }
-        Ok(None) => {}
-        Err(e) => log::error(
+    let generated = bootstrap_file(&path, env.as_deref())
+        .map_err(|error| format!("{path}: cannot prepare admin credentials: {error}"))?;
+    config::reload_from_disk(&path)
+        .map_err(|error| format!("{path}: reload after bootstrap failed: {error}"))?;
+    if generated.is_some() {
+        let c = crab_core::conf();
+        log::warn(
             "admin",
-            format!("{path}: cannot write admin credentials: {e}"),
-        ),
+            format!("generated admin credentials in {path} (run `crabindex admin` to display)"),
+        );
+        // Print generated credentials to stderr only (visible in docker logs / journalctl),
+        // never persist plaintext secrets into Data/log/app.log.
+        for line in credential_lines(&c) {
+            eprintln!("admin: {line}");
+        }
     }
+    Ok(())
 }
 
 /// Address shown in the entry URL: the configured listen IP, else the primary local IP

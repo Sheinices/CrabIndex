@@ -108,10 +108,11 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     crab_core::ensure_data_dirs();
-    // load config so the FileDB path layout (fdbPathLevels) is right; initialising via
-    // refresh_if_changed first avoids re-entering conf() while its first load logs the config
-    crab_core::config::refresh_if_changed(None);
-    let _ = crab_core::conf();
+    // Maintenance must use the installation's FileDB layout (fdbPathLevels).
+    if let Err(error) = crab_core::config::try_conf() {
+        log::error(cat::CONFIG, format!("[fatal] {error}"));
+        return 1;
+    }
 
     let ct = CancellationToken::new();
     {

@@ -97,20 +97,41 @@ async fn timeout_streak_stops_retries_and_pauses_only_one_host() {
     let _serial = SERIAL.lock().await;
     let solver = start().await;
     solver.release.notify_one();
+    let url = "https://stalled.test/timeout";
+    let session = || {
+        clearance::sessions_snapshot()
+            .into_iter()
+            .find(|s| s["host"] == "stalled.test")
+            .unwrap()
+    };
 
-    assert!(get(SLOW).await.is_none());
+    assert!(get(url).await.is_none());
     assert!(backoff::active().is_empty(), "one request and its retry");
-    assert!(get(SLOW).await.is_none());
+    assert_eq!(session()["consecutiveTimeouts"], 2);
+    assert_eq!(solver.sessions.lock().len(), 1);
+    assert!(get(url).await.is_none());
     let pauses = backoff::active();
     assert_eq!(pauses.len(), 1);
-    assert_eq!(pauses[0].host, "slow.test");
+    assert_eq!(pauses[0].host, "stalled.test");
     assert_eq!(pauses[0].window_requests, 3);
     assert_eq!(pauses[0].timeout_streak, 3);
-    assert!(cf::retry_at(SLOW).is_some());
-    assert!(get(SLOW).await.is_none());
-    assert!(clearance::post_form_async(SLOW, "a=b").await.is_none());
+    assert!(cf::retry_at(url).is_some());
+    assert!(get(url).await.is_none());
+    assert!(clearance::post_form_async(url, "a=b").await.is_none());
+    let closed = session();
+    assert_eq!(closed["consecutiveTimeouts"], 3);
+    assert_eq!(closed["alive"], false);
+    assert_eq!(closed["cleanupPending"], false);
+    assert!(solver.sessions.lock().is_empty());
+    let stats = crab_cloudflare::stats::hosts()
+        .into_iter()
+        .find(|h| h.host == "stalled.test")
+        .unwrap();
+    assert_eq!(stats.browser_timeouts, 3);
+    assert_eq!(stats.sessions_created, 1);
+    assert_eq!(stats.sessions_recycled, 1);
     assert_eq!(get(OTHER).await.as_deref(), Some("page"));
-    assert_eq!(solver.pages.lock().as_slice(), [SLOW, SLOW, SLOW, OTHER]);
+    assert_eq!(solver.pages.lock().as_slice(), [url, url, url, OTHER]);
 }
 
 #[tokio::test]
@@ -277,6 +298,38 @@ async fn a_cancelled_post_is_not_submitted_again_after_a_session_error() {
     assert!(login.await.unwrap_err().is_cancelled());
     solver.release.notify_one();
     assert!(get(OTHER).await.is_some());
+    assert_eq!(solver.pages.lock().as_slice(), [url, OTHER]);
+}
+
+#[tokio::test]
+async fn cancelled_get_at_timeout_limit_leaves_cleanup_to_the_idle_worker() {
+    let _serial = SERIAL.lock().await;
+    let solver = start().await;
+    let mut config = (*crab_core::conf()).clone();
+    config.flaresolverr.recycleAfterTimeouts = 1;
+    set_current(config);
+    let url = "https://abandoned.test/timeout";
+    let request = tokio::spawn(get(url));
+    timeout(Duration::from_secs(3), solver.started.notified())
+        .await
+        .unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    solver.release.notify_one();
+
+    // The next host takes the solver gate only after the cancelled GET settles.
+    assert_eq!(get(OTHER).await.as_deref(), Some("page"));
+    let session = clearance::sessions_snapshot()
+        .into_iter()
+        .find(|s| s["host"] == "abandoned.test")
+        .unwrap();
+    assert_eq!(session["consecutiveTimeouts"], 1);
+    assert_eq!(session["alive"], false);
+    assert_eq!(session["cleanupPending"], true);
+    assert_eq!(solver.sessions.lock().len(), 2);
+
+    clearance::close_if_idle().await;
+    assert_eq!(solver.sessions.lock().as_slice(), ["crabindex-other_test"]);
     assert_eq!(solver.pages.lock().as_slice(), [url, OTHER]);
 }
 

@@ -38,6 +38,16 @@ pub const BUILTIN_BLOCKED_DOMAINS: &[&str] = &[
     "netcraft.com",
     "lampa-alex.ru",
     "jac.red",
+    "aicrawler.store",
+    "lampa.app",
+    "voyeur-house.tv",
+    "maxvol.pro",
+    "pages.dev",
+    "duckdns.org",
+    "crazedns.ru",
+    "sslip.io",
+    "cobold.media",
+    "lampa.vip",
     // FreeDNS-style shared zone: only this site and its subdomains, never all of qzz.io
     "my.lampa.qzz.io",
     // FreeDNS shared zone: only this site and its subdomains, never all of mooo.com
@@ -144,9 +154,11 @@ mod tests {
 
     #[test]
     fn builtin_list_is_lowercase_and_valid() {
-        assert_eq!(BUILTIN_BLOCKED_DOMAINS.len(), 34);
+        assert_eq!(BUILTIN_BLOCKED_DOMAINS.len(), 44);
+        let mut unique = std::collections::HashSet::new();
         for d in BUILTIN_BLOCKED_DOMAINS {
             assert_eq!(parse_rule(d).as_deref(), Ok(*d));
+            assert!(unique.insert(*d), "duplicate domain: {d}");
         }
     }
 
@@ -157,9 +169,21 @@ mod tests {
             "lmp.pp.ua",
             "cinema.msxplayer.ru",
             "lampa.run",
+            "aicrawler.store",
+            "lampa.app",
+            "voyeur-house.tv",
+            "maxvol.pro",
+            "pages.dev",
+            "duckdns.org",
+            "crazedns.ru",
+            "sslip.io",
+            "cobold.media",
+            "lampa.vip",
         ] {
             assert_eq!(builtin_blocked(site), Some(site));
             assert_eq!(builtin_blocked(&format!("app.{site}")), Some(site));
+            assert_eq!(builtin_blocked(&format!("not{site}")), None, "{site}");
+            assert_eq!(builtin_blocked(&format!("{site}.example")), None, "{site}");
         }
 
         for host in [
@@ -169,7 +193,6 @@ mod tests {
             "other.pp.ua",
             "msxplayer.ru",
             "other.msxplayer.ru",
-            "notlampa.run",
         ] {
             assert_eq!(builtin_blocked(host), None, "{host}");
         }

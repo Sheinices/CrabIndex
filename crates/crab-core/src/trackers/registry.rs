@@ -4,6 +4,7 @@
 //! ParseAll starters (trackers with a resumable ParseAllTask cycle).
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -12,7 +13,15 @@ use std::sync::Arc;
 pub trait ParseAllStarter: Send + Sync {
     /// Tracker slug (lowercase), e.g. "rutor".
     fn tracker_name(&self) -> &'static str;
-    /// Kick ParseAllTask (returns ok / work / disabled immediately).
+
+    /// Read the listing deadline without consuming a browser probe. Trackers
+    /// with their own source limits or a different request host override it.
+    fn archive_retry_at(&self) -> Option<DateTime<Utc>> {
+        let host = crate::conf().tracker(self.tracker_name())?.rq_host();
+        crate::net::cf::retry_at(&host)
+    }
+
+    /// Kick ParseAllTask (returns ok / work / disabled / paused immediately).
     async fn parse_all_task(&self) -> String;
 }
 

@@ -17,6 +17,7 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::Router;
+use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -75,13 +76,13 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
 }
 
 pub fn update_tasks_parse() -> String {
-    trackers::run_update_tasks_parse_in_background(TRACKER, &UPDATE_TASKS_WORK, |ct| async move {
+    trackers::run_update_tasks_parse_in_background(&Starter, &UPDATE_TASKS_WORK, |ct| async move {
         rebuild_tasks(&ct).await
     })
 }
 
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(TRACKER, &PARSE_ALL_TASK_WORK, |ct| async move {
+    trackers::run_parse_all_task_in_background(&Starter, &PARSE_ALL_TASK_WORK, |ct| async move {
         if TASK_PARSE.lock().is_empty() {
             rebuild_tasks(&ct).await?;
         }
@@ -103,7 +104,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn latest_response(pages: i32) -> (StatusCode, String) {
-    flat::run_latest_response(TRACKER, &PARSE_LATEST_LOCK, || async {
+    flat::run_latest_response(&Starter, &PARSE_LATEST_LOCK, || async {
         if TASK_PARSE.lock().is_empty() {
             if let Err(error) = rebuild_tasks(&trackers::app_stopping()).await {
                 parser_log::write(TRACKER, format!("ParseLatest: {error}"));
@@ -278,6 +279,13 @@ impl ParseAllStarter for Starter {
     fn tracker_name(&self) -> &'static str {
         TRACKER
     }
+
+    fn archive_retry_at(&self) -> Option<DateTime<Utc>> {
+        let host = conf().Anibelka.rq_host();
+        let refused = last_refusal(&host).map(|pause| pause.until);
+        refused.max(crab_core::net::cf::retry_at(&host))
+    }
+
     async fn parse_all_task(&self) -> String {
         parse_all_task()
     }

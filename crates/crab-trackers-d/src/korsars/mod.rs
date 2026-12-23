@@ -296,7 +296,7 @@ pub async fn parse(page: i32) -> String {
 
 /// Refresh the forum → pages map from each forum's first listing page (background).
 pub fn update_tasks_parse() -> String {
-    trackers::run_update_tasks_parse_in_background(TRACKER, &UPDATE_TASKS_WORK, |ct| async move {
+    trackers::run_update_tasks_parse_in_background(&Starter, &UPDATE_TASKS_WORK, |ct| async move {
         let rq_host = request_host();
         if util::is_blank(&rq_host) {
             parser_log::write(TRACKER, CONFIG_MISSING);
@@ -344,7 +344,7 @@ pub fn update_tasks_parse() -> String {
 
 /// Resumable full crawl of every mapped page (background).
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(TRACKER, &PARSE_ALL_TASK_WORK, |ct| async move {
+    trackers::run_parse_all_task_in_background(&Starter, &PARSE_ALL_TASK_WORK, |ct| async move {
         let rq_host = request_host();
         let canon_host = canonical_host();
         if util::is_blank(&rq_host) || util::is_blank(&canon_host) {
@@ -422,7 +422,7 @@ async fn run_parse_all(
 
 /// Cheap daily pass: first `pages` pages of every category (from the task map).
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER, &PARSE_LATEST_LOCK, || async move {
+    trackers::run_parse_latest(&Starter, &PARSE_LATEST_LOCK, || async move {
         let rq_host = request_host();
         let canon_host = canonical_host();
         if util::is_blank(&rq_host) || util::is_blank(&canon_host) {

@@ -205,12 +205,17 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let hourly = format!("{api}/cron/rutracker/parse?cat=842");
     let latest = format!("{api}/cron/rutracker/parselatest?pages=1");
+    let path = cycle::task_parse_path_for_tracker(TRACKER);
+    let queue = std::fs::read(&path).unwrap();
     assert_eq!(client.get(latest).send().await.unwrap().status(), 503);
     assert_eq!(
         parse_status::snapshot()[TRACKER].consecutive_failures,
         failures
     );
-    rutracker::parse_all_task(None, 0);
+    assert_eq!(rutracker::parse_all_task(None, 0), "paused");
+    assert_eq!(rutracker::update_tasks_parse(None), "paused");
+    assert!(trackers::get_active_jobs().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), queue);
     assert_eq!(client.get(&hourly).send().await.unwrap().status(), 200);
     assert_eq!(source.listings.lock().unwrap().len(), before);
     assert_eq!(slots()["842"][0].parseAllFailCount, 4);
@@ -218,6 +223,7 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
 
     source.topics_ready.store(true, SeqCst);
     source.paused.store(false, SeqCst);
+    assert_eq!(rutracker::parse_all_task(None, 0), "ok");
     wait_for_archive().await;
     assert_eq!(source.listings.lock().unwrap().len(), before + 1);
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 0);
@@ -346,7 +352,12 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     assert_eq!(fdb::open_read(key, false, false)[url].sizeName, "9 GB");
 
     source.limit_topic.store(false, SeqCst);
-    rutracker::parse_all_task(None, 0);
+    let until = cf::retry_at(&upstream).unwrap();
+    assert_eq!(rutracker::parse_all_task(None, 0), "paused");
+    assert!(trackers::get_active_jobs().is_empty());
+    let wait = (until - Utc::now()).to_std().unwrap_or_default();
+    tokio::time::sleep(wait + Duration::from_millis(10)).await;
+    assert_eq!(rutracker::parse_all_task(None, 0), "ok");
     wait_for_archive().await;
     assert_eq!(source.topic_reads.load(SeqCst), before + 2);
     assert!(slots()["842"][0].parseAllDeferredAt.is_none());

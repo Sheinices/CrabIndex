@@ -111,6 +111,7 @@ export default {
     'Карт задач пока нет, поэтому везде нули. Их составляет UpdateTasksParse раз в сутки ночью (с 02:05 до 03:20 по UTC), после этого утром начинаются обходы ParseAll. Если не хотите ждать, запустите UpdateTasksParse у нужного трекера на странице «Трекеры».',
   job_running: 'идёт',
   job_paused: 'приостановлен',
+  job_paused_until: 'пауза до {time}',
   job_no_cycle: 'нет цикла',
 
   // Update page

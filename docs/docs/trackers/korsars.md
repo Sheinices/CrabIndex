@@ -68,9 +68,9 @@ Korsars:
 | Маршрут | Параметры | Ответ | Описание |
 | --- | --- | --- | --- |
 | `/cron/korsars/parse` | `page` (по умолчанию `0`) - номер страницы с нуля | текстовый лог `раздел - страница`, `work`, `login failed`, `config missing` | Синхронно обходит одну страницу каждого из 24 разделов |
-| `/cron/korsars/UpdateTasksParse` | нет | `ok` / `work` / `disabled` сразу | В фоне обновляет карту страниц по пейджерам разделов |
-| `/cron/korsars/ParseAllTask` | нет | `ok` / `work` / `disabled` сразу | В фоне обходит все страницы карты в рамках цикла |
-| `/cron/korsars/ParseLatest` | `pages` (по умолчанию `5`, ≤ 0 → 5) | лог обойдённых страниц или `ok`, `work`, `login failed` | Первые `pages` страниц каждого раздела |
+| `/cron/korsars/UpdateTasksParse` | нет | `ok`, `work`, `paused` или `disabled` | В фоне обновляет карту страниц по пейджерам разделов |
+| `/cron/korsars/ParseAllTask` | нет | `ok`, `work`, `paused` или `disabled` | В фоне обходит все страницы карты в рамках цикла |
+| `/cron/korsars/ParseLatest` | `pages` (по умолчанию `5`, ≤ 0 → 5) | Лог обхода, `ok`, `work`, `paused` или `disabled`. При ошибке входа `login failed` | Первые `pages` страниц каждого раздела |
 
 Поведение фоновых задач:
 

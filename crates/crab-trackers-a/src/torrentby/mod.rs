@@ -131,66 +131,58 @@ async fn discover_last_page(
 }
 
 pub fn update_tasks_parse() -> String {
-    trackers::run_update_tasks_parse_in_background(
-        TRACKER_NAME,
-        &UPDATE_TASKS_WORK,
-        |ct| async move {
-            let host = conf().TorrentBy.rq_host().trim_end_matches('/').to_string();
-            for cat in categories::ids() {
-                trackers::check(&ct)?;
-                let (last, claimed, ok) = discover_last_page(&host, cat, &ct).await?;
-                if !ok {
-                    parser_log::write(
-                        TRACKER_NAME,
-                        format!("UpdateTasksParse cat={cat}: empty response"),
-                    );
-                    continue;
-                }
-
-                let mut g = TASK_PARSE.lock();
-                let val = g.entry(cat.to_string()).or_default();
-                for page in 0..=last {
-                    if !val.iter().any(|i| i.page == page) {
-                        val.push(TaskParse::new(page));
-                    }
-                }
-                let pruned = pagination::prune_pages_beyond_max(val, last);
-                val.sort_by_key(|x| x.page);
-                let mut msg = format!(
-                    "UpdateTasksParse cat={cat}: maxPage={last}, total={}",
-                    val.len()
+    trackers::run_update_tasks_parse_in_background(&Starter, &UPDATE_TASKS_WORK, |ct| async move {
+        let host = conf().TorrentBy.rq_host().trim_end_matches('/').to_string();
+        for cat in categories::ids() {
+            trackers::check(&ct)?;
+            let (last, claimed, ok) = discover_last_page(&host, cat, &ct).await?;
+            if !ok {
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!("UpdateTasksParse cat={cat}: empty response"),
                 );
-                if pruned > 0 {
-                    msg.push_str(&format!(", pruned={pruned}"));
-                }
-                if claimed > last {
-                    msg.push_str(&format!(", pagerWas={claimed}"));
-                }
-                parser_log::write(TRACKER_NAME, msg);
+                continue;
             }
-            persist_task_parse();
-            Ok(())
-        },
-    )
+
+            let mut g = TASK_PARSE.lock();
+            let val = g.entry(cat.to_string()).or_default();
+            for page in 0..=last {
+                if !val.iter().any(|i| i.page == page) {
+                    val.push(TaskParse::new(page));
+                }
+            }
+            let pruned = pagination::prune_pages_beyond_max(val, last);
+            val.sort_by_key(|x| x.page);
+            let mut msg = format!(
+                "UpdateTasksParse cat={cat}: maxPage={last}, total={}",
+                val.len()
+            );
+            if pruned > 0 {
+                msg.push_str(&format!(", pruned={pruned}"));
+            }
+            if claimed > last {
+                msg.push_str(&format!(", pagerWas={claimed}"));
+            }
+            parser_log::write(TRACKER_NAME, msg);
+        }
+        persist_task_parse();
+        Ok(())
+    })
 }
 
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(
-        TRACKER_NAME,
-        &PARSE_ALL_TASK_WORK,
-        |ct| async move {
-            common::flat_parse_all(
-                TRACKER_NAME,
-                &TASK_PARSE,
-                TASK_PARSE_PATH,
-                &PARSE_LOCK,
-                || conf().TorrentBy.parse_delay(),
-                ct,
-                parser::parse_page,
-            )
-            .await
-        },
-    )
+    trackers::run_parse_all_task_in_background(&Starter, &PARSE_ALL_TASK_WORK, |ct| async move {
+        common::flat_parse_all(
+            TRACKER_NAME,
+            &TASK_PARSE,
+            TASK_PARSE_PATH,
+            &PARSE_LOCK,
+            || conf().TorrentBy.parse_delay(),
+            ct,
+            parser::parse_page,
+        )
+        .await
+    })
 }
 
 pub async fn parse_latest(pages: i32) -> String {
@@ -198,7 +190,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
-    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || {
+    common::run_latest_response(&Starter, &PARSE_LATEST_LOCK, || {
         common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,

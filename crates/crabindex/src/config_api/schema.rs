@@ -485,22 +485,15 @@ pub fn validate_against_schema(
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) {
+    if let Err(message) = crab_core::config::listen_addr(&c.listenip, c.listenport) {
+        errors.push(message.to_owned());
+    }
     let mut err = |cond: bool, msg: &str| {
         if cond {
             errors.push(msg.to_string());
         }
     };
 
-    err(
-        c.listenport < 1,
-        "listenport: значение должно быть от 1 до 65535",
-    );
-    if !c.listenip.is_empty()
-        && !c.listenip.eq_ignore_ascii_case("any")
-        && c.listenip.parse::<std::net::IpAddr>().is_err()
-    {
-        warnings.push("listenip: ожидается 'any' или корректный IP-адрес".into());
-    }
     err(
         c.tracksmod != 0 && c.tracksmod != 1,
         "tracksmod: допустимы только 0 или 1",
@@ -790,6 +783,7 @@ mod tests {
         assert_eq!(
             e,
             vec![
+                "listenip: ожидается 'any' или корректный IP-адрес",
                 "tracksmod: допустимы только 0 или 1",
                 "search.mergeV1: допустимы auto, true, false"
             ]
@@ -797,7 +791,6 @@ mod tests {
         assert_eq!(
             w,
             vec![
-                "listenip: ожидается 'any' или корректный IP-адрес",
                 "disable_trackers: неизвестный трекер «foo»",
                 "tsuri: некорректный URL «ftp://x»"
             ]

@@ -274,6 +274,7 @@ enum FetchOutcome {
         retry_after: Option<String>,
     },
     PageFailed,
+    BrowserTimeout,
     BrowserFailed,
 }
 
@@ -359,8 +360,15 @@ async fn fetch_browser(
         let turn = BrowserTurn::start(v, host, url, caller).await?;
         let session = turn.session.as_ref();
         let (outcome, html, fail) = request(v, session, url, cookie, caller).await;
-        if outcome == FetchOutcome::Ok {
+        // Count each command on the tab that ran it, including a retry and
+        // the timeout that put the host on pause.
+        let at_limit = if outcome == FetchOutcome::BrowserTimeout {
+            timeout_needs_recycle(v, session)
+        } else {
             session.st.lock().consecutive_browser_timeouts = 0;
+            false
+        };
+        if outcome == FetchOutcome::Ok {
             touch_session(v, session);
             return html.map(cf::Page::Html);
         }
@@ -380,48 +388,40 @@ async fn fetch_browser(
         if caller.is_cancelled() || cf::is_paused() {
             // Let the idle cleaner handle a broken tab. The former caller
             // must not start another solver command.
-            if cleanup || is_session_broken_message(message) {
+            if cleanup || at_limit || is_session_broken_message(message) {
                 session.set_alive(false);
             }
             return None;
         }
 
-        let paused = crate::backoff::retry_at(host).is_some()
+        let paused = cf::site_paused(url)
+            || crate::backoff::retry_at(host).is_some()
             || (v.warmup && !crate::backoff::allow_warmup(host));
-        if !paused && retries.schedule(v, &outcome, message) {
+        if !paused && !at_limit && retries.schedule(v, &outcome, message) {
             continue;
         }
-        if cleanup {
-            if is_browser_timeout_message(message) {
-                session.st.lock().consecutive_browser_timeouts = 1;
-            }
+        if cleanup || (paused && at_limit) {
             destroy_session(v, session).await;
             return None;
         }
-        if paused || outcome == FetchOutcome::PageFailed || !needs_recycle(v, session, message) {
+        if paused || (!at_limit && outcome != FetchOutcome::BrowserFailed) {
             if is_session_broken_message(message) {
                 session.set_alive(false);
             }
             return None;
         }
+        if outcome == FetchOutcome::BrowserFailed {
+            log::warn(
+                cat::HOST,
+                format!("{}: FlareSolverr session recycle - {message}", session.host),
+            );
+        }
         if !destroy_session(v, session).await {
             return None;
         }
-        session.st.lock().consecutive_browser_timeouts = 0;
         recycled = true;
         retries = Retries::default();
     }
-}
-
-fn needs_recycle(v: &View, session: &BrowserSession, message: &str) -> bool {
-    if is_browser_timeout_message(message) && !is_session_broken_message(message) {
-        return timeout_needs_recycle(v, session);
-    }
-    log::warn(
-        cat::HOST,
-        format!("{}: FlareSolverr session recycle - {message}", session.host),
-    );
-    true
 }
 
 fn timeout_needs_recycle(v: &View, session: &BrowserSession) -> bool {
@@ -754,11 +754,7 @@ impl Retries {
                     ),
                 );
             }
-            FetchOutcome::BrowserFailed
-                if is_browser_timeout_message(msg)
-                    && !is_session_broken_message(msg)
-                    && self.timeouts < v.browser_timeout_retries =>
-            {
+            FetchOutcome::BrowserTimeout if self.timeouts < v.browser_timeout_retries => {
                 self.timeouts += 1;
                 log::warn(
                     cat::HOST,
@@ -782,7 +778,7 @@ async fn request(
     caller: &CancellationToken,
 ) -> (FetchOutcome, Option<String>, Option<String>) {
     let started = std::time::Instant::now();
-    let r = request_inner(v, session, url, cookie, caller).await;
+    let mut r = request_inner(v, session, url, cookie, caller).await;
     let ms = started.elapsed().as_millis() as u64;
     let error = r.2.as_deref();
     if matches!(
@@ -795,21 +791,26 @@ async fn request(
         // A missing topic is a page error, but the browser reached the site.
         stats::browser(&session.host, ms, error);
         crate::backoff::note(&session.host, true);
-    } else {
-        record_browser(&session.host, ms, error);
+    } else if record_browser(&session.host, ms, error) == Some(ErrorKind::BrowserTimeout) {
+        r.0 = FetchOutcome::BrowserTimeout;
     }
     r
 }
 
-/// Use the same error classification for the dashboard and the pause decision.
-fn record_browser(host: &str, ms: u64, error: Option<&str>) {
-    let paused = match stats::browser(host, ms, error) {
+/// Use the same classification for the dashboard, host pause and session retries.
+fn record_browser(host: &str, ms: u64, error: Option<&str>) -> Option<ErrorKind> {
+    let kind = stats::browser(host, ms, error);
+    let paused = match kind {
         Some(stats::ErrorKind::BrowserTimeout) => crate::backoff::note_timeout(host),
         other => crate::backoff::note(host, other.is_none()),
     };
-    if !paused {
-        return;
+    if paused {
+        log_browser_pause(host);
     }
+    kind
+}
+
+fn log_browser_pause(host: &str) {
     let Some(pause) = crate::backoff::active()
         .into_iter()
         .find(|b| b.host.eq_ignore_ascii_case(host))

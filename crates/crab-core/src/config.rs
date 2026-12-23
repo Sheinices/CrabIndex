@@ -11,12 +11,13 @@
 //! replace; `null` keeps the default), and string scalars are coerced to the
 //! numeric/bool type of the default where needed (YAML → JSON quirk of the original).
 
-use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -861,15 +862,17 @@ pub struct ConfigSourceInfo {
     pub lastModifiedUtc: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// init.yaml wins over init.conf.
+/// Only an absent file allows fallback. An unreadable file or a dangling
+/// symlink must reach the loader so it can report the actual failure.
 pub fn get_config_source() -> Option<(String, SystemTime)> {
-    for p in [CONFIG_FILE_YAML, CONFIG_FILE_JSON] {
-        if let Ok(meta) = std::fs::metadata(p) {
-            return Some((
-                p.to_string(),
-                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            ));
-        }
+    for path in [CONFIG_FILE_YAML, CONFIG_FILE_JSON] {
+        let modified = match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => Err(error),
+            Ok(meta) if meta.is_symlink() => std::fs::metadata(path).and_then(|m| m.modified()),
+            Ok(meta) => meta.modified(),
+        };
+        return Some((path.to_owned(), modified.unwrap_or(SystemTime::UNIX_EPOCH)));
     }
     None
 }
@@ -909,24 +912,55 @@ pub fn detect_config_format(content: &str, fallback: &str) -> String {
     fallback.to_string()
 }
 
-/// Parse raw text (yaml|json) into a JSON value.
-pub fn parse_to_value(content: &str, format: &str) -> Result<Value, String> {
-    if format.eq_ignore_ascii_case("yaml") || format.eq_ignore_ascii_case("yml") {
-        if content.trim().trim_start_matches("---").trim().is_empty() {
-            return Ok(Value::Object(Map::new()));
-        }
-        let v: Value = serde_yaml::from_str(content).map_err(|e| e.to_string())?;
-        Ok(if v.is_null() {
-            Value::Object(Map::new())
-        } else {
-            v
-        })
-    } else {
-        serde_json::from_str(&strip_json_comments(content)).map_err(|e| e.to_string())
+/// JSON would turn .nan and .inf into null, which means "use the default"
+/// during the merge. Check the original YAML values before that conversion.
+fn has_non_finite_number(value: &serde_yaml::Value) -> bool {
+    use serde_yaml::Value as Yaml;
+    match value {
+        Yaml::Number(n) => !n.is_finite(),
+        Yaml::Sequence(items) => items.iter().any(has_non_finite_number),
+        Yaml::Mapping(fields) => fields.values().any(has_non_finite_number),
+        Yaml::Tagged(tagged) => has_non_finite_number(&tagged.value),
+        _ => false,
     }
 }
 
-/// Remove `//` and `/* */` comments outside string literals (init.conf allows them).
+/// A truncated document must never become an implicit request for defaults.
+/// Parser diagnostics can include secrets, so report only the location.
+pub fn parse_to_value(content: &str, format: &str) -> Result<Value, String> {
+    let yaml = format.eq_ignore_ascii_case("yaml") || format.eq_ignore_ascii_case("yml");
+    let value: Value = if yaml {
+        let document: serde_yaml::Value =
+            serde_yaml::from_str(content).map_err(|error| match error.location() {
+                Some(at) => format!("invalid YAML at line {}, column {}", at.line(), at.column()),
+                None => "invalid YAML".to_owned(),
+            })?;
+        if let Some(fields) = document.as_mapping() {
+            for (key, value) in fields {
+                if has_non_finite_number(value) {
+                    let name = key.as_str().unwrap_or("YAML");
+                    return Err(format!("{name}: ожидается конечное число"));
+                }
+            }
+        }
+        serde_yaml::from_value(document).map_err(|_| "invalid YAML value")?
+    } else {
+        serde_json::from_str(&strip_json_comments(content)).map_err(|error| {
+            format!(
+                "invalid JSON at line {}, column {}",
+                error.line(),
+                error.column()
+            )
+        })?
+    };
+    if !value.is_object() {
+        return Err("expected a configuration object at the document root".into());
+    }
+    Ok(value)
+}
+
+/// Replace comments outside strings with whitespace so tokens remain separate
+/// and JSON errors refer to the original line numbers.
 pub fn strip_json_comments(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut chars = src.chars().peekable();
@@ -959,12 +993,17 @@ pub fn strip_json_comments(src: &str) -> String {
             }
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
-                let mut prev = '\0';
-                for n in chars.by_ref() {
-                    if prev == '*' && n == '/' {
+                // Leave the opening marker invalid unless a matching end is found.
+                let start = out.len();
+                out.push_str("/*");
+                while let Some(n) = chars.next() {
+                    if n == '*' && chars.peek() == Some(&'/') {
+                        chars.next();
+                        out.replace_range(start..start + 2, "  ");
+                        out.push_str("  ");
                         break;
                     }
-                    prev = n;
+                    out.push(if matches!(n, '\r' | '\n') { n } else { ' ' });
                 }
             }
             _ => out.push(c),
@@ -976,25 +1015,46 @@ pub fn strip_json_comments(src: &str) -> String {
 /// Deep-merge a user JSON document over defaults and deserialize.
 pub fn options_from_value(user: Value) -> Result<AppOptions, String> {
     let mut base = serde_json::to_value(AppOptions::default()).map_err(|e| e.to_string())?;
-    if let Some(fields) = user.as_object() {
-        if find_key_ci(fields, "clientIpHeader").is_none() {
-            base["clientIpHeader"] = Value::Null;
-        }
+    let fields = user.as_object().ok_or("expected a configuration object")?;
+    if find_key_ci(fields, "clientIpHeader").is_none() {
+        base["clientIpHeader"] = Value::Null;
     }
-    merge_into(&mut base, user);
-    serde_json::from_value::<AppOptions>(base)
-        .map(|o| o.finalize())
-        .map_err(|e| e.to_string())
+    merge_into(&mut base, user, "")?;
+    let options: AppOptions = serde_path_to_error::deserialize(base)
+        .map_err(|error| format!("{}: invalid type or value out of range", error.path()))?;
+    Ok(options.finalize())
 }
 
 pub fn parse_config_content(content: &str, format: &str) -> Result<AppOptions, String> {
     options_from_value(parse_to_value(content, format)?)
 }
 
+/// The editor and the file loader must agree on what the HTTP server can bind.
+pub fn listen_addr(listenip: &str, port: u16) -> Result<SocketAddr, &'static str> {
+    if port == 0 {
+        return Err("listenport: значение должно быть от 1 до 65535");
+    }
+    let input = listenip.trim();
+    let ip = if input.is_empty() || input.eq_ignore_ascii_case("any") {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        input
+            .parse::<IpAddr>()
+            .map_err(|_| "listenip: ожидается 'any' или корректный IP-адрес")?
+    };
+    Ok(SocketAddr::new(ip, port))
+}
+
 pub fn load_from_file(path: &str) -> Result<AppOptions, String> {
+    let meta = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if !meta.is_file() {
+        return Err("expected a regular configuration file".into());
+    }
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let text = text.trim_start_matches('\u{feff}');
-    parse_config_content(text, format_for_path(path))
+    let options = parse_config_content(text, format_for_path(path))?;
+    listen_addr(&options.listenip, options.listenport)?;
+    Ok(options)
 }
 
 fn find_key_ci(map: &Map<String, Value>, key: &str) -> Option<String> {
@@ -1013,48 +1073,55 @@ pub fn parse_bool_str(s: &str) -> Option<bool> {
     }
 }
 
-/// Populate: objects merge (case-insensitive keys), null keeps default,
-/// string scalars coerce to numeric/bool defaults, everything else replaces.
-pub fn merge_into(base: &mut Value, user: Value) {
+/// Apply the same conversions to files and editor input. Invalid scalars must
+/// be rejected before they can be truncated or silently replaced by defaults.
+fn merge_into(base: &mut Value, user: Value, path: &str) -> Result<(), String> {
     match (base, user) {
+        (_, Value::Null) => {}
         (Value::Object(b), Value::Object(u)) => {
             for (k, v) in u {
                 let key = find_key_ci(b, &k).unwrap_or(k);
                 match b.get_mut(&key) {
-                    Some(bv) => merge_into(bv, v),
+                    Some(bv) => {
+                        let field = if path.is_empty() {
+                            key
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        merge_into(bv, v, &field)?;
+                    }
                     None => {
                         b.insert(key, v);
                     }
                 }
             }
         }
-        (_, Value::Null) => {}
-        (b @ Value::Number(_), Value::String(s)) => {
-            let s = s.trim();
-            if let Ok(i) = s.parse::<i64>() {
-                *b = Value::from(i);
-            } else if let Ok(f) = s.parse::<f64>() {
-                *b = Value::from(f as i64);
-            }
+        (Value::Object(_), _) => return Err(format!("{path}: ожидается объект")),
+        (b @ Value::Number(_), value) => {
+            let number = match value {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            };
+            let integer = number
+                .filter(|n| n.fract() == 0.0)
+                .ok_or_else(|| format!("{path}: ожидается целое число"))?;
+            *b = Value::from(integer as i64);
         }
-        (b @ Value::Number(_), Value::Number(n)) => {
-            // ints in the model: truncate floats such as "7.0"
-            if let Some(i) = n.as_i64() {
-                *b = Value::from(i);
-            } else if let Some(f) = n.as_f64() {
-                *b = Value::from(f as i64);
-            }
+        (b @ Value::Bool(_), value) => {
+            let boolean = match value {
+                Value::Bool(v) => Some(v),
+                Value::String(s) => parse_bool_str(&s),
+                Value::Number(n) => n.as_i64().map(|n| n != 0),
+                _ => None,
+            };
+            *b = Value::Bool(boolean.ok_or_else(|| format!("{path}: ожидается true или false"))?);
         }
-        (b @ Value::Bool(_), Value::String(s)) => {
-            if let Some(value) = parse_bool_str(&s) {
-                *b = Value::Bool(value);
-            }
-        }
-        (b @ Value::Bool(_), Value::Number(n)) => *b = Value::Bool(n.as_i64().unwrap_or(0) != 0),
         (b @ Value::String(_), Value::Number(n)) => *b = Value::String(n.to_string()),
         (b @ Value::String(_), Value::Bool(x)) => *b = Value::String(x.to_string()),
         (b, u) => *b = u,
     }
+    Ok(())
 }
 
 /// Render a JSON config object as yaml ("---\n" prefixed, nulls omitted) or indented json.
@@ -1162,31 +1229,29 @@ fn write_atomically_with_mode(
 // Provider (current config + hot reload)
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
 struct CacheState {
-    path: Option<String>,
-    last_write: Option<SystemTime>,
-    initialized: bool,
+    source: Option<(String, SystemTime)>,
+    last_error: Option<String>,
 }
 
-static CURRENT: Lazy<ArcSwap<AppOptions>> = Lazy::new(|| {
-    let s = ArcSwap::from_pointee(AppOptions::default());
-    s
-});
-static STATE: Lazy<Mutex<CacheState>> = Lazy::new(|| {
-    Mutex::new(CacheState {
-        path: None,
-        last_write: None,
-        initialized: false,
-    })
-});
+static CURRENT: Lazy<ArcSwapOption<AppOptions>> = Lazy::new(ArcSwapOption::empty);
+static STATE: Lazy<Mutex<CacheState>> = Lazy::new(|| Mutex::new(CacheState::default()));
 type ChangeCb = Box<dyn Fn(&AppOptions) + Send + Sync>;
 static CALLBACKS: Lazy<Mutex<Vec<ChangeCb>>> = Lazy::new(|| Mutex::new(Vec::new()));
-static INIT: std::sync::Once = std::sync::Once::new();
 
-/// Current configuration snapshot. Loads from disk on first use.
+/// Entry points handle a failed first load before starting any work. No
+/// configuration is published until a file loads or both files are absent.
+pub fn try_conf() -> Result<Arc<AppOptions>, String> {
+    if let Some(current) = CURRENT.load_full() {
+        return Ok(current);
+    }
+    refresh(None)
+}
+
+/// Infallible for workers once startup has succeeded.
 pub fn conf() -> Arc<AppOptions> {
-    INIT.call_once(|| refresh_if_changed(None));
-    CURRENT.load_full()
+    try_conf().expect("configuration must load before starting workers")
 }
 
 /// Register a callback fired after a config reload.
@@ -1264,80 +1329,71 @@ fn notify_change(c: &AppOptions) {
     }
 }
 
-/// Reload when init.yaml/init.conf changed (called at startup and by the reload worker).
+/// Poll the active file. On error the previous snapshot stays live. Retry on
+/// the next poll even if a permissions repair did not change the file's mtime.
 pub fn refresh_if_changed(force_log_label: Option<&str>) {
-    let mut label: Option<String> = force_log_label.map(|s| s.to_string());
-    let mut log_path: Option<String> = None;
-    let mut changed = false;
-    {
-        let mut st = STATE.lock();
-        let src = get_config_source();
-        if !st.initialized {
-            st.initialized = true;
-            match src {
-                None => {
-                    CURRENT.store(Arc::new(AppOptions::default()));
-                    label.get_or_insert_with(|| "config (default)".into());
-                }
-                Some((path, lw)) => {
-                    match load_from_file(&path) {
-                        Ok(c) => CURRENT.store(Arc::new(c)),
-                        Err(e) => {
-                            crate::log::error(crate::log::cat::CONFIG, format!("{path}: {e}"))
-                        }
-                    }
-                    st.path = Some(path.clone());
-                    st.last_write = Some(lw);
-                    if label.is_none() {
-                        label = Some("config (start)".into());
-                        log_path = Some(path);
-                    }
-                }
-            }
-        } else if let Some((path, lw)) = src {
-            if st.path.as_deref() != Some(path.as_str()) || st.last_write != Some(lw) {
-                let is_reload = st.path.is_some();
-                match load_from_file(&path) {
-                    Ok(c) => {
-                        CURRENT.store(Arc::new(c));
-                        changed = true;
-                    }
-                    Err(e) => crate::log::error(crate::log::cat::CONFIG, format!("{path}: {e}")),
-                }
-                st.path = Some(path.clone());
-                st.last_write = Some(lw);
-                if label.is_none() {
-                    label = Some(if is_reload {
-                        "config (reload)".into()
-                    } else {
-                        "config (start)".into()
-                    });
-                    log_path = Some(path);
-                }
-            }
+    if let Err(error) = refresh(force_log_label) {
+        let mut state = STATE.lock();
+        if state.last_error.as_ref() != Some(&error) {
+            crate::log::error(crate::log::cat::CONFIG, &error);
+            state.last_error = Some(error);
         }
     }
-    let current = CURRENT.load_full();
-    crate::log::apply(&current);
-    if let Some(l) = label {
-        log_safe_config(&l, log_path.as_deref());
+}
+
+fn refresh(force_log_label: Option<&str>) -> Result<Arc<AppOptions>, String> {
+    let mut state = STATE.lock();
+    let previous = CURRENT.load_full();
+    let source = get_config_source();
+    if let Some(current) = &previous {
+        let unchanged = state.source == source && state.last_error.is_none();
+        if source.is_none() || unchanged {
+            if let Some(label) = force_log_label {
+                log_safe_config(label, None);
+            }
+            return Ok(current.clone());
+        }
     }
-    if changed && force_log_label.is_none() {
+
+    let (options, label) = match &source {
+        Some((path, _)) => {
+            let options = load_from_file(path).map_err(|error| format!("{path}: {error}"))?;
+            let label = if state.source.is_some() {
+                "config (reload)"
+            } else {
+                "config (start)"
+            };
+            (options, label)
+        }
+        None => (AppOptions::default(), "config (default)"),
+    };
+    let current = Arc::new(options);
+    state.source = source.clone();
+    state.last_error = None;
+    CURRENT.store(Some(current.clone()));
+    drop(state);
+
+    crate::log::apply(&current);
+    let path = source.as_ref().map(|(path, _)| path.as_str());
+    log_safe_config(force_log_label.unwrap_or(label), path);
+    if previous.is_some() && force_log_label.is_none() {
         notify_change(&current);
     }
+    Ok(current)
 }
 
 /// Reload from a just-written file (config save API).
 pub fn reload_from_disk(path: &str) -> Result<(), String> {
-    let c = load_from_file(path)?;
-    {
-        let mut st = STATE.lock();
-        st.path = Some(path.to_string());
-        st.last_write = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        st.initialized = true;
-    }
-    CURRENT.store(Arc::new(c));
-    let current = CURRENT.load_full();
+    let mut state = STATE.lock();
+    let modified = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let current = Arc::new(load_from_file(path)?);
+    state.source = Some((path.to_owned(), modified));
+    state.last_error = None;
+    CURRENT.store(Some(current.clone()));
+    drop(state);
+
     crate::log::apply(&current);
     log_safe_config("config (saved)", Some(path));
     notify_change(&current);
@@ -1346,8 +1402,7 @@ pub fn reload_from_disk(path: &str) -> Result<(), String> {
 
 /// Replace current config in memory (tests / tools).
 pub fn set_current(c: AppOptions) {
-    INIT.call_once(|| {});
-    CURRENT.store(Arc::new(c.finalize()));
+    CURRENT.store(Some(Arc::new(c.finalize())));
 }
 
 /// Keys whose values are redacted in logs / config API.
@@ -1412,9 +1467,7 @@ pub fn redact_sensitive(v: &mut Value) {
 
 /// Current config as JSON (optionally redacted) - `GetConfigData`.
 pub fn config_value(redact: bool) -> Value {
-    // Reads CURRENT directly: this runs inside conf()'s one-time init (config logging),
-    // and calling conf() there would re-enter the Once and deadlock.
-    let mut v = serde_json::to_value(&*CURRENT.load_full()).unwrap_or(Value::Object(Map::new()));
+    let mut v = serde_json::to_value(&*conf()).unwrap_or(Value::Object(Map::new()));
     if redact {
         redact_sensitive(&mut v);
     }
@@ -1469,6 +1522,75 @@ mod tests {
         assert_eq!(c.Megapeer.parseDelay, 12000);
     }
 
+    #[test]
+    fn config_requires_an_object_even_when_the_file_is_empty_or_truncated() {
+        for (format, content) in [
+            ("yaml", ""),
+            ("yaml", "---\n# incomplete file\n"),
+            ("yaml", "null"),
+            ("yaml", "[]"),
+            ("yaml", "listenport 9200"),
+            ("json", "null"),
+            ("json", "[]"),
+        ] {
+            assert!(
+                parse_config_content(content, format).is_err(),
+                "{content:?}"
+            );
+        }
+        assert!(parse_config_content("{}", "yaml").is_ok());
+        assert!(parse_config_content("{}", "json").is_ok());
+    }
+
+    #[test]
+    fn invalid_fields_report_the_path_without_echoing_values() {
+        for (content, field) in [
+            ("tracks: {enable: false}", "tracks"),
+            ("listenport: private-value", "listenport"),
+            ("listenport: 9117.8", "listenport"),
+            ("rutor: {reqMinute: private-value}", "Rutor.reqMinute"),
+            ("admin: {enable: private-value}", "admin.enable"),
+            ("admin: {token: [private-value]}", "admin.token"),
+            ("tsuri: private-value", "tsuri"),
+        ] {
+            let error = parse_config_content(content, "yaml").unwrap_err();
+            assert!(error.contains(field), "{field}: {error}");
+            assert!(!error.contains("private-value"));
+        }
+    }
+
+    #[test]
+    fn yaml_rejects_duplicate_keys_and_non_finite_values_before_json_conversion() {
+        for content in [
+            "listenport: .nan",
+            "listenport: .inf",
+            "admin: {sessionHours: -.Inf}",
+            "tsuri: [.NaN]",
+            "listenport: 9200\nlistenport: 9117",
+            "admin:\n  enable: true\n  enable: false",
+        ] {
+            assert!(parse_config_content(content, "yaml").is_err(), "{content}");
+        }
+    }
+
+    #[test]
+    fn valid_legacy_scalars_and_null_fields_still_load() {
+        let content = r#"
+            listenport: "9211"
+            web: "yes"
+            tracks: "off"
+            timeSync: 7.0
+            admin:
+              sessionHours: null
+        "#;
+        let config = parse_config_content(content, "yaml").unwrap();
+        assert_eq!(config.listenport, 9211);
+        assert!(config.web);
+        assert!(!config.tracks);
+        assert_eq!(config.timeSync, 7);
+        assert_eq!(config.admin.sessionHours, 12);
+    }
+
     #[cfg(unix)]
     #[test]
     fn write_keeps_file_mode() {
@@ -1502,6 +1624,17 @@ mod tests {
             .is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "b");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn incomplete_json_comments_and_split_numbers_are_rejected() {
+        for invalid in [r#"{} /* unfinished"#, r#"{"listenport": 91/*x*/17}"#] {
+            assert!(parse_config_content(invalid, "json").is_err());
+        }
+        let valid = parse_config_content("{/*\ncomment\n*/\n}", "json").unwrap();
+        assert_eq!(valid.listenport, 9117);
+        let error = parse_config_content("{/*\ncomment\n*/\ninvalid}", "json").unwrap_err();
+        assert!(error.contains("line 4"), "{error}");
     }
 
     #[test]

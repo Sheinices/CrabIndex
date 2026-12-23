@@ -11,7 +11,7 @@ use axum::{Json, Router};
 use crab_cloudflare::{backoff, stats};
 use crab_core::config::{set_current, AppOptions};
 use crab_core::net::{cf, http, Req};
-use crab_core::trackers::login_status;
+use crab_core::trackers::{self, login_status, ParseAllStarter};
 use crab_trackers_a::kinozal;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -335,6 +335,26 @@ async fn a_new_session_uses_its_own_timeout_limit_without_resetting_host_backoff
 }
 
 #[tokio::test]
+async fn archive_waits_for_login_cooldown_unless_a_cookie_is_available() {
+    let _guard = SERIAL.lock().await;
+    let site = start(Mode::Timeout).await;
+    assert!(kinozal::login_checker()().await.is_err());
+    assert!(backoff::active().is_empty());
+    let until = kinozal::Starter.archive_retry_at().unwrap();
+    assert!(until > chrono::Utc::now() + chrono::TimeDelta::minutes(4));
+    assert_eq!(kinozal::parse_all_task(), "paused");
+    assert_eq!(kinozal::parse_latest(1).await, "paused");
+    assert_eq!(kinozal::update_tasks_parse().await, "paused");
+    assert!(trackers::get_active_jobs().is_empty());
+
+    let mut config = (*crab_core::conf()).clone();
+    config.Kinozal.cookie = Some("uid=1; pass=test;".into());
+    set_current(config);
+    assert!(kinozal::Starter.archive_retry_at().is_none());
+    assert_eq!(*site.requests.lock(), ["direct", "check"]);
+}
+
+#[tokio::test]
 async fn a_panel_check_during_browser_backoff_keeps_the_verification_warning() {
     let _guard = SERIAL.lock().await;
     let site = start(Mode::Timeout).await;
@@ -351,6 +371,12 @@ async fn a_panel_check_during_browser_backoff_keeps_the_verification_warning() {
     let reason = check().await.unwrap().unwrap_err();
     assert!(reason.contains("source paused until"), "{reason}");
     assert!(login_status::get("kinozal").unwrap().verification_pending);
+    assert_eq!(
+        kinozal::Starter.archive_retry_at(),
+        Some(backoff::active()[0].until)
+    );
+    assert_eq!(kinozal::parse_all_task(), "paused");
+    assert!(trackers::get_active_jobs().is_empty());
     assert_eq!(*site.requests.lock(), ["check", "check", "direct", "check"]);
 }
 
@@ -599,8 +625,8 @@ async fn site_retry_after_covers_the_panel_and_scheduled_jobs_with_a_static_cook
         .await
         .unwrap_err()
         .contains("source paused"));
-    assert!(kinozal::update_tasks_parse()
-        .await
-        .contains("source paused"));
+    assert_eq!(kinozal::update_tasks_parse().await, "paused");
+    assert_eq!(kinozal::parse_all_task(), "paused");
+    assert!(trackers::get_active_jobs().is_empty());
     assert_eq!(*site.requests.lock(), ["browse"]);
 }

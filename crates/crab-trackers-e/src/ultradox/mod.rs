@@ -175,7 +175,7 @@ pub async fn parse(page: i32) -> String {
 /// Refresh the page map from each section's pager (background, returns immediately).
 pub fn update_tasks_parse() -> String {
     trackers::run_update_tasks_parse_in_background(
-        TRACKER_NAME,
+        &UltradoxParseAllStarter,
         &UPDATE_TASKS_WORK,
         |ct| async move {
             let host = host();
@@ -216,7 +216,7 @@ pub fn update_tasks_parse() -> String {
 /// Resumable full crawl of every mapped page (background, returns immediately).
 pub fn parse_all_task() -> String {
     trackers::run_parse_all_task_in_background(
-        TRACKER_NAME,
+        &UltradoxParseAllStarter,
         &PARSE_ALL_TASK_WORK,
         |ct| async move {
             let host = host();
@@ -305,91 +305,95 @@ async fn parse_all_inner(host: &str, ct: &CancellationToken) -> Result<(), Cance
 
 /// Cheap daily pass: first `pages` pages of every section from the task map.
 pub async fn parse_latest(pages: i32) -> String {
-    trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, || async move {
-        let ct = trackers::app_stopping();
-        let host = host();
-        if host.trim().is_empty() {
-            plog::write(TRACKER_NAME, CONFIG_MISSING);
-            return "config missing".to_string();
-        }
-        let pages = if pages <= 0 { 5 } else { pages };
+    trackers::run_parse_latest(
+        &UltradoxParseAllStarter,
+        &PARSE_LATEST_LOCK,
+        || async move {
+            let ct = trackers::app_stopping();
+            let host = host();
+            if host.trim().is_empty() {
+                plog::write(TRACKER_NAME, CONFIG_MISSING);
+                return "config missing".to_string();
+            }
+            let pages = if pages <= 0 { 5 } else { pages };
 
-        if TASK_PARSE.lock().is_empty() && rebuild_tasks(&host, &ct).await.is_err() {
-            return "ok".to_string();
-        }
+            if TASK_PARSE.lock().is_empty() && rebuild_tasks(&host, &ct).await.is_err() {
+                return "ok".to_string();
+            }
 
-        let mut log = String::new();
-        let sw = Instant::now();
-        plog::write(TRACKER_NAME, format!("Starting ParseLatest pages={pages}"));
+            let mut log = String::new();
+            let sw = Instant::now();
+            plog::write(TRACKER_NAME, format!("Starting ParseLatest pages={pages}"));
 
-        let (cycle, work) = {
-            let mut map = TASK_PARSE.lock();
-            let cycle = cycle::load_flat_active_cycle(TRACKER_NAME, &mut map);
-            let work: Vec<(String, Vec<i32>)> = map
-                .iter()
-                .map(|(cat, list)| {
-                    let mut ps: Vec<i32> = list.iter().map(|p| p.page).collect();
-                    ps.sort();
-                    ps.truncate(pages as usize);
-                    (cat.clone(), ps)
-                })
-                .collect();
-            (cycle, work)
-        };
+            let (cycle, work) = {
+                let mut map = TASK_PARSE.lock();
+                let cycle = cycle::load_flat_active_cycle(TRACKER_NAME, &mut map);
+                let work: Vec<(String, Vec<i32>)> = map
+                    .iter()
+                    .map(|(cat, list)| {
+                        let mut ps: Vec<i32> = list.iter().map(|p| p.page).collect();
+                        ps.sort();
+                        ps.truncate(pages as usize);
+                        (cat.clone(), ps)
+                    })
+                    .collect();
+                (cycle, work)
+            };
 
-        let res: Result<(), Cancelled> = async {
-            for (cat, page_list) in &work {
-                let Some(types) = categories::types(cat) else {
-                    continue;
-                };
-                for &page in page_list {
-                    trackers::check(&ct)?;
-                    trackers::yield_to_hourly_parse_and_throttle(
-                        &PARSE_LOCK,
-                        TRACKER_NAME,
-                        parse_delay(),
-                        &ct,
-                    )
-                    .await?;
-                    let st = parse_section_page(&host, cat, types, page, &ct).await?;
-                    if st.listing_ok {
-                        let mut map = TASK_PARSE.lock();
-                        if let Some(slot) = map
-                            .get_mut(cat)
-                            .and_then(|v| v.iter_mut().find(|p| p.page == page))
-                        {
-                            cycle::mark_done_in_cycle(slot, &cycle);
+            let res: Result<(), Cancelled> = async {
+                for (cat, page_list) in &work {
+                    let Some(types) = categories::types(cat) else {
+                        continue;
+                    };
+                    for &page in page_list {
+                        trackers::check(&ct)?;
+                        trackers::yield_to_hourly_parse_and_throttle(
+                            &PARSE_LOCK,
+                            TRACKER_NAME,
+                            parse_delay(),
+                            &ct,
+                        )
+                        .await?;
+                        let st = parse_section_page(&host, cat, types, page, &ct).await?;
+                        if st.listing_ok {
+                            let mut map = TASK_PARSE.lock();
+                            if let Some(slot) = map
+                                .get_mut(cat)
+                                .and_then(|v| v.iter_mut().find(|p| p.page == page))
+                            {
+                                cycle::mark_done_in_cycle(slot, &cycle);
+                            }
+                            log.push_str(&format!("{cat} - {page}\n"));
                         }
-                        log.push_str(&format!("{cat} - {page}\n"));
+                        trackers::note_request(TRACKER_NAME);
                     }
-                    trackers::note_request(TRACKER_NAME);
                 }
+                Ok(())
             }
-            Ok(())
-        }
-        .await;
+            .await;
 
-        match res {
-            Ok(()) => {
-                persist_task_parse();
-                cycle::save_state(&cycle_path(), &cycle);
-                plog::write(
-                    TRACKER_NAME,
-                    format!(
-                        "ParseLatest completed successfully (took {}s)",
-                        common::secs(sw)
-                    ),
-                );
+            match res {
+                Ok(()) => {
+                    persist_task_parse();
+                    cycle::save_state(&cycle_path(), &cycle);
+                    plog::write(
+                        TRACKER_NAME,
+                        format!(
+                            "ParseLatest completed successfully (took {}s)",
+                            common::secs(sw)
+                        ),
+                    );
+                }
+                Err(e) => plog::write(TRACKER_NAME, format!("ParseLatest Error: {e}")),
             }
-            Err(e) => plog::write(TRACKER_NAME, format!("ParseLatest Error: {e}")),
-        }
 
-        if log.is_empty() {
-            "ok".to_string()
-        } else {
-            log
-        }
-    })
+            if log.is_empty() {
+                "ok".to_string()
+            } else {
+                log
+            }
+        },
+    )
     .await
 }
 

@@ -24,8 +24,9 @@ mod version;
 mod waf;
 mod workers;
 
+use crab_core::config::listen_addr;
 use crab_core::log::{self, cat};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -58,12 +59,17 @@ fn main() {
     crab_core::ensure_data_dirs();
     install_panic_hook();
 
+    // Load the configuration and persist any missing credentials before
+    // opening FileDB, starting workers or binding the HTTP listener.
+    if let Err(error) = admin::bootstrap::run_startup() {
+        fatal_config(&error);
+    }
     admin::api::mark_started();
-
-    // Generates admin.token / devkey on first start (writes them into the config file).
-    admin::bootstrap::run_startup();
-    // Loads init.yaml / init.conf and applies logging settings.
     let conf = crate::conf();
+    let addr = match listen_addr(&conf.listenip, conf.listenport) {
+        Ok(addr) => addr,
+        Err(error) => fatal_config(error),
+    };
     crab_core::trackers::apply_tracker_config(&conf);
     crab_core::config::on_change(crab_core::trackers::apply_tracker_config);
 
@@ -82,16 +88,6 @@ fn main() {
         log::warn("security", format!("registry mismatch: {err}"));
     }
 
-    let addr = match listen_addr(&conf.listenip, conf.listenport) {
-        Ok(a) => a,
-        Err(e) => {
-            log::error(
-                cat::HOST,
-                format!("[fatal] invalid listenip '{}': {e}", conf.listenip),
-            );
-            std::process::exit(1);
-        }
-    };
     drop(conf);
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -109,13 +105,14 @@ fn main() {
     std::process::exit(code);
 }
 
-fn listen_addr(listenip: &str, port: u16) -> Result<SocketAddr, std::net::AddrParseError> {
-    let ip = if listenip.trim().is_empty() || listenip.eq_ignore_ascii_case("any") {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+/// A valid logging block can mute the error if saving credentials fails later.
+fn fatal_config(error: &str) -> ! {
+    if log::is_enabled(cat::CONFIG, log::Level::Error) {
+        log::error(cat::CONFIG, format!("[fatal] {error}"));
     } else {
-        listenip.trim().parse::<IpAddr>()?
-    };
-    Ok(SocketAddr::new(ip, port))
+        eprintln!("config: [fatal] {error}");
+    }
+    std::process::exit(1);
 }
 
 fn install_panic_hook() {
@@ -132,6 +129,7 @@ fn install_panic_hook() {
 }
 
 fn init_modules() {
+    crab_cloudflare::backoff::init_persistence();
     crab_cloudflare::init();
     crab_trackers_a::init();
     // kinozal recycles its browser session after repeated stale pages

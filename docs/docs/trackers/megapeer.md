@@ -41,9 +41,9 @@ Megapeer:
 | Маршрут | Параметры | Ответ | Описание |
 | --- | --- | --- | --- |
 | `/cron/megapeer/parse` | `page` (по умолчанию `0`) | лог `<cat> - <page> / True` или `False`; `work`; `disabled` | Синхронно разбирает страницу `page` всех категорий |
-| `/cron/megapeer/UpdateTasksParse` | - | `ok`, `work` или `disabled` | Фоновое обновление карты страниц |
-| `/cron/megapeer/ParseAllTask` | - | `ok`, `work` или `disabled` | Фоновый полный обход карты |
-| `/cron/megapeer/ParseLatest` | `pages` (по умолчанию `5`) | строки `<cat> - <page>`, `ok`, `work` или `disabled` | Первые `pages` страниц каждой категории из карты |
+| `/cron/megapeer/UpdateTasksParse` | - | `ok`, `work`, `paused` или `disabled` | Фоновое обновление карты страниц |
+| `/cron/megapeer/ParseAllTask` | - | `ok`, `work`, `paused` или `disabled` | Фоновый полный обход карты |
+| `/cron/megapeer/ParseLatest` | `pages` (по умолчанию `5`) | Строки `<cat> - <page>`, `ok`, `work`, `paused` или `disabled` | Первые `pages` страниц каждой категории из карты |
 
 Категории: зарубежные и наши фильмы (80, 79), сериалы (6, 5), документальное (55), ТВ-шоу (57), мультфильмы (76).
 

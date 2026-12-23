@@ -337,7 +337,7 @@ where
 }
 
 pub async fn run_latest_response<F, Fut>(
-    tracker: &str,
+    starter: &dyn trackers::ParseAllStarter,
     lock: &LatestLock,
     action: F,
 ) -> (StatusCode, String)
@@ -346,7 +346,7 @@ where
     Fut: Future<Output = (StatusCode, String)>,
 {
     let mut status = StatusCode::OK;
-    let body = trackers::run_parse_latest(tracker, lock, || async {
+    let body = trackers::run_parse_latest(starter, lock, || async {
         let (code, body) = action().await;
         status = code;
         if !code.is_success() && body.trim().is_empty() {
@@ -356,6 +356,9 @@ where
         }
     })
     .await;
+    if body == trackers::PAUSED_RESULT {
+        status = StatusCode::SERVICE_UNAVAILABLE;
+    }
     (status, body)
 }
 

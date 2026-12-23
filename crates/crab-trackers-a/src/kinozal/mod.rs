@@ -25,7 +25,7 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::routing::any;
 use axum::Router;
-use chrono::Datelike;
+use chrono::{DateTime, Datelike, Utc};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use tokio::sync::Semaphore;
@@ -585,6 +585,10 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
     (status, body)
 }
 
+fn listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
+    source::retry_at(&settings.host).max(login::retry_at(settings))
+}
+
 /// Build the nested task map: every category × year (current year down to 1990), pages
 /// from the year listing pager. Runs in the background with a 2h wall clock.
 pub async fn update_tasks_parse() -> String {
@@ -600,6 +604,11 @@ pub async fn update_tasks_parse() -> String {
         return trackers::WORK_RESULT.into();
     }
 
+    // Building the map needs a listing, but never spends the hash quota.
+    if let Some(until) = listing_retry_at(&conf().Kinozal) {
+        trackers::log_parse_skipped(TRACKER_NAME, &format!("source paused until {until}"));
+        return trackers::PAUSED_RESULT.into();
+    }
     if let Err(error) = login::ensure_logged_in().await {
         return format!("login failed: {error}");
     }
@@ -691,7 +700,7 @@ pub fn parse_all_task() -> String {
             return reason;
         }
     }
-    trackers::run_parse_all_task_in_background(TRACKER_NAME, &CLUSTER, |ct| async move {
+    trackers::run_parse_all_task_in_background(&Starter, &CLUSTER, |ct| async move {
         let cycle_path = cycle::cycle_path_for_tracker(TRACKER_NAME);
         let run = async {
             let (cyc, pending) = {
@@ -786,7 +795,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn latest_response(pages: i32) -> (StatusCode, String) {
-    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || async move {
+    common::run_latest_response(&Starter, &PARSE_LATEST_LOCK, || async move {
         let mut log = String::new();
         let mut counts = trackers::PageCounts::default();
         let ct = trackers::app_stopping();
@@ -863,6 +872,12 @@ impl trackers::ParseAllStarter for Starter {
     fn tracker_name(&self) -> &'static str {
         TRACKER_NAME
     }
+
+    fn archive_retry_at(&self) -> Option<DateTime<Utc>> {
+        let settings = &conf().Kinozal;
+        listing_retry_at(settings).max(last_quota(&settings.host).map(|quota| quota.deadline(true)))
+    }
+
     async fn parse_all_task(&self) -> String {
         parse_all_task()
     }

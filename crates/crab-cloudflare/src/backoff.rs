@@ -11,8 +11,10 @@
 use chrono::{DateTime, Duration, Utc};
 use dashmap::DashMap;
 use once_cell::sync::Lazy;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+
+mod storage;
 
 /// Window the failure ratio is computed over.
 const WINDOW_MINUTES: i64 = 30;
@@ -23,16 +25,14 @@ const TIMEOUT_STREAK: u8 = 3;
 /// Backoff starts when at most this share of the window succeeded.
 const MAX_OK_RATIO: f64 = 0.25;
 const KEEP: usize = 200;
+const MAX_LEVEL: u32 = 16;
 
 #[derive(Default)]
 struct HostState {
     outcomes: VecDeque<(DateTime<Utc>, bool)>,
     consecutive_timeouts: u8,
-    /// Skip browser requests until then; `None` when not backing off.
-    until: Option<DateTime<Utc>>,
-    /// Doublings applied so far (0 = first pause).
-    level: u32,
-    since: Option<DateTime<Utc>>,
+    /// Keep the triggering window frozen until a real request succeeds.
+    pause: Option<BackoffInfo>,
     /// True while the one probe allowed after `until` is in flight.
     probing: bool,
     entered: u64,
@@ -46,10 +46,12 @@ enum Outcome {
 }
 
 impl HostState {
+    fn until(&self) -> Option<DateTime<Utc>> {
+        self.pause.as_ref().map(|pause| pause.until)
+    }
+
     fn resume(&mut self) {
-        self.until = None;
-        self.since = None;
-        self.level = 0;
+        self.pause = None;
         self.probing = false;
         self.consecutive_timeouts = 0;
         self.outcomes.clear();
@@ -74,7 +76,7 @@ impl HostState {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackoffInfo {
     pub host: String,
@@ -90,6 +92,18 @@ pub struct BackoffInfo {
 }
 
 static HOSTS: Lazy<DashMap<String, HostState>> = Lazy::new(DashMap::new);
+
+/// Restore browser pauses before starting any parsers or warmups.
+pub fn init_persistence() {
+    if !storage::open("Data/temp/cloudflare-backoff.json") {
+        return;
+    }
+    crab_core::config::on_change(|config| {
+        if !config.flaresolverr.backoff && !HOSTS.is_empty() {
+            reset();
+        }
+    });
+}
 
 fn settings() -> (bool, i64, i64) {
     let c = crab_core::conf();
@@ -138,7 +152,7 @@ impl Drop for Probe {
     fn drop(&mut self) {
         if self.cancelled {
             if let Some(mut st) = HOSTS.get_mut(&self.host) {
-                if st.until == Some(self.until) {
+                if st.until() == Some(self.until) {
                     st.probing = false;
                 }
             }
@@ -154,7 +168,7 @@ pub(crate) fn retry_at(host: &str) -> Option<DateTime<Utc>> {
         return None;
     }
     let st = HOSTS.get(&host.trim().to_ascii_lowercase())?;
-    let until = st.until?;
+    let until = st.until()?;
     let now = Utc::now();
     if until > now {
         Some(until)
@@ -173,7 +187,7 @@ pub(crate) fn allow_warmup(host: &str) -> bool {
         return true;
     };
     let cutoff = Utc::now() - Duration::minutes(WINDOW_MINUTES);
-    st.until.is_none()
+    st.pause.is_none()
         && (st.consecutive_timeouts == 0 || st.outcomes.back().is_none_or(|(at, _)| *at < cutoff))
 }
 
@@ -183,8 +197,10 @@ pub(crate) fn site_available(host: &str) {
     let Some(mut st) = HOSTS.get_mut(&host.trim().to_ascii_lowercase()) else {
         return;
     };
-    if !st.probing && st.until.is_some_and(|until| until <= Utc::now()) {
+    if !st.probing && st.until().is_some_and(|until| until <= Utc::now()) {
         st.resume();
+        drop(st);
+        storage::save();
     }
 }
 
@@ -196,7 +212,7 @@ pub(crate) fn admit(host: &str) -> Result<Option<Probe>, DateTime<Utc>> {
     }
     let key = host.trim().to_lowercase();
     let mut st = HOSTS.entry(key.clone()).or_default();
-    let Some(until) = st.until else {
+    let Some(until) = st.until() else {
         return Ok(None);
     };
     if Utc::now() < until || st.probing {
@@ -238,47 +254,60 @@ fn record(
     }
     let mut st = HOSTS.entry(key).or_default();
     if let Some(until) = unfinished_probe {
-        if !st.probing || st.until != Some(until) {
+        if !st.probing || st.until() != Some(until) {
             return false;
         }
     }
-    if !enabled || (outcome == Outcome::Success && st.until.is_some()) {
+    if !enabled || (outcome == Outcome::Success && st.pause.is_some()) {
         // A successful probe starts a fresh window. Old failures must not
         // immediately pause a recovered host on its next transient error.
+        let was_paused = st.pause.is_some();
         st.resume();
+        drop(st);
+        if was_paused {
+            storage::save();
+        }
         return false;
     }
-    // Keep the original window and reason visible throughout a long pause.
-    // Failed probes change the next deadline, not the initial diagnosis.
-    let was_probe = st.probing;
-    st.probing = false;
-    if st.until.is_some() && was_probe {
-        // probe failed: double the pause
-        st.level = (st.level + 1).min(16);
-        let mins = (base_min << st.level).min(max_min);
-        st.until = Some(now + Duration::minutes(mins));
-        st.entered += 1;
-        return true;
+
+    let was_probe = std::mem::take(&mut st.probing);
+    let entered = st.entered.saturating_add(1);
+    if let Some(pause) = &mut st.pause {
+        if !was_probe {
+            return false;
+        }
+        // Failed probes change the next deadline, not the initial diagnosis.
+        pause.level = (pause.level + 1).min(MAX_LEVEL);
+        let mins = (base_min << pause.level).min(max_min);
+        pause.until = now + Duration::minutes(mins);
+        pause.entered = entered;
+    } else {
+        st.observe(now, outcome);
+        if outcome == Outcome::Success {
+            return false;
+        }
+        prune_window(&mut st, now);
+        let (n, oks) = window(&st);
+        let ratio = oks as f64 / n as f64;
+        let timeouts = st.consecutive_timeouts >= TIMEOUT_STREAK;
+        if !timeouts && (n < MIN_REQUESTS || ratio > MAX_OK_RATIO) {
+            return false;
+        }
+        st.pause = Some(BackoffInfo {
+            host: st.key().clone(),
+            since: now,
+            until: now + Duration::minutes(base_min),
+            level: 0,
+            ok_ratio: (ratio * 100.0).round() / 100.0,
+            window_requests: n,
+            timeout_streak: if timeouts { st.consecutive_timeouts } else { 0 },
+            entered,
+        });
     }
-    if st.until.is_some() {
-        return false;
-    }
-    st.observe(now, outcome);
-    if outcome == Outcome::Success {
-        return false;
-    }
-    prune_window(&mut st, now);
-    let (n, oks) = window(&st);
-    if st.consecutive_timeouts >= TIMEOUT_STREAK
-        || (n >= MIN_REQUESTS && (oks as f64) / (n as f64) <= MAX_OK_RATIO)
-    {
-        st.level = 0;
-        st.until = Some(now + Duration::minutes(base_min.min(max_min)));
-        st.since = Some(now);
-        st.entered += 1;
-        return true;
-    }
-    false
+    st.entered = entered;
+    drop(st);
+    storage::save();
+    true
 }
 
 /// Hosts currently backing off (admin panel, health).
@@ -286,48 +315,28 @@ pub fn active() -> Vec<BackoffInfo> {
     if !settings().0 {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    for e in HOSTS.iter() {
-        let st = e.value();
-        let Some(until) = st.until else { continue };
-        let (n, oks) = window(st);
-        out.push(BackoffInfo {
-            host: e.key().clone(),
-            since: st.since.unwrap_or(until),
-            until,
-            level: st.level,
-            ok_ratio: if n > 0 {
-                (oks as f64 / n as f64 * 100.0).round() / 100.0
-            } else {
-                0.0
-            },
-            window_requests: n,
-            timeout_streak: if st.consecutive_timeouts >= TIMEOUT_STREAK {
-                st.consecutive_timeouts
-            } else {
-                0
-            },
-            entered: st.entered,
-        });
-    }
+    let mut out: Vec<_> = HOSTS.iter().filter_map(|st| st.pause.clone()).collect();
     out.sort_by(|a, b| a.host.cmp(&b.host));
     out
 }
 
 /// End the pause for `host` now (panel button).
 pub fn clear(host: &str) -> bool {
-    let key = host.trim().to_lowercase();
-    match HOSTS.get_mut(&key) {
-        Some(mut st) if st.until.is_some() => {
-            st.resume();
-            true
-        }
-        _ => false,
+    let Some(mut st) = HOSTS.get_mut(&host.trim().to_lowercase()) else {
+        return false;
+    };
+    if st.pause.is_none() {
+        return false;
     }
+    st.resume();
+    drop(st);
+    storage::save();
+    true
 }
 
 pub fn reset() {
     HOSTS.clear();
+    storage::save();
 }
 
 #[cfg(test)]
@@ -336,15 +345,20 @@ mod tests {
     use crab_core::config::{set_current, AppOptions};
 
     // the state is global: tests of this module run one at a time
-    static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    pub(super) static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-    fn configure(enabled: bool) {
+    pub(super) fn configure(enabled: bool) {
         let mut c = AppOptions::default();
         c.flaresolverr.backoff = enabled;
         c.flaresolverr.backoffMinutes = 15;
         c.flaresolverr.backoffMaxMinutes = 120;
         set_current(c);
         reset();
+    }
+
+    pub(super) fn expire(host: &str) {
+        let mut st = HOSTS.get_mut(host).unwrap();
+        st.pause.as_mut().unwrap().until = Utc::now() - Duration::seconds(1);
     }
 
     #[test]
@@ -360,7 +374,7 @@ mod tests {
         site_available(host);
         assert!(retry_at(host).is_some());
 
-        HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        expire(host);
         assert!(retry_at(host).is_none());
         assert!(!allow_warmup(host));
         let probe = admit(host).unwrap().unwrap();
@@ -393,7 +407,7 @@ mod tests {
         assert_eq!(a[0].timeout_streak, 0);
 
         // time passes: emulate by moving `until` into the past
-        HOSTS.get_mut(h).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        expire(h);
         assert!(
             retry_at(h).is_none(),
             "reading the deadline leaves the retry available"
@@ -409,7 +423,7 @@ mod tests {
         assert_eq!(a[0].level, 1);
         assert!(a[0].until > Utc::now() + Duration::minutes(29));
 
-        HOSTS.get_mut(h).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        expire(h);
         let probe = admit(h).unwrap().unwrap();
         assert!(!note(h, true), "a good probe ends the pause");
         drop(probe);
@@ -510,13 +524,13 @@ mod tests {
         for _ in 0..3 {
             note_timeout(host);
         }
-        HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        expire(host);
         admit(host).unwrap().unwrap().cancel();
         assert!(retry_at(host).is_none());
         assert_eq!(active()[0].level, 0, "cancelled before sending a request");
 
         for minutes in [30, 60, 120, 120] {
-            HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+            expire(host);
             let probe = admit(host).unwrap().unwrap();
             assert!(admit(host).is_err());
             let before = Utc::now();
@@ -530,7 +544,7 @@ mod tests {
             assert_eq!(pause.timeout_streak, 3);
             assert_eq!(pause.window_requests, 3);
         }
-        HOSTS.get_mut(host).unwrap().until = Some(Utc::now() - Duration::seconds(1));
+        expire(host);
         let probe = admit(host).unwrap().unwrap();
         assert!(!note(host, true));
         drop(probe);

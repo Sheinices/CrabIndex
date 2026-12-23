@@ -37,9 +37,9 @@ TorrentBy:
 | Маршрут | Параметры | Ответ | Описание |
 | --- | --- | --- | --- |
 | `/cron/torrentby/parse` | `page` (по умолчанию `0`) | лог `<раздел> - <page>`; `work` | Синхронно разбирает страницу `page` всех разделов |
-| `/cron/torrentby/UpdateTasksParse` | - | `ok` или `work` | Фоновое обновление карты страниц |
-| `/cron/torrentby/ParseAllTask` | - | `ok` или `work` | Фоновый полный обход карты |
-| `/cron/torrentby/ParseLatest` | `pages` (по умолчанию `5`) | строки `<раздел> - <page>`, `ok` или `work` | Первые `pages` страниц каждого раздела из карты |
+| `/cron/torrentby/UpdateTasksParse` | - | `ok`, `work`, `paused` или `disabled` | Фоновое обновление карты страниц |
+| `/cron/torrentby/ParseAllTask` | - | `ok`, `work`, `paused` или `disabled` | Фоновый полный обход карты |
+| `/cron/torrentby/ParseLatest` | `pages` (по умолчанию `5`) | Строки `<раздел> - <page>`, `ok`, `work`, `paused` или `disabled` | Первые `pages` страниц каждого раздела из карты |
 
 Разделы: `films`, `movies` (фильмы), `serials`, `series` (сериалы), `tv`, `humor` (ТВ и юмор), `cartoons` (мультфильмы), `anime`, `sport`.
 

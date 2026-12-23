@@ -53,10 +53,25 @@ pub(super) fn check_settings(settings: &TrackerSettings) -> Result<(), &'static 
     Ok(())
 }
 
+#[derive(Clone)]
 struct Failure {
     host: String,
     until: DateTime<Utc>,
     reason: String,
+}
+
+fn recent_failure(host: &str) -> Option<Failure> {
+    LAST_FAILURE
+        .lock()
+        .as_ref()
+        .filter(|f| f.host == host.trim_end_matches('/') && f.until > Utc::now())
+        .cloned()
+}
+
+/// A configured or cached cookie lets the listing run without a new login.
+pub(super) fn retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
+    let failure = recent_failure(&settings.host)?;
+    cookie_header(settings).is_none().then_some(failure.until)
 }
 
 /// A delayed response must not invalidate a newer session, even when the
@@ -276,13 +291,11 @@ pub(super) async fn ensure_logged_in() -> Result<(), String> {
     if cookie_header(settings).is_some() {
         return Ok(());
     }
-    if let Some(failure) = LAST_FAILURE.lock().as_ref() {
-        if failure.host == host && failure.until > Utc::now() {
-            return Err(format!(
-                "{} (retry after {})",
-                failure.reason, failure.until
-            ));
-        }
+    if let Some(failure) = recent_failure(host) {
+        return Err(format!(
+            "{} (retry after {})",
+            failure.reason, failure.until
+        ));
     }
     if settings.login_u().trim().is_empty() || settings.login_p().trim().is_empty() {
         return Err("credentials not configured (set Kinozal.login.u/p or Kinozal.cookie)".into());

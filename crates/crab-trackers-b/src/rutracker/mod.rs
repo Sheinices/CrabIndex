@@ -234,7 +234,7 @@ fn resolve_cat_filter(cat: Option<&str>) -> Option<Vec<String>> {
 /// Rebuild the page-slot map from live forum page counts (background).
 pub fn update_tasks_parse(cat: Option<String>) -> String {
     trackers::run_update_tasks_parse_in_background(
-        TRACKER_NAME,
+        &Starter,
         &UPDATE_TASKS_WORK,
         move |ct| async move {
             let cat_filter = resolve_cat_filter(cat.as_deref());
@@ -313,7 +313,7 @@ pub fn update_tasks_parse(cat: Option<String>) -> String {
 /// Full (or filtered) crawl of every slot in the page map (background, resumable cycle).
 pub fn parse_all_task(cat: Option<String>, max_pages: i32) -> String {
     trackers::run_parse_all_task_in_background(
-        TRACKER_NAME,
+        &Starter,
         &PARSE_ALL_TASK_WORK,
         move |ct| async move {
             let res = parse_all_inner(cat, max_pages, &ct).await;
@@ -509,7 +509,7 @@ pub async fn parse_latest(pages: i32) -> String {
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
     let mut status = StatusCode::OK;
     let result_status = &mut status;
-    let body = trackers::run_parse_latest(TRACKER_NAME, &PARSE_LATEST_LOCK, || async move {
+    let body = trackers::run_parse_latest(&Starter, &PARSE_LATEST_LOCK, || async move {
         let mut log = String::new();
         let sw = Instant::now();
         parser_log::write(TRACKER_NAME, format!("Starting ParseLatest pages={pages}"));
@@ -570,6 +570,9 @@ async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
         log
     })
     .await;
+    if body == trackers::PAUSED_RESULT {
+        status = StatusCode::SERVICE_UNAVAILABLE;
+    }
     (status, body)
 }
 

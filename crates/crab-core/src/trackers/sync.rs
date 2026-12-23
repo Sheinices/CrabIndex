@@ -22,10 +22,13 @@ use tokio_util::sync::CancellationToken;
 use crate::log::{self, cat};
 use crate::net::cf;
 
+use super::ParseAllStarter;
+
 pub const DISABLED_RESULT: &str = "disabled";
 pub const WORK_RESULT: &str = "work";
 pub const OK_RESULT: &str = "ok";
 pub const IDLE_RESULT: &str = "idle";
+pub const PAUSED_RESULT: &str = "paused";
 
 /// Cancel ParseAll if no activity (progress / yield) for this long.
 pub const PARSE_ALL_STALL_TIMEOUT: Duration = Duration::from_secs(45 * 60);
@@ -689,8 +692,26 @@ where
     OK_RESULT.into()
 }
 
+/// Check before any archive setup, including login and task-map migration.
+/// The runners still acquire their gates atomically after this check.
+pub fn archive_skip(starter: &dyn ParseAllStarter) -> Option<&'static str> {
+    let tracker = starter.tracker_name();
+    let result = if is_tracker_disabled(tracker) {
+        DISABLED_RESULT
+    } else if backfill_gate(tracker).is_busy() {
+        WORK_RESULT
+    } else if let Some(until) = starter.archive_retry_at().filter(|t| *t > Utc::now()) {
+        log_parse_skipped(tracker, &format!("source paused until {until}"));
+        return Some(PAUSED_RESULT);
+    } else {
+        return None;
+    };
+    log_parse_skipped(tracker, result);
+    Some(result)
+}
+
 pub fn run_parse_all_task_in_background<F, Fut>(
-    tracker: &str,
+    starter: &dyn ParseAllStarter,
     flag: &'static WorkFlag,
     action: F,
 ) -> String
@@ -698,11 +719,14 @@ where
     F: FnOnce(CancellationToken) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    run_in_background(tracker, "ParseAllTask", flag, action, None)
+    if let Some(reason) = archive_skip(starter) {
+        return reason.into();
+    }
+    run_in_background(starter.tracker_name(), "ParseAllTask", flag, action, None)
 }
 
 pub fn run_update_tasks_parse_in_background<F, Fut>(
-    tracker: &str,
+    starter: &dyn ParseAllStarter,
     flag: &'static WorkFlag,
     action: F,
 ) -> String
@@ -710,8 +734,11 @@ where
     F: FnOnce(CancellationToken) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
+    if let Some(reason) = archive_skip(starter) {
+        return reason.into();
+    }
     run_in_background(
-        tracker,
+        starter.tracker_name(),
         "UpdateTasksParse",
         flag,
         action,
@@ -720,15 +747,19 @@ where
 }
 
 /// ParseLatest: one run per tracker, excluded with ParseAll/UpdateTasks via the backfill gate.
-pub async fn run_parse_latest<F, Fut>(tracker: &str, lock: &LatestLock, build_log: F) -> String
+pub async fn run_parse_latest<F, Fut>(
+    starter: &dyn ParseAllStarter,
+    lock: &LatestLock,
+    build_log: F,
+) -> String
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = String>,
 {
-    if is_tracker_disabled(tracker) {
-        log_parse_skipped(tracker, DISABLED_RESULT);
-        return DISABLED_RESULT.into();
+    if let Some(reason) = archive_skip(starter) {
+        return reason.into();
     }
+    let tracker = starter.tracker_name();
     let backfill = backfill_gate(tracker);
     if !backfill.try_start() {
         log_parse_skipped(tracker, WORK_RESULT);

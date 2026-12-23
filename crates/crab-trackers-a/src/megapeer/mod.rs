@@ -14,6 +14,7 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::routing::any;
 use axum::Router;
+use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 
@@ -58,60 +59,52 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
 }
 
 pub fn update_tasks_parse() -> String {
-    trackers::run_update_tasks_parse_in_background(
-        TRACKER_NAME,
-        &UPDATE_TASKS_WORK,
-        |ct| async move {
-            for cat in CATEGORIES {
-                trackers::check(&ct)?;
-                let url = format!("{}/browse.php?cat={cat}", conf().Megapeer.rq_host());
-                let Some(html) = parser::get_megapeer_browse_page(&url, cat, &ct).await? else {
-                    continue;
-                };
-                let maxpages = parser::last_page_from_html(&html);
+    trackers::run_update_tasks_parse_in_background(&Starter, &UPDATE_TASKS_WORK, |ct| async move {
+        for cat in CATEGORIES {
+            trackers::check(&ct)?;
+            let url = format!("{}/browse.php?cat={cat}", conf().Megapeer.rq_host());
+            let Some(html) = parser::get_megapeer_browse_page(&url, cat, &ct).await? else {
+                continue;
+            };
+            let maxpages = parser::last_page_from_html(&html);
 
-                let mut g = TASK_PARSE.lock();
-                let val = g.entry(cat.to_string()).or_default();
-                for page in 0..=maxpages {
-                    if !val.iter().any(|i| i.page == page) {
-                        val.push(TaskParse::new(page));
-                    }
+            let mut g = TASK_PARSE.lock();
+            let val = g.entry(cat.to_string()).or_default();
+            for page in 0..=maxpages {
+                if !val.iter().any(|i| i.page == page) {
+                    val.push(TaskParse::new(page));
                 }
-                let pruned = parser::prune_pages_beyond_max(val, maxpages);
-                if pruned > 0 {
-                    parser_log::write(
-                        TRACKER_NAME,
-                        format!(
-                            "UpdateTasksParse cat={cat}: maxPage={maxpages}, pruned={pruned}, total={}",
-                            val.len()
-                        ),
-                    );
-                }
-                drop(g);
-                persist_task_parse();
             }
-            Ok(())
-        },
-    )
+            let pruned = parser::prune_pages_beyond_max(val, maxpages);
+            if pruned > 0 {
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!(
+                        "UpdateTasksParse cat={cat}: maxPage={maxpages}, pruned={pruned}, total={}",
+                        val.len()
+                    ),
+                );
+            }
+            drop(g);
+            persist_task_parse();
+        }
+        Ok(())
+    })
 }
 
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(
-        TRACKER_NAME,
-        &PARSE_ALL_TASK_WORK,
-        |ct| async move {
-            common::flat_parse_all(
-                TRACKER_NAME,
-                &TASK_PARSE,
-                TASK_PARSE_PATH,
-                &PARSE_LOCK,
-                || 0,
-                ct,
-                parser::parse_page,
-            )
-            .await
-        },
-    )
+    trackers::run_parse_all_task_in_background(&Starter, &PARSE_ALL_TASK_WORK, |ct| async move {
+        common::flat_parse_all(
+            TRACKER_NAME,
+            &TASK_PARSE,
+            TASK_PARSE_PATH,
+            &PARSE_LOCK,
+            || 0,
+            ct,
+            parser::parse_page,
+        )
+        .await
+    })
 }
 
 pub async fn parse_latest(pages: i32) -> String {
@@ -119,7 +112,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
-    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || {
+    common::run_latest_response(&Starter, &PARSE_LATEST_LOCK, || {
         common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,
@@ -140,6 +133,12 @@ impl trackers::ParseAllStarter for Starter {
     fn tracker_name(&self) -> &'static str {
         TRACKER_NAME
     }
+
+    fn archive_retry_at(&self) -> Option<DateTime<Utc>> {
+        // The anonymous listing client has its own origin-specific pause.
+        last_refusal(&conf().Megapeer.rq_host()).map(|pause| pause.until)
+    }
+
     async fn parse_all_task(&self) -> String {
         parse_all_task()
     }

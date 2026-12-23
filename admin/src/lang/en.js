@@ -108,6 +108,7 @@ export default {
     'There are no task maps yet, so everything shows zeros. They are built by UpdateTasksParse once a day at night (02:05–03:20 UTC), after which ParseAll crawls start in the morning. If you do not want to wait, run UpdateTasksParse for the tracker you need on the “Trackers” page.',
   job_running: 'running',
   job_paused: 'paused',
+  job_paused_until: 'paused until {time}',
   job_no_cycle: 'no cycle',
 
   // Update page

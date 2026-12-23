@@ -32,7 +32,7 @@ impl Quota {
         }
     }
 
-    fn deadline(&self, archive: bool) -> DateTime<Utc> {
+    pub(super) fn deadline(&self, archive: bool) -> DateTime<Utc> {
         if archive {
             // Give the scheduled parse the first opportunity to obtain new
             // hashes. Archive-only installations can resume independently.

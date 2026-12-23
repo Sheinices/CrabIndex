@@ -147,6 +147,7 @@ async fn cron_distinguishes_portal_limits_failed_reads_and_source_refusals() {
     let task_path = cycle::task_parse_path_for_tracker("megapeer");
     let tasks = TaskMap::from([("79".to_owned(), vec![TaskParse::new(0)])]);
     cycle::write_json_atomic(&task_path, &tasks).unwrap();
+    let before = std::fs::read(&task_path).unwrap();
     let rejection = after_browse_delay(megapeer::parse(0)).await;
     assert!(rejection.contains("HTTP 403 (Cloudflare 1006)"));
     assert_eq!(get("megapeer/parse").await.unwrap().status(), 503);
@@ -161,18 +162,13 @@ async fn cron_distinguishes_portal_limits_failed_reads_and_source_refusals() {
         503
     );
 
-    megapeer::parse_all_task();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while trackers::get_active_jobs()
-            .iter()
-            .any(|j| j.tracker == "megapeer")
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(cycle::read_cycle_progress("megapeer").1, 1);
+    assert_eq!(megapeer::parse_all_task(), "paused");
+    assert_eq!(megapeer::update_tasks_parse(), "paused");
+    assert!(trackers::get_active_jobs().is_empty());
+    let (cycle, pending, _) = cycle::read_cycle_progress("megapeer");
+    assert!(cycle.is_none());
+    assert_eq!(pending, 1);
+    assert_eq!(std::fs::read(&task_path).unwrap(), before);
     let saved_tasks: TaskMap = trackers::read_json_file(&task_path).unwrap();
     assert_eq!(saved_tasks["79"][0].parseAllFailCount, 0);
     assert_eq!(reads.load(SeqCst), 1);

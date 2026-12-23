@@ -20,12 +20,19 @@ import {
 } from "../components/ui.jsx";
 import { JobList } from "./Overview.jsx";
 import { parseAllProgress } from "./Trackers.jsx";
-import { formatNumber } from "../lib/format.js";
+import { formatDate, formatNumber } from "../lib/format.js";
 import { useT } from "../lang/index.jsx";
 
 function cycleStatus(job) {
   if (job.disabled) return { tone: "muted", label: "tr_off" };
   if (job.running) return { tone: "brand", label: "job_running" };
+  if (job.pending > 0 && job.retryAtUtc) {
+    return {
+      tone: "warn",
+      label: "job_paused_until",
+      vars: { time: formatDate(job.retryAtUtc) },
+    };
+  }
   if (job.pending > 0) return { tone: "warn", label: "job_paused" };
   return { tone: "muted", label: "job_no_cycle" };
 }
@@ -115,13 +122,13 @@ export function JobsPage() {
                   const status = cycleStatus(p);
                   return (
                     <li key={p.tracker}>
-                      <div className="mb-1.5 flex items-baseline justify-between gap-2 text-sm">
+                      <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-sm">
                         <span className="flex items-center gap-2 font-medium">
                           <StatusDot tone={status.tone} />
                           {p.tracker}
                         </span>
                         <span className="text-xs text-muted tabular-nums">
-                          {t(status.label)}{" "}
+                          {t(status.label, status.vars)}{" "}
                           · {formatNumber(p.pending)} /{" "}
                           {formatNumber(p.mapCount)}
                         </span>

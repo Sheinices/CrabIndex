@@ -115,77 +115,69 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
 
 /// Build the task map from each category pager, capped at the portal page window.
 pub fn update_tasks_parse() -> String {
-    trackers::run_update_tasks_parse_in_background(
-        TRACKER_NAME,
-        &UPDATE_TASKS_WORK,
-        |ct| async move {
-            for cat in categories::ids() {
-                trackers::check(&ct)?;
-                let c = conf();
-                let url = format!("{}/forum/portal.php?c={cat}", c.NNMClub.rq_host());
-                let html = net::get(
-                    &url,
-                    &Req::new()
-                        .cp1251()
-                        .timeout(10)
-                        .useproxy(c.NNMClub.useproxy)
-                        .cancel(&ct),
-                )
-                .await;
-                trackers::check(&ct)?;
-                let Some(html) = html.filter(|h| h.contains("NNM-Club</title>")) else {
-                    continue;
-                };
+    trackers::run_update_tasks_parse_in_background(&Starter, &UPDATE_TASKS_WORK, |ct| async move {
+        for cat in categories::ids() {
+            trackers::check(&ct)?;
+            let c = conf();
+            let url = format!("{}/forum/portal.php?c={cat}", c.NNMClub.rq_host());
+            let html = net::get(
+                &url,
+                &Req::new()
+                    .cp1251()
+                    .timeout(10)
+                    .useproxy(c.NNMClub.useproxy)
+                    .cancel(&ct),
+            )
+            .await;
+            trackers::check(&ct)?;
+            let Some(html) = html.filter(|h| h.contains("NNM-Club</title>")) else {
+                continue;
+            };
 
-                let maxpages = common::parse_int(&rx::group(
-                    &html,
-                    "<a href=\"[^\"]+\">([0-9]+)</a>[^<\n\r]+<a href=\"[^\"]+\">След.</a>",
-                    1,
-                ));
-                let task_count = pagination::clamp_task_page_count(maxpages);
+            let maxpages = common::parse_int(&rx::group(
+                &html,
+                "<a href=\"[^\"]+\">([0-9]+)</a>[^<\n\r]+<a href=\"[^\"]+\">След.</a>",
+                1,
+            ));
+            let task_count = pagination::clamp_task_page_count(maxpages);
 
-                let mut g = TASK_PARSE.lock();
-                let val = g.entry(cat.to_string()).or_default();
-                let mut added = 0;
-                for page in 0..task_count {
-                    if !val.iter().any(|i| i.page == page) {
-                        val.push(TaskParse::new(page));
-                        added += 1;
-                    }
+            let mut g = TASK_PARSE.lock();
+            let val = g.entry(cat.to_string()).or_default();
+            let mut added = 0;
+            for page in 0..task_count {
+                if !val.iter().any(|i| i.page == page) {
+                    val.push(TaskParse::new(page));
+                    added += 1;
                 }
-                let pruned = pagination::prune_tasks_beyond_portal_limit(val);
-                parser_log::write(
-                    TRACKER_NAME,
-                    format!(
-                        "UpdateTasksParse cat={cat}: pagerMax={maxpages}, taskCount={task_count}, \
-                         added={added}, pruned={pruned}, total={}",
-                        val.len()
-                    ),
-                );
             }
-            persist_task_parse();
-            Ok(())
-        },
-    )
+            let pruned = pagination::prune_tasks_beyond_portal_limit(val);
+            parser_log::write(
+                TRACKER_NAME,
+                format!(
+                    "UpdateTasksParse cat={cat}: pagerMax={maxpages}, taskCount={task_count}, \
+                         added={added}, pruned={pruned}, total={}",
+                    val.len()
+                ),
+            );
+        }
+        persist_task_parse();
+        Ok(())
+    })
 }
 
 pub fn parse_all_task() -> String {
-    trackers::run_parse_all_task_in_background(
-        TRACKER_NAME,
-        &PARSE_ALL_TASK_WORK,
-        |ct| async move {
-            common::flat_parse_all(
-                TRACKER_NAME,
-                &TASK_PARSE,
-                TASK_PARSE_PATH,
-                &PARSE_LOCK,
-                || conf().NNMClub.parse_delay(),
-                ct,
-                read_page,
-            )
-            .await
-        },
-    )
+    trackers::run_parse_all_task_in_background(&Starter, &PARSE_ALL_TASK_WORK, |ct| async move {
+        common::flat_parse_all(
+            TRACKER_NAME,
+            &TASK_PARSE,
+            TASK_PARSE_PATH,
+            &PARSE_LOCK,
+            || conf().NNMClub.parse_delay(),
+            ct,
+            read_page,
+        )
+        .await
+    })
 }
 
 pub async fn parse_latest(pages: i32) -> String {
@@ -193,7 +185,7 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn parse_latest_response(pages: i32) -> (StatusCode, String) {
-    common::run_latest_response(TRACKER_NAME, &PARSE_LATEST_LOCK, || {
+    common::run_latest_response(&Starter, &PARSE_LATEST_LOCK, || {
         common::flat_parse_latest_response(
             TRACKER_NAME,
             &TASK_PARSE,

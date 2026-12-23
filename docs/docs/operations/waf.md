@@ -104,15 +104,16 @@ waf:
 
 ### Встроенный список
 
-Эти домены зашиты в программу и блокируются всегда (`403`, причина `domain`) - для всех клиентов, кроме localhost, в том числе для IP из белого списка и локальной сети:
+При включённом WAF запросы с этих доменов и их поддоменов получают HTTP `403` с причиной `domain`. Правило действует и для IP из белого списка и локальной сети. Исключение составляют запросы с localhost.
 
 `ndst.pw`, `diskstation.me`, `krilzov.it`, `myds.me`, `lampa.stream`, `bylampa.online`, `abhq.ru`, `abmsx.tech`, `akter.black`,
 `lampa.click`, `lampa.land`, `lampa.run`, `lampa1.ru`, `line.pm`, `nnmtv.pw`, `tvigl.info`, `uspeh.sbs`, `usph.xyz`, `xabb.ru`,
 `kinohub.uk`, `zoominfo.com`, `torrstream.online`, `siaivo.tv`, `uspeh.my`, `netcraft.com`, `lampa-alex.ru`, `jac.red`,
+`aicrawler.store`, `lampa.app`, `voyeur-house.tv`, `maxvol.pro`, `pages.dev`, `duckdns.org`, `crazedns.ru`, `sslip.io`, `cobold.media`, `lampa.vip`,
 `my.lampa.qzz.io`, `lampaua.mooo.com`, `siaivo.isroot.in`, `beta.l-vid.online`, `siaivo.github.io`, `lmp.pp.ua`, `cinema.msxplayer.ru`.
 
 :::warning[Внимание]
-Встроенный список нельзя изменить, отключить или обойти через админ-панель, `Data/waf.json` или `init.yaml`: добавить такой домен (или его поддомен) в белый список доменов нельзя, удалить из списка - тоже. Изменить его можно только правкой исходного кода (`crates/crabindex/src/waf/domains.rs`) и пересборкой.
+Правила для `pages.dev`, `duckdns.org` и `sslip.io` охватывают все сайты в этих зонах. Через панель, `Data/waf.json` или `init.yaml` нельзя удалить встроенное правило или разрешить отдельный поддомен. Для изменения списка отредактируйте `crates/crabindex/src/waf/domains.rs` и пересоберите сервер.
 :::
 
 ### Чёрный и белый списки доменов
