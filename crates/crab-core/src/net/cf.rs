@@ -99,6 +99,12 @@ pub trait ChallengeSolver: Send + Sync {
         None
     }
 
+    /// An expired browser deadline still awaiting its first real request.
+    /// Inspecting it must not reserve a request or reset any limits.
+    fn awaiting_probe_since(&self, _host: &str) -> Option<DateTime<Utc>> {
+        None
+    }
+
     /// Fetch a page through the browser / cffetch fast path. `None` when it failed.
     async fn fetch(
         &self,
@@ -211,6 +217,15 @@ pub fn retry_at(url: &str) -> Option<DateTime<Utc>> {
             .get()
             .and_then(|solver| solver.retry_at(url.host_str()?)),
     )
+}
+
+/// Let a tracker give fresh listings first use of a recovered source.
+pub fn awaiting_probe_since(url: &str) -> Option<DateTime<Utc>> {
+    if !solver_enabled() {
+        return None;
+    }
+    let url = url::Url::parse(url).ok()?;
+    SOLVER.get()?.awaiting_probe_since(url.host_str()?)
 }
 
 /// 403/503 with `cf-mitigated` header.

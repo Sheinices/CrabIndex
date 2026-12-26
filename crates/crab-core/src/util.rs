@@ -118,22 +118,29 @@ pub fn embedded_magnet(block: &str) -> Option<String> {
     Some(format!("magnet:?xt=urn:btih:{hash}"))
 }
 
-/// Only a complete xt parameter identifies a revision. Text in dn or tr is not a hash.
+/// Only matching, complete v1 xt parameters identify a single revision.
+/// A hybrid link may additionally contain a v2 hash.
 pub fn magnet_xt_hash(magnet: &str) -> Option<String> {
     let url = url::Url::parse(magnet).ok()?;
     if url.scheme() != "magnet" {
         return None;
     }
-    url.query_pairs().find_map(|(name, value)| {
+    let mut revision = None;
+    for (name, value) in url.query_pairs() {
         if name != "xt" || !value.to_ascii_lowercase().starts_with("urn:btih:") {
-            return None;
+            continue;
         }
         let token = &value["urn:btih:".len()..];
         if !matches!(token.len(), 32 | 40) || !token.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return None;
         }
-        magnet_infohash(&value)
-    })
+        let hash = magnet_infohash(&value)?;
+        if revision.as_ref().is_some_and(|previous| previous != &hash) {
+            return None;
+        }
+        revision = Some(hash);
+    }
+    revision
 }
 
 /// Lowercase 40-hex BitTorrent v1 infohash from a magnet link.
@@ -210,6 +217,19 @@ mod tests {
                 .as_deref(),
             Some("abcdef0123456789abcdef0123456789abcdef01")
         );
+    }
+
+    #[test]
+    fn a_revision_must_be_unambiguous_across_xt_parameters() {
+        let hash = "b".repeat(40);
+        let other = "c".repeat(40);
+        let link = format!(
+            "magnet:?xt=urn:btih:{hash}&xt=urn:btmh:1220{}",
+            "a".repeat(64)
+        );
+        let same = format!("{link}&xt=urn:btih:{}", hash.to_uppercase());
+        assert_eq!(magnet_xt_hash(&same), Some(hash));
+        assert!(magnet_xt_hash(&format!("{link}&xt=urn:btih:{other}")).is_none());
     }
 
     #[test]

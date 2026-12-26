@@ -22,6 +22,15 @@ pub static MASTER_DB: Lazy<DashMap<String, MasterDbShard>> = Lazy::new(load_mast
 static DIRTY: AtomicBool = AtomicBool::new(false);
 static PERSIST_LOCK: Mutex<()> = parking_lot::const_mutex(());
 
+// Offline maintenance uses the same lazy index. Loading it must not change
+// the sync checkpoint or convert a legacy file during a read-only report.
+enum StartupAction {
+    ConvertLegacy,
+    ResetSync,
+}
+
+static STARTUP_ACTION: Mutex<Option<StartupAction>> = parking_lot::const_mutex(None);
+
 fn mark_dirty() {
     DIRTY.store(true, Ordering::SeqCst);
 }
@@ -62,22 +71,29 @@ fn load_master_db() -> DashMap<String, MasterDbShard> {
                 }
             }
             if !map.is_empty() {
-                let snapshot: HashMap<String, MasterDbShard> = map
-                    .iter()
-                    .map(|e| (e.key().clone(), e.value().clone()))
-                    .collect();
-                write_gz_json(main, &snapshot);
+                *STARTUP_ACTION.lock() = Some(StartupAction::ConvertLegacy);
                 return map;
             }
         }
     }
-    let _ = std::fs::remove_file("Data/temp/lastsync.txt");
+    *STARTUP_ACTION.lock() = Some(StartupAction::ResetSync);
     DashMap::new()
 }
 
-/// Force masterDb load (call at startup before serving requests).
+/// Apply server-only startup actions once, before serving requests.
 pub fn init_master_db() -> usize {
-    MASTER_DB.len()
+    let count = MASTER_DB.len();
+    let action = STARTUP_ACTION.lock().take();
+    match action {
+        Some(StartupAction::ConvertLegacy) => {
+            write_gz_json("Data/masterDb.bz", &snapshot_for_disk());
+        }
+        Some(StartupAction::ResetSync) => {
+            let _ = std::fs::remove_file("Data/temp/lastsync.txt");
+        }
+        None => {}
+    }
+    count
 }
 
 pub fn master_db() -> &'static DashMap<String, MasterDbShard> {
@@ -138,7 +154,7 @@ pub(crate) fn add_or_update_master_db(key: &str, updated: DateTime<Utc>) {
 
 /// Persist masterDb + daily backup, drop the 3-days-old backup.
 pub fn save_changes_to_file() {
-    persist_master_db(false);
+    let _ = persist_master_db(false);
 }
 
 fn persist_with(
@@ -158,23 +174,22 @@ fn persist_with(
     Ok(true)
 }
 
-fn persist_master_db(only_if_dirty: bool) -> bool {
-    match persist_with(&DIRTY, &PERSIST_LOCK, only_if_dirty, save_snapshot) {
-        Ok(saved) => saved,
-        Err(error) => {
-            log::warn(cat::FDB, format!("masterDb persistence failed: {error}"));
-            false
-        }
-    }
+fn persist_master_db(only_if_dirty: bool) -> std::io::Result<bool> {
+    persist_with(&DIRTY, &PERSIST_LOCK, only_if_dirty, save_snapshot).inspect_err(|error| {
+        log::warn(cat::FDB, format!("masterDb persistence failed: {error}"));
+    })
+}
+
+fn snapshot_for_disk() -> HashMap<String, MasterDbShard> {
+    MASTER_DB
+        .iter()
+        .map(|e| (e.key().clone(), e.value().clone()))
+        .collect()
 }
 
 fn save_snapshot() -> std::io::Result<()> {
-    let snapshot: HashMap<String, MasterDbShard> = MASTER_DB
-        .iter()
-        .map(|e| (e.key().clone(), e.value().clone()))
-        .collect();
     // fastest gzip level: this file is rewritten every few minutes and read once at start
-    write_gz_json_fast("Data/masterDb.bz", &snapshot)?;
+    write_gz_json_fast("Data/masterDb.bz", &snapshot_for_disk())?;
     let today = dated_name(0);
     if !std::path::Path::new(&today).exists() {
         let _ = std::fs::copy("Data/masterDb.bz", &today);
@@ -187,6 +202,11 @@ fn save_snapshot() -> std::io::Result<()> {
 }
 
 pub fn save_changes_if_dirty() -> bool {
+    try_save_changes_if_dirty().unwrap_or(false)
+}
+
+/// Distinguish an unchanged index from an attempted write that failed.
+pub fn try_save_changes_if_dirty() -> std::io::Result<bool> {
     persist_master_db(true)
 }
 

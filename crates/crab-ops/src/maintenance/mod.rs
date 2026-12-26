@@ -8,10 +8,12 @@
 //! * `safe`   - scan + fill empty `_sn/_so`/name fields, drop null rows, migrate rows whose
 //!   bucket key changed, drop empty buckets from masterDb;
 //! * `full`   - `safe` + remove rows without magnet and types, re-key rows whose dict key
-//!   differs from `url`, remigrate bucket mismatches, drop masterDb keys without shard file,
-//!   delete orphan shard files.
+//!   differs from `url`, remigrate bucket mismatches, drop masterDb keys without shard file.
+//!
+//! Files outside the masterDb snapshot are reported and preserved in every mode.
 
 pub mod resume;
+mod shards;
 
 use axum::extract::Query;
 use axum::routing::any;
@@ -146,7 +148,8 @@ pub fn check(mode: &str, sample_size: i32, exclude_numeric_xx: bool) -> String {
             })
             .await;
             match r {
-                Ok(Ok(_)) => Ok(()),
+                Ok(Ok(true)) => Ok(()),
+                Ok(Ok(false)) => Err(anyhow::anyhow!("FileDB maintenance failed")),
                 Ok(Err(c)) => Err(c.into()),
                 Err(e) => Err(anyhow::anyhow!("{e}")),
             }
@@ -204,9 +207,13 @@ impl IssueBucket {
     }
 
     pub fn add(&mut self, v: Value) {
+        self.add_sample(|| v);
+    }
+
+    fn add_sample(&mut self, sample: impl FnOnce() -> Value) {
         self.count += 1;
         if self.sample.len() < self.sample_size {
-            self.sample.push(v);
+            self.sample.push(sample());
         }
     }
 
@@ -222,57 +229,10 @@ pub struct FixedCounts {
     pub migrated: i64,
     pub emptyBucketsRemoved: i64,
     pub missingShardKeysRemoved: i64,
+    /// Retained for compatibility with older reports. Always zero.
     pub orphansDeleted: i64,
     pub urlKeyFixed: i64,
     pub incompleteRemoved: i64,
-}
-
-fn full_path_lower(p: &str) -> String {
-    let path = Path::new(p);
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|d| d.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    let mut out = std::path::PathBuf::new();
-    for c in abs.components() {
-        match c {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            x => out.push(x.as_os_str()),
-        }
-    }
-    out.to_string_lossy().to_lowercase()
-}
-
-/// Every file under `Data/fdb` (relative paths like `Data/fdb/ab/cdef…`), skipping `*.tmp`.
-fn shard_files(ct: &CancellationToken) -> Result<Vec<String>, Cancelled> {
-    let mut out = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from("Data/fdb")];
-    while let Some(dir) = stack.pop() {
-        trackers::check(ct)?;
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else {
-                let s = p.to_string_lossy().to_string();
-                if !s.to_lowercase().ends_with(".tmp") {
-                    out.push(s);
-                }
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn row_ref(fdb_key: &str, url: &str, t: &TorrentDetails) -> Value {
@@ -286,12 +246,18 @@ fn row_names(fdb_key: &str, url: &str, t: &TorrentDetails) -> Value {
     })
 }
 
+struct Scan {
+    report: Map<String, Value>,
+    unreadable: HashSet<String>,
+}
+
 fn scan(
     sample_size: i32,
     exclude_numeric_xx: bool,
     ct: &CancellationToken,
     console: bool,
-) -> Result<Map<String, Value>, Cancelled> {
+) -> Result<Scan, Cancelled> {
+    let _pace = fdb::pace::scan();
     let mut null_value = IssueBucket::new(sample_size);
     let mut missing_name = IssueBucket::new(sample_size);
     let mut missing_originalname = IssueBucket::new(sample_size);
@@ -303,12 +269,16 @@ fn scan(
     let mut url_key_mismatch = IssueBucket::new(sample_size);
     let mut empty_magnet_or_types = IssueBucket::new(sample_size);
     let mut missing_shard_file = IssueBucket::new(sample_size);
+    let mut unreadable_shard_file = IssueBucket::new(sample_size);
+    let mut layout_mismatch = IssueBucket::new(sample_size);
+    let mut unreadable = HashSet::new();
     let mut empty_shard_listed = IssueBucket::new(sample_size);
     let mut xx_keys = IssueBucket::new(sample_size);
 
     let mut expected: HashSet<String> = HashSet::new();
     let mut total_torrents: i64 = 0;
     let master = fdb::master_db_snapshot();
+    let levels = crab_core::conf().fdbPathLevels;
     let n = master.len();
     PROGRESS_TOTAL.store(n as i64, Ordering::SeqCst);
     let mut last_log = Instant::now();
@@ -326,30 +296,53 @@ fn scan(
             last_log = Instant::now();
         }
 
-        let shard_path = fdb::path_for_key(fdb_key);
-        expected.insert(full_path_lower(&shard_path));
+        let shard_path = fdb::shard_path(fdb_key, levels);
+        expected.insert(shard_path.clone());
 
         if is_xx_key(fdb_key, exclude_numeric_xx) {
             xx_keys.add(json!({ "key": fdb_key }));
         }
 
-        if !Path::new(&shard_path).exists() {
-            missing_shard_file.add(json!({ "fdbKey": fdb_key, "path": shard_path }));
-            continue;
-        }
-
-        let (db, null_urls) = nulls::load_rows_lenient(fdb_key);
-        if db.is_empty() && null_urls.is_empty() {
+        let rows = match shards::read_indexed(fdb_key, &shard_path, levels) {
+            Ok(rows) => rows,
+            Err(shards::Problem::Missing) => {
+                missing_shard_file.add_sample(|| json!({ "fdbKey": fdb_key, "path": shard_path }));
+                continue;
+            }
+            Err(shards::Problem::OtherLayout(other_path)) => {
+                unreadable.insert(fdb_key.clone());
+                layout_mismatch.add_sample(|| {
+                    json!({
+                        "fdbKey": fdb_key,
+                        "path": shard_path,
+                        "alternatePath": other_path
+                    })
+                });
+                expected.insert(other_path);
+                continue;
+            }
+            Err(problem) => {
+                unreadable.insert(fdb_key.clone());
+                unreadable_shard_file.add_sample(|| {
+                    json!({
+                        "fdbKey": fdb_key,
+                        "path": shard_path,
+                        "kind": problem.kind()
+                    })
+                });
+                continue;
+            }
+        };
+        if rows.is_empty() {
             empty_shard_listed.add(json!({ "fdbKey": fdb_key, "path": shard_path }));
             continue;
         }
-        for url in &null_urls {
+        for (url, row) in &rows {
             total_torrents += 1;
-            null_value.add(json!({ "fdbKey": fdb_key, "url": url }));
-        }
-
-        for (url, t) in &db {
-            total_torrents += 1;
+            let Some(t) = row else {
+                null_value.add(json!({ "fdbKey": fdb_key, "url": url }));
+                continue;
+            };
             if util::is_blank(&t.trackerName) {
                 missing_tracker_name.add(row_ref(fdb_key, url, t));
             }
@@ -395,16 +388,21 @@ fn scan(
         }
     }
 
-    let mut orphans = IssueBucket::new(sample_size);
-    if Path::new("Data/fdb").is_dir() {
-        for f in shard_files(ct)? {
-            if !expected.contains(&full_path_lower(&f)) {
-                orphans.add(json!({ "path": f }));
-            }
-        }
-    }
+    drop(master);
+    set_detail("orphan-scan");
+    let orphan_files = shards::inspect_unindexed(&expected, sample_size, ct, console)?;
 
     let mut report = Map::new();
+    if n == 0
+        && orphan_files["count"]
+            .as_i64()
+            .is_some_and(|count| count > 0)
+    {
+        let warning = "No masterDb keys loaded. Check the index and its backups before recovery.";
+        log_progress(console, warning);
+        log::warn(cat::FDB, warning);
+        report.insert("warning".into(), Value::String(warning.into()));
+    }
     report.insert(
         "totals".into(),
         json!({ "fdbKeys": n, "torrents": total_torrents }),
@@ -426,12 +424,14 @@ fn scan(
             "bucketMismatch": bucket_mismatch.to_value(),
             "urlKeyMismatch": url_key_mismatch.to_value(),
             "missingShardFile": missing_shard_file.to_value(),
+            "shardLayoutMismatch": layout_mismatch.to_value(),
+            "unreadableShardFile": unreadable_shard_file.to_value(),
             "emptyShardListed": empty_shard_listed.to_value(),
-            "orphanShardFiles": orphans.to_value(),
+            "orphanShardFiles": orphan_files,
             "emptyMagnetOrTypes": empty_magnet_or_types.to_value()
         }),
     );
-    Ok(report)
+    Ok(Scan { report, unreadable })
 }
 
 /// Fill empty `_sn` / `_so` (and name / originalname). Returns (fixedSn, fixedSo).
@@ -486,10 +486,34 @@ pub fn migration_target(t: &TorrentDetails, current_key: &str) -> Option<String>
     }
 }
 
-fn apply_safe_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(), Cancelled> {
+/// Moving a row into an old file would also reactivate its unrelated contents.
+/// A repair may extend a readable active bucket or create a missing file.
+fn accepts_migration(key: &str, unreadable: &HashSet<String>) -> bool {
+    if unreadable.contains(key) {
+        return false;
+    }
+    if fdb::master_db().contains_key(key) {
+        return true;
+    }
+    matches!(
+        std::fs::symlink_metadata(fdb::path_for_key(key)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+fn apply_safe_fixes(
+    fixed: &mut FixedCounts,
+    unreadable: &HashSet<String>,
+    ct: &CancellationToken,
+) -> Result<(), Cancelled> {
     let _pace = fdb::pace::scan();
     for (key, _) in fdb::master_db_snapshot() {
         trackers::check(ct)?;
+        // A missing file is not an empty shard. Only full mode may remove
+        // its index entry, after checking for an in-flight writer.
+        if unreadable.contains(&key) || !Path::new(&fdb::path_for_key(&key)).exists() {
+            continue;
+        }
         let Some((w, nulls_removed)) = nulls::open_write_clean(&key) else {
             continue;
         };
@@ -508,6 +532,9 @@ fn apply_safe_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
                     fixed.searchFieldsFixed += 1;
                     touched = true;
                     if let Some(nk) = migration_target(t, &key) {
+                        if !accepts_migration(&nk, unreadable) {
+                            continue;
+                        }
                         to_migrate.push((t.clone(), nk));
                         remove.push(url.clone());
                     }
@@ -526,25 +553,31 @@ fn apply_safe_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
                 fixed.migrated += 1;
             }
         }
-        if w.is_empty() {
-            fdb::remove_key_from_master_db(&key);
-            fixed.emptyBucketsRemoved += 1;
-            changed = true;
-        }
         if changed {
             w.mark_changed();
+        }
+        if w.unregister_if_empty() {
+            fixed.emptyBucketsRemoved += 1;
         }
     }
     Ok(())
 }
 
-fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(), Cancelled> {
+fn apply_full_fixes(
+    fixed: &mut FixedCounts,
+    unreadable: &HashSet<String>,
+    ct: &CancellationToken,
+) -> Result<(), Cancelled> {
     let _pace = fdb::pace::scan();
     for (key, _) in fdb::master_db_snapshot() {
         trackers::check(ct)?;
+        if unreadable.contains(&key) {
+            continue;
+        }
         if matches!(Path::new(&fdb::path_for_key(&key)).try_exists(), Ok(false)) {
-            fdb::remove_key_from_master_db(&key);
-            fixed.missingShardKeysRemoved += 1;
+            if fdb::open_write(&key).is_some_and(|w| w.unregister_if_empty()) {
+                fixed.missingShardKeysRemoved += 1;
+            }
             continue;
         }
         let Some((w, nulls_removed)) = nulls::open_write_clean(&key) else {
@@ -563,6 +596,9 @@ fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
                     continue;
                 }
                 if let Some(nk) = migration_target(t, &key) {
+                    if !accepts_migration(&nk, unreadable) {
+                        continue;
+                    }
                     to_migrate.push((t.clone(), nk));
                     migrate_urls.push(url.clone());
                     continue;
@@ -600,50 +636,37 @@ fn apply_full_fixes(fixed: &mut FixedCounts, ct: &CancellationToken) -> Result<(
                 fixed.migrated += 1;
             }
         }
-        if w.is_empty() {
-            fdb::remove_key_from_master_db(&key);
-            fixed.emptyBucketsRemoved += 1;
-            changed = true;
-        }
         if changed {
             w.mark_changed();
         }
+        if w.unregister_if_empty() {
+            fixed.emptyBucketsRemoved += 1;
+        }
     }
 
-    if !Path::new("Data/fdb").is_dir() {
-        return Ok(());
-    }
-    let expected: HashSet<String> = fdb::master_db_snapshot()
-        .iter()
-        .map(|(k, _)| full_path_lower(&fdb::path_for_key(k)))
-        .collect();
-    for f in shard_files(ct)? {
-        trackers::check(ct)?;
-        if expected.contains(&full_path_lower(&f)) {
-            continue;
-        }
-        match std::fs::remove_file(&f) {
-            Ok(()) => fixed.orphansDeleted += 1,
-            Err(e) => log::warn(
-                cat::FDB,
-                format!("maintenance: failed to delete orphan {f}: {e}"),
-            ),
-        }
-    }
+    // A snapshot cannot prove that a file is disposable. Inactive files can
+    // hold unique legacy rows, and parsers may have reactivated them mid-scan.
     Ok(())
 }
 
-fn write_report(report: &Value) {
-    let _ = std::fs::create_dir_all("Data/temp");
-    let res = serde_json::to_string_pretty(report)
-        .map_err(std::io::Error::other)
-        .and_then(|s| std::fs::write(REPORT_PATH, s));
-    if let Err(e) = res {
-        log::warn(
-            cat::FDB,
-            format!("maintenance: failed to write {REPORT_PATH}: {e}"),
+fn publish_report(mut report: Value, console: bool) -> bool {
+    let result = std::fs::create_dir_all("Data/temp")
+        .and_then(|_| trackers::cycle::write_json_atomic(REPORT_PATH, &report));
+    if let Err(error) = result {
+        let message = format!("maintenance: failed to write {REPORT_PATH}: {error}");
+        log::warn(cat::FDB, &message);
+        log_progress(console, &message);
+        report["ok"] = Value::Bool(false);
+        report["reportError"] = Value::String(message);
+    } else {
+        log_progress(
+            console,
+            &format!("maintenance: report written to {REPORT_PATH}"),
         );
     }
+    let ok = report["ok"] == true;
+    *LAST_REPORT.lock() = Some(report);
+    ok
 }
 
 fn run_inner(
@@ -653,7 +676,7 @@ fn run_inner(
     ct: &CancellationToken,
     console: bool,
     started: DateTime<Utc>,
-) -> Result<Value, Cancelled> {
+) -> Result<bool, Cancelled> {
     let sw = Instant::now();
     log_progress(
         console,
@@ -667,30 +690,43 @@ fn run_inner(
         format!("maintenance: Check started mode={mode} sampleSize={sample_size}"),
     );
 
-    let mut report = scan(sample_size, exclude_numeric_xx, ct, console)?;
+    let Scan {
+        mut report,
+        unreadable,
+    } = scan(sample_size, exclude_numeric_xx, ct, console)?;
     trackers::check(ct)?;
 
     let mut fixed = FixedCounts::default();
     if mode == "safe" || mode == "full" {
         set_detail("fix");
         log_progress(console, "maintenance: applying safe fixes…");
-        apply_safe_fixes(&mut fixed, ct)?;
+        apply_safe_fixes(&mut fixed, &unreadable, ct)?;
     }
     if mode == "full" {
         set_detail("full-fix");
         log_progress(console, "maintenance: applying full fixes…");
-        apply_full_fixes(&mut fixed, ct)?;
+        apply_full_fixes(&mut fixed, &unreadable, ct)?;
     }
     if mode == "safe" || mode == "full" {
         set_detail("save");
-        log_progress(console, "maintenance: saving masterDb + rebuilding fastdb…");
-        fdb::save_changes_to_file();
+        log_progress(
+            console,
+            "maintenance: saving index changes + rebuilding fastdb…",
+        );
+        // An unavailable masterDb loads as an empty map. A no-op repair
+        // must never replace a recoverable file with that empty snapshot.
+        if let Err(error) = fdb::try_save_changes_if_dirty() {
+            let message = format!("maintenance: failed to save masterDb: {error}");
+            log_progress(console, &message);
+            report.insert("error".into(), Value::String(message));
+        }
         let _ = std::panic::catch_unwind(index::rebuild);
     }
 
     let elapsed = sw.elapsed().as_secs_f64();
     let fixed_v = serde_json::to_value(&fixed).unwrap_or(Value::Null);
-    report.insert("ok".into(), Value::Bool(true));
+    let ok = !report.contains_key("error");
+    report.insert("ok".into(), Value::Bool(ok));
     report.insert("mode".into(), Value::String(mode.to_string()));
     report.insert("running".into(), Value::Bool(false));
     report.insert(
@@ -708,23 +744,17 @@ fn run_inner(
     report.insert("fixed".into(), fixed_v.clone());
 
     let totals = report.get("totals").cloned().unwrap_or(Value::Null);
-    let report = Value::Object(report);
-    *LAST_REPORT.lock() = Some(report.clone());
-    write_report(&report);
+    let ok = publish_report(Value::Object(report), console);
 
     let summary = format!(
-        "maintenance: finished mode={mode} duration={elapsed:.1}s keys={{ fdbKeys = {}, torrents = {} }} fixed={}",
+        "maintenance: finished mode={mode} ok={ok} duration={elapsed:.1}s keys={{ fdbKeys = {}, torrents = {} }} fixed={}",
         totals.get("fdbKeys").cloned().unwrap_or(Value::Null),
         totals.get("torrents").cloned().unwrap_or(Value::Null),
         serde_json::to_string(&fixed_v).unwrap_or_default()
     );
     log_progress(console, &summary);
-    log_progress(
-        console,
-        &format!("maintenance: report written to {REPORT_PATH}"),
-    );
     log::info(cat::FDB, summary);
-    Ok(report)
+    Ok(ok)
 }
 
 /// Run the integrity job synchronously. `Ok(true)` when the report finished with ok=true;
@@ -753,7 +783,7 @@ pub fn run(
         run_inner(&mode, sample_size, exclude_numeric_xx, ct, console, started)
     }));
     let out = match res {
-        Ok(Ok(_)) => Ok(true),
+        Ok(Ok(ok)) => Ok(ok),
         Ok(Err(Cancelled)) => {
             log_progress(console, "maintenance: cancelled");
             log::warn(cat::FDB, "maintenance: Check cancelled");
@@ -774,8 +804,7 @@ pub fn run(
                 "startedAt": time::format_net(&started),
                 "finishedAt": time::format_net(&Utc::now()),
             });
-            *LAST_REPORT.lock() = Some(r.clone());
-            write_report(&r);
+            publish_report(r, console);
             Ok(false)
         }
     };

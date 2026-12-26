@@ -96,9 +96,7 @@ pub fn remove_bucket(
         true
     });
     let migrated = migrate_all(&w, to_migrate);
-    if w.is_empty() {
-        fdb::remove_key_from_master_db(&key);
-    }
+    w.unregister_if_empty();
     drop(w);
     fdb::save_changes_to_file();
     json!({
@@ -146,13 +144,12 @@ pub fn fix_empty_search_fields() -> Value {
         });
         let had_migrations = !to_migrate.is_empty();
         migrated += migrate_all(&w, to_migrate);
-        if w.is_empty() {
-            fdb::remove_key_from_master_db(&key);
-            bucket_changed = true;
-        }
-        if bucket_changed || had_migrations || nulls_removed > 0 {
-            affected += 1;
+        let changed = bucket_changed || had_migrations || nulls_removed > 0;
+        if changed {
             w.mark_changed();
+        }
+        if w.unregister_if_empty() || changed {
+            affected += 1;
         }
     }
     fdb::save_changes_to_file();

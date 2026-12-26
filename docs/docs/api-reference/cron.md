@@ -182,8 +182,10 @@ curl "http://127.0.0.1:9117/cron/maintenance/Status"
       "bucketMismatch": { "count": 14, "sample": [] },
       "urlKeyMismatch": { "count": 0, "sample": [] },
       "missingShardFile": { "count": 0, "sample": [] },
+      "shardLayoutMismatch": { "count": 0, "sample": [] },
+      "unreadableShardFile": { "count": 0, "sample": [] },
       "emptyShardListed": { "count": 1, "sample": [] },
-      "orphanShardFiles": { "count": 0, "sample": [] },
+      "orphanShardFiles": { "count": 0, "sample": [], "byContent": {}, "directoryErrors": 0 },
       "emptyMagnetOrTypes": { "count": 37, "sample": [] }
     },
     "fixed": { "nullRemoved": 0, "searchFieldsFixed": 0, "migrated": 0, "emptyBucketsRemoved": 0, "missingShardKeysRemoved": 0, "orphansDeleted": 0, "urlKeyFixed": 0, "incompleteRemoved": 0 }

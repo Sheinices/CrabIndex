@@ -173,6 +173,69 @@ pub(super) fn retry_time(value: Option<&str>, now: DateTime<Utc>) -> DateTime<Ut
         .unwrap_or(now + Duration::minutes(5))
 }
 
+enum FeedResponse {
+    Body(Vec<u8>),
+    Stop(PageOutcome),
+}
+
+async fn fetch_once(
+    client: &reqwest::Client,
+    base: &str,
+    cat: &str,
+) -> Result<FeedResponse, reqwest::Error> {
+    let response = client
+        .get(format!("{base}/{cat}.atom"))
+        .header(ACCEPT, "application/atom+xml")
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await?;
+    let status = response.status();
+    if !status.is_success() {
+        parser_log::write(TRACKER_NAME, format!("Atom forum {cat}: HTTP {status}"));
+        let outcome = if matches!(status.as_u16(), 429 | 503) {
+            let until = retry_time(
+                response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+                Utc::now(),
+            );
+            *RETRY.lock() = Some((base.to_owned(), until));
+            PageOutcome::Deferred(until)
+        } else if status.is_server_error() || status.as_u16() == 403 {
+            PageOutcome::Unavailable
+        } else {
+            PageOutcome::Incomplete
+        };
+        return Ok(FeedResponse::Stop(outcome));
+    }
+    match net::http::try_read_body(response, 2_000_000).await? {
+        Some(bytes) => Ok(FeedResponse::Body(bytes)),
+        None => {
+            parser_log::write(
+                TRACKER_NAME,
+                format!("Atom forum {cat}: response too large"),
+            );
+            Ok(FeedResponse::Stop(PageOutcome::Incomplete))
+        }
+    }
+}
+
+// Never log reqwest's URL: the configured source may contain credentials.
+fn transport_failure(error: &reqwest::Error) -> Option<&'static str> {
+    if error.is_timeout() {
+        Some("timeout")
+    } else if error.is_connect() {
+        Some("connect")
+    } else if error.is_body() || error.is_decode() {
+        Some("body")
+    } else if error.is_request() && !error.is_redirect() && !error.is_builder() {
+        Some("request")
+    } else {
+        None
+    }
+}
+
 pub(super) async fn read(
     base: &str,
     settings: &TrackerSettings,
@@ -190,48 +253,46 @@ pub(super) async fn read(
         return Ok(PageOutcome::Deferred(*until));
     }
     let url = format!("{base}/{cat}.atom");
-    trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct).await?;
-    trackers::note_request(TRACKER_NAME);
     let Some(client) = net::raw_client(&url, settings.useproxy, true) else {
         return Ok(PageOutcome::Unavailable);
     };
-    let request = client
-        .get(&url)
-        .header(ACCEPT, "application/atom+xml")
-        .timeout(std::time::Duration::from_secs(30));
-    let response = tokio::select! {
-        _ = ct.cancelled() => return Err(trackers::Cancelled),
-        response = request.send() => response,
-    };
-    let Ok(response) = response else {
-        parser_log::write(TRACKER_NAME, format!("Atom forum {cat}: connection failed"));
-        return Ok(PageOutcome::Unavailable);
-    };
-    let status = response.status();
-    if !status.is_success() {
-        parser_log::write(TRACKER_NAME, format!("Atom forum {cat}: HTTP {status}"));
-        if status.as_u16() == 429 || status.as_u16() == 503 {
-            let until = retry_time(
-                response
-                    .headers()
-                    .get(RETRY_AFTER)
-                    .and_then(|v| v.to_str().ok()),
-                Utc::now(),
-            );
-            *RETRY.lock() = Some((base.to_owned(), until));
-            return Ok(PageOutcome::Deferred(until));
+
+    // Retry this forum before advancing the cursor. The caller's hourly
+    // deadline covers the entire loop, including rate limiting and backoff.
+    let mut delays = [2_000, 10_000].into_iter();
+    let bytes = loop {
+        trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct).await?;
+        trackers::check(ct)?;
+        trackers::note_request(TRACKER_NAME);
+        let response = tokio::select! {
+            biased;
+            _ = ct.cancelled() => return Err(trackers::Cancelled),
+            response = fetch_once(&client, base, cat) => response,
+        };
+        match response {
+            Ok(FeedResponse::Body(bytes)) => break bytes,
+            Ok(FeedResponse::Stop(outcome)) => return Ok(outcome),
+            Err(error) => {
+                let reason = transport_failure(&error);
+                let Some((kind, delay)) = reason.zip(delays.next()) else {
+                    parser_log::write(
+                        TRACKER_NAME,
+                        format!(
+                            "Atom forum {cat}: connection failed ({})",
+                            reason.unwrap_or("other")
+                        ),
+                    );
+                    return Ok(PageOutcome::Unavailable);
+                };
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!("Atom forum {cat}: {kind}, retry in {delay}ms"),
+                );
+                trackers::sleep(delay, ct).await?;
+            }
         }
-        return Ok(if status.is_server_error() || status.as_u16() == 403 {
-            PageOutcome::Unavailable
-        } else {
-            PageOutcome::Incomplete
-        });
-    }
-    let bytes = tokio::select! {
-        _ = ct.cancelled() => return Err(trackers::Cancelled),
-        bytes = net::http::read_body(response, 2_000_000) => bytes,
     };
-    let Some(xml) = bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok()) else {
+    let Ok(xml) = std::str::from_utf8(&bytes) else {
         return Ok(PageOutcome::Incomplete);
     };
     let mut list = match parse(xml, cat, &settings.host) {

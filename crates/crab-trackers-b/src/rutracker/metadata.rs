@@ -108,6 +108,7 @@ impl Batch {
         allow_html: bool,
     ) {
         let host = settings.rq_host();
+        let deadline = tokio::time::Instant::now() + BUDGET;
         let mut queue = sizes::Queue::load(settings, scheduled);
         for forum in self.forums.values() {
             queue.observe(forum);
@@ -115,6 +116,25 @@ impl Batch {
         if scheduled {
             queue.include_backfill();
             queue.save();
+            let before = queue.len();
+            let Ok(filled) = tokio::time::timeout_at(deadline, queue.fill_local(ct)).await else {
+                parser_log::write(
+                    TRACKER_NAME,
+                    "Atom local sizes: metadata time budget reached",
+                );
+                return;
+            };
+            if queue.len() < before {
+                queue.save();
+                parser_log::write(
+                    TRACKER_NAME,
+                    format!(
+                        "Atom local sizes: filled={filled}, alreadySized={}, sizesPending={}",
+                        before - queue.len() - filled,
+                        queue.len()
+                    ),
+                );
+            }
         }
         if !allow_html || ct.is_cancelled() {
             return;
@@ -197,7 +217,7 @@ impl Batch {
                 )
                 .await;
         };
-        let timed_out = tokio::time::timeout(BUDGET, work).await.is_err();
+        let timed_out = tokio::time::timeout_at(deadline, work).await.is_err();
         if scheduled {
             queue.save();
         }

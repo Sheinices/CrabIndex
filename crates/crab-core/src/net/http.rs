@@ -376,21 +376,27 @@ fn build_headers(o: &Req) -> HeaderMap {
 
 /// Read a complete response up to the configured byte limit.
 pub async fn read_body(resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    try_read_body(resp, max).await.ok().flatten()
+}
+
+/// Keep transport errors distinguishable from a response over the size
+/// limit. Only the former can benefit from retrying a safe request.
+pub async fn try_read_body(
+    mut resp: reqwest::Response,
+    max: usize,
+) -> Result<Option<Vec<u8>>, reqwest::Error> {
     let max = if max == 0 { 10_000_000 } else { max };
-    if let Some(len) = resp.content_length() {
-        if len as usize > max {
-            return None;
-        }
+    if resp.content_length().is_some_and(|len| len > max as u64) {
+        return Ok(None);
     }
-    let mut resp = resp;
     let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.ok()? {
-        buf.extend_from_slice(&chunk);
-        if buf.len() > max {
-            return None;
+    while let Some(chunk) = resp.chunk().await? {
+        if chunk.len() > max - buf.len() {
+            return Ok(None);
         }
+        buf.extend_from_slice(&chunk);
     }
-    Some(buf)
+    Ok(Some(buf))
 }
 
 fn charset_of(headers: &HeaderMap) -> Option<&'static Encoding> {

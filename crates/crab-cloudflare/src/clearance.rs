@@ -1466,6 +1466,10 @@ impl cf::ChallengeSolver for FlareSolverrSolver {
         crate::backoff::retry_at(host)
     }
 
+    fn awaiting_probe_since(&self, host: &str) -> Option<DateTime<Utc>> {
+        crate::backoff::awaiting_probe_since(host)
+    }
+
     async fn fetch(
         &self,
         url: &str,

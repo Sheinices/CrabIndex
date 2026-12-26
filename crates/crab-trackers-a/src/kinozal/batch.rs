@@ -122,7 +122,7 @@ impl Batch {
             if archive {
                 trackers::wait_while_hourly_parse_busy(&PARSE_LOCK, ct, TRACKER_NAME).await?;
             }
-            match fetch_hash(id, archive, ct).await {
+            match fetch_hash(id, &current.cat, page, arg, ct).await {
                 Ok(hash) => {
                     current.stats.repeated = None;
                     let mut row = item.row;

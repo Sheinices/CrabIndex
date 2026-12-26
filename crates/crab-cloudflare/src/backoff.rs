@@ -177,6 +177,16 @@ pub(crate) fn retry_at(host: &str) -> Option<DateTime<Utc>> {
     }
 }
 
+pub(crate) fn awaiting_probe_since(host: &str) -> Option<DateTime<Utc>> {
+    if !settings().0 {
+        return None;
+    }
+    let state = HOSTS.get(&host.trim().to_ascii_lowercase())?;
+    state
+        .until()
+        .filter(|until| !state.probing && *until <= Utc::now())
+}
+
 /// A keep-alive must not spend the first retry on an unrelated search page.
 /// After a single timeout, give the next real request priority for one window.
 pub(crate) fn allow_warmup(host: &str) -> bool {
@@ -373,16 +383,20 @@ mod tests {
         }
         site_available(host);
         assert!(retry_at(host).is_some());
+        assert!(awaiting_probe_since(host).is_none());
 
         expire(host);
         assert!(retry_at(host).is_none());
+        assert!(awaiting_probe_since(host).is_some());
         assert!(!allow_warmup(host));
         let probe = admit(host).unwrap().unwrap();
+        assert!(awaiting_probe_since(host).is_none());
         site_available(host);
         assert!(!allow_warmup(host));
         probe.cancel();
         site_available(host);
         assert!(allow_warmup(host));
+        assert!(awaiting_probe_since(host).is_none());
         assert!(active().is_empty());
     }
 

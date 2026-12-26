@@ -74,6 +74,7 @@ fn writing_into_an_unlisted_file_reconciles_its_other_ids() {
     after_publication();
     failed_activation();
     prune_last_row();
+    maintenance_unregisters_only_durable_empty_shards();
     concurrent_reactivations();
     migration_during_rebuild();
     assert!(id_index::build().1.is_empty());
@@ -176,6 +177,40 @@ fn prune_last_row() {
     let rows = fdb::open_read(&key, false, false);
     assert!(!rows.contains_key(&old.url));
     assert_eq!(rows.len(), 1);
+}
+
+fn maintenance_unregisters_only_durable_empty_shards() {
+    let old = topic(44, "Retired", 20);
+    let key = store(std::slice::from_ref(&old), true);
+    let path = fdb::path_db(&key);
+    let blocked = format!("{path}.tmp");
+    let shard = fdb::open_write(&key).unwrap();
+    let clear = || {
+        shard.modify(|rows| {
+            rows.clear();
+            true
+        });
+    };
+
+    clear();
+    fs::create_dir(&blocked).unwrap();
+    assert!(!shard.unregister_if_empty());
+    assert!(fdb::master_db().contains_key(&key));
+    assert!(fdb::read_shard(&path).unwrap().contains_key(&old.url));
+    fs::remove_dir(&blocked).unwrap();
+
+    // A second handle may refill the source before the migration completes.
+    let fresh = topic(45, "Retired", 0);
+    fdb::open_write(&key).unwrap().add_or_update(&fresh);
+    assert!(!shard.unregister_if_empty());
+    assert!(fdb::master_db().contains_key(&key));
+    assert!(shard.snapshot().contains_key(&fresh.url));
+
+    clear();
+    assert!(shard.unregister_if_empty());
+    assert!(!shard.unregister_if_empty());
+    assert!(!fdb::master_db().contains_key(&key));
+    assert!(fdb::read_shard(&path).unwrap().is_empty());
 }
 
 fn concurrent_reactivations() {

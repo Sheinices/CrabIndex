@@ -118,9 +118,7 @@ pub fn update_search_name() -> Value {
             true
         });
         crate::dev::migrations::migrate_all(&w, to_migrate);
-        if w.is_empty() {
-            fdb::remove_key_from_master_db(&key);
-        }
+        w.unregister_if_empty();
     }
     fdb::save_changes_to_file();
     json!({ "ok": true })

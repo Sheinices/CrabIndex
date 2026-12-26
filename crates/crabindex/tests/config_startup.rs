@@ -18,6 +18,26 @@ impl Installation {
         Self(dir)
     }
 
+    async fn run_maintenance(&self, mode: &str) -> std::process::Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crabindex"));
+        command
+            .arg("maintain")
+            .arg(format!("--mode={mode}"))
+            .current_dir(&self.0)
+            .kill_on_drop(true);
+        timeout(Duration::from_secs(10), command.output())
+            .await
+            .expect("maintenance timed out")
+            .unwrap()
+    }
+
+    async fn maintain(&self, mode: &str) -> serde_json::Value {
+        let result = self.run_maintenance(mode).await;
+        assert!(result.status.success(), "{result:?}");
+        let report = fs::read(self.0.join("Data/temp/maintenance-last.json")).unwrap();
+        serde_json::from_slice(&report).unwrap()
+    }
+
     async fn assert_rejected(&self, args: &[&str], file: &str, reason: &str) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_crabindex"));
         command.args(args).current_dir(&self.0).kill_on_drop(true);
@@ -43,6 +63,101 @@ impl Installation {
 impl Drop for Installation {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn offline_checks_leave_unavailable_indexes_and_sync_checkpoints_intact() {
+    let dir = Installation::new();
+    fs::write(dir.0.join("init.yaml"), "fdbPathLevels: 2\n").unwrap();
+    fs::create_dir_all(dir.0.join("Data/temp")).unwrap();
+    fs::create_dir_all(dir.0.join("Data/fdb/aa")).unwrap();
+    let master = dir.0.join("Data/masterDb.bz");
+    let sync = dir.0.join("Data/temp/lastsync.txt");
+    let shard = dir.0.join("Data/fdb/aa").join("b".repeat(30));
+    fs::write(&sync, "checkpoint").unwrap();
+    fs::write(&shard, b"preserve").unwrap();
+
+    for contents in [None, Some(b"broken index".to_vec())] {
+        if let Some(data) = &contents {
+            fs::write(&master, data).unwrap();
+        }
+        for mode in ["report", "safe", "full"] {
+            let report = dir.maintain(mode).await;
+            assert_eq!(report["totals"]["fdbKeys"], 0);
+            assert!(report["warning"].as_str().unwrap().contains("masterDb"));
+            assert_eq!(fs::read(&master).ok(), contents);
+            assert_eq!(fs::read(&sync).unwrap(), b"checkpoint");
+            assert_eq!(fs::read(&shard).unwrap(), b"preserve");
+        }
+    }
+
+    // A report may read the former date-only format without converting it.
+    let legacy = serde_json::json!({"old:old": "2026-07-14T08:18:00Z"});
+    crab_core::fdb::write_gz_json(master.to_str().unwrap(), &legacy);
+    let before = fs::read(&master).unwrap();
+    assert_eq!(dir.maintain("report").await["totals"]["fdbKeys"], 1);
+    assert_eq!(fs::read(&master).unwrap(), before);
+}
+
+#[tokio::test]
+async fn maintenance_reports_failed_index_and_report_writes() {
+    let dir = Installation::new();
+    fs::write(dir.0.join("init.yaml"), "fdbPathLevels: 2\n").unwrap();
+    let master = dir.0.join("Data/masterDb.bz");
+    let snapshot = serde_json::json!({
+        "missing:missing": {"fileTime": 1, "updateTime": "2026-07-14T08:18:00Z"}
+    });
+    crab_core::fdb::write_gz_json(master.to_str().unwrap(), &snapshot);
+    let before = fs::read(&master).unwrap();
+    let blocked = dir.0.join("Data/masterDb.bz.tmp");
+    fs::create_dir(&blocked).unwrap();
+    let failure = dir.run_maintenance("full").await;
+    assert_eq!(failure.status.code(), Some(1));
+    assert_eq!(fs::read(&master).unwrap(), before);
+    let path = dir.0.join("Data/temp/maintenance-last.json");
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(report["error"].as_str().unwrap().contains("masterDb"));
+    fs::remove_dir(blocked).unwrap();
+    assert_eq!(dir.maintain("full").await["ok"], true);
+    let saved: serde_json::Value = crab_core::fdb::read_gz_json(master.to_str().unwrap()).unwrap();
+    assert_eq!(saved, serde_json::json!({}));
+
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(path).unwrap();
+    let failure = dir.run_maintenance("report").await;
+    assert_eq!(failure.status.code(), Some(1));
+    let output = String::from_utf8_lossy(&failure.stdout);
+    assert!(output.contains("failed to write Data/temp/maintenance-last.json"));
+    assert!(!output.contains("report written"));
+}
+
+#[tokio::test]
+async fn full_maintenance_keeps_keys_from_the_other_supported_layout() {
+    for (configured, existing) in [(1, 2), (2, 1)] {
+        let dir = Installation::new();
+        fs::write(
+            dir.0.join("init.yaml"),
+            format!("fdbPathLevels: {configured}\n"),
+        )
+        .unwrap();
+        let master = dir.0.join("Data/masterDb.bz");
+        let key = "test:test";
+        let shard = dir.0.join(crab_core::fdb::shard_path(key, existing));
+        let snapshot = serde_json::json!({
+            key: {"fileTime": 1, "updateTime": "2026-07-14T08:18:00Z"}
+        });
+        crab_core::fdb::write_gz_json(master.to_str().unwrap(), &snapshot);
+        crab_core::fdb::write_gz_json(shard.to_str().unwrap(), &serde_json::json!({"u": null}));
+        let before = fs::read(&master).unwrap();
+        let contents = fs::read(&shard).unwrap();
+        let report = dir.maintain("full").await;
+        assert_eq!(report["issues"]["shardLayoutMismatch"]["count"], 1);
+        assert_eq!(report["issues"]["orphanShardFiles"]["count"], 0);
+        assert_eq!(report["fixed"]["missingShardKeysRemoved"], 0);
+        assert_eq!(fs::read(master).unwrap(), before);
+        assert_eq!(fs::read(shard).unwrap(), contents);
     }
 }
 

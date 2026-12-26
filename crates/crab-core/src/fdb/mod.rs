@@ -109,18 +109,22 @@ pub fn read_shard(path: &str) -> Option<ShardMap> {
     )
 }
 
-/// `$"Data/fdb/{md5[0..2]}/{md5[2..]}"` (fdbPathLevels=2) or `Data/fdb/{md5[0]}/{md5}`.
-pub fn path_db(key: &str) -> String {
+/// Compute the path without creating directories during an integrity check.
+pub fn shard_path(key: &str, levels: i32) -> String {
     let md5key = crate::util::md5(key);
-    if conf().fdbPathLevels == 2 {
-        let dir = format!("Data/fdb/{}", &md5key[..2]);
-        let _ = std::fs::create_dir_all(&dir);
-        format!("{dir}/{}", &md5key[2..])
+    if levels == 2 {
+        format!("Data/fdb/{}/{}", &md5key[..2], &md5key[2..])
     } else {
-        let dir = format!("Data/fdb/{}", &md5key[..1]);
-        let _ = std::fs::create_dir_all(&dir);
-        format!("{dir}/{md5key}")
+        format!("Data/fdb/{}/{md5key}", &md5key[..1])
     }
+}
+
+pub fn path_db(key: &str) -> String {
+    let path = shard_path(key, conf().fdbPathLevels);
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    path
 }
 
 /// Bucket key for name/originalname.
@@ -214,6 +218,17 @@ impl FileDb {
         url: &str,
         update: impl FnOnce(&mut TorrentDetails) -> bool,
     ) -> std::io::Result<bool> {
+        self.update_metadata_from_shard(tracker, url, |_, row| update(row))
+    }
+
+    /// Validate other rows in the same bucket and commit against that exact
+    /// snapshot. The callback runs under the shard lock and must not reopen it.
+    pub fn update_metadata_from_shard(
+        &self,
+        tracker: &str,
+        url: &str,
+        update: impl FnOnce(&ShardMap, &mut TorrentDetails) -> bool,
+    ) -> std::io::Result<bool> {
         let _guard = id_index::write_guard(torrent_id_from_url(tracker, url));
         let mut state = self.inner.lock();
         // A delayed metadata request must not bring a retired bucket back.
@@ -222,18 +237,18 @@ impl FileDb {
         }
         let Some(row) = state
             .db
-            .get_mut(url)
+            .get(url)
             .filter(|row| row.trackerName.eq_ignore_ascii_case(tracker))
         else {
             return Ok(false);
         };
         let mut candidate = row.clone();
-        if !update(&mut candidate) {
+        if !update(&state.db, &mut candidate) {
             return Ok(false);
         }
         let now = time::now();
         candidate.updateTime = now;
-        let previous = std::mem::replace(row, candidate);
+        let previous = std::mem::replace(&mut state.db[url], candidate);
         if let Err(error) = jsonstream::try_write_gz_json(&path_db(&self.key), &state.db) {
             state.db.insert(url.to_owned(), previous);
             return Err(error);
@@ -282,7 +297,10 @@ impl FileDb {
     }
 
     pub(crate) fn flush_changes(&self) -> bool {
-        let mut g = self.inner.lock();
+        self.flush_locked(&mut self.inner.lock())
+    }
+
+    fn flush_locked(&self, g: &mut ShardState) -> bool {
         // A migration can remove the last row. Leaving the old file on disk
         // would bring it back the next time this bucket gets a new torrent.
         if g.savechanges && jsonstream::try_write_gz_json(&path_db(&self.key), &g.db).is_ok() {
@@ -290,6 +308,24 @@ impl FileDb {
             note_stats_change(&self.key);
         }
         !g.savechanges
+    }
+
+    /// A concurrent parser may refill a bucket during a migration. Check it
+    /// and persist any removal before withdrawing the key, under one lock.
+    pub fn unregister_if_empty(&self) -> bool {
+        let mut state = self.inner.lock();
+        if !state.db.is_empty() || !MASTER_DB.contains_key(&self.key) {
+            return false;
+        }
+        if !self.flush_locked(&mut state) {
+            log::warn(
+                cat::FDB,
+                "Keeping index entry after an empty shard write failed",
+            );
+            return false;
+        }
+        remove_key_from_master_db(&self.key);
+        true
     }
 
     /// Force a write even for a clean shard. A failed write stays dirty for a retry.
@@ -391,11 +427,7 @@ impl FileDb {
                 return false;
             }
             if now_empty {
-                // Another writer may have refilled the source during the move.
-                let state = self.inner.lock();
-                if state.db.is_empty() {
-                    remove_key_from_master_db(&self.key);
-                }
+                self.unregister_if_empty();
             }
             final_key = new_key;
         }

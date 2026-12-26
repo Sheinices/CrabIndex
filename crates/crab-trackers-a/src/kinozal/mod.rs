@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 use crab_core::conf;
 use crab_core::config::TrackerSettings;
 use crab_core::models::{NestedTaskMap, TaskParse, TorrentDetails};
-use crab_core::net::{self, Req};
+use crab_core::net::{self, cf, Req};
 use crab_core::parsing::parser_log;
 use crab_core::trackers::{self, cycle, LatestLock, ParseLock, WorkFlag};
 
@@ -44,6 +44,9 @@ use crate::common::{self, q_i32};
 
 pub const TRACKER_NAME: &str = "kinozal";
 const TASK_PARSE_PATH: &str = "Data/temp/kinozal_taskParse.json";
+// Kinozal's category selector uses 0 for the unfiltered recent listings.
+const ALL_CATEGORIES: &str = "0";
+const FRESH_INTERVAL: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
 
 const STALE_RECYCLE_AFTER: i32 = 3;
 const STALE_RETRY_DELAY_MS: u64 = 3000;
@@ -55,6 +58,7 @@ static TASK_PARSE: Lazy<Mutex<NestedTaskMap>> = Lazy::new(|| {
 });
 
 static HASH_REQUEST: Semaphore = Semaphore::const_new(1);
+static LISTING_REQUEST: Semaphore = Semaphore::const_new(1);
 static CONSECUTIVE_STALES: AtomicI32 = AtomicI32::new(0);
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
@@ -113,6 +117,21 @@ impl<'a> BrowseSession<'a> {
     }
 }
 
+fn recent_listing(cat: &str, page: i32, arg: Option<&str>) -> bool {
+    cat == ALL_CATEGORIES && page == 0 && arg.is_none()
+}
+
+fn browse_url(host: &str, cat: &str, page: i32, arg: Option<&str>) -> String {
+    let host = host.trim_end_matches('/');
+    if recent_listing(cat, page, arg) {
+        return format!("{host}/browse.php");
+    }
+    format!(
+        "{host}/browse.php?c={cat}&page={page}{}",
+        arg.unwrap_or_default()
+    )
+}
+
 async fn get_browse_html(
     session: &BrowseSession<'_>,
     browse_url: &str,
@@ -121,13 +140,16 @@ async fn get_browse_html(
     trackers::check(ct)?;
     source::ensure_ready(browse_url).map_err(anyhow::Error::msg)?;
     let settings = session.settings;
+    trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct).await?;
+    trackers::check(ct)?;
+    source::ensure_ready(browse_url).map_err(anyhow::Error::msg)?;
     login::check_settings(settings).map_err(anyhow::Error::msg)?;
     let req = Req::new()
         .cp1251()
         .cookie_opt(session.cookie.as_deref())
-        .referer(format!("{}/", settings.host.trim_end_matches('/')))
         .useproxy(settings.useproxy)
         .cancel(ct);
+    trackers::note_request(TRACKER_NAME);
     let (body, response) = net::http::base_get(browse_url, &req).await;
     trackers::check(ct)?;
     if let Some(reason) = source::note_limit(browse_url, response.status, &response.headers) {
@@ -243,14 +265,20 @@ async fn get_details(
     Ok((body, response.status))
 }
 
-async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<String, HashError> {
+async fn fetch_hash(
+    id: i32,
+    cat: &str,
+    page: i32,
+    arg: Option<&str>,
+    ct: &CancellationToken,
+) -> Result<String, HashError> {
     let _permit = tokio::select! {
         permit = HASH_REQUEST.acquire() => permit.expect("hash semaphore is never closed"),
         _ = ct.cancelled() => return Err(HashError::Unavailable("cancelled".into())),
     };
     let c = conf();
     let host = c.Kinozal.host.trim_end_matches('/');
-    if let Some(reason) = quota::blocked(host, archive) {
+    if let Some(reason) = quota::blocked(host, arg.is_some()) {
         return Err(HashError::Unavailable(reason));
     }
     let url = format!("{host}/get_srv_details.php?id={id}&action=2");
@@ -308,7 +336,9 @@ async fn fetch_hash(id: i32, archive: bool, ct: &CancellationToken) -> Result<St
             });
         }
 
-        let (page, page_status) = get_details(&details_url, &req, cookie.as_ref(), ct).await?;
+        let listing = browse_url(host, cat, page, arg);
+        let details = req.referer(listing);
+        let (page, page_status) = get_details(&details_url, &details, cookie.as_ref(), ct).await?;
         let control = match page.as_deref() {
             Some(html) => match parser::release_hash(html, host, id) {
                 Ok(hash) => {
@@ -343,16 +373,17 @@ async fn read_listing(
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<Vec<TorrentDetails>>> {
     trackers::check(ct)?;
+    let _listing = ct
+        .run_until_cancelled(LISTING_REQUEST.acquire())
+        .await
+        .ok_or(trackers::Cancelled)?
+        .expect("listing semaphore is never closed");
     login_for_job(ct).await?;
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
 
     let c = conf();
     let session = BrowseSession::new(&c.Kinozal);
-    let browse_url = format!(
-        "{}/browse.php?c={cat}&page={page}{}",
-        c.Kinozal.host,
-        arg.unwrap_or("")
-    );
+    let browse_url = browse_url(&c.Kinozal.host, cat, page, arg);
     let mut html = get_browse_html_retrying_transient(&session, &browse_url, ct).await?;
     let diag = |h: &Option<String>| parser::format_browse_diag(h.as_deref());
 
@@ -481,9 +512,13 @@ async fn read_listing(
     }
 
     let html = html.unwrap_or_default();
-    let torrents = parser::parse_torrents_from_page(&html, cat);
+    let (torrents, skipped_links) = if recent_listing(cat, page, arg) {
+        parser::parse_recent(&html)
+    } else {
+        (parser::parse_torrents_from_page(&html, cat), 0)
+    };
     let listing_href_count = parser::count_torrent_listing_links(Some(&html));
-    if listing_href_count > 0 && torrents.is_empty() {
+    if listing_href_count > skipped_links && torrents.is_empty() {
         parser_log::write(
             TRACKER_NAME,
             format!("parse yielded 0 from {listing_href_count} listing hrefs: {browse_url}"),
@@ -521,16 +556,40 @@ pub async fn parse(page: i32) -> String {
 async fn parse_response(page: i32) -> (StatusCode, String) {
     let mut status = StatusCode::OK;
     let body = trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async {
+        let config = conf();
+        let settings = &config.Kinozal;
+        if let Some(until) = listing_retry_at(settings) {
+            let reason = format!("source paused until {until}");
+            trackers::log_parse_skipped(TRACKER_NAME, &reason);
+            return format!("{} ({reason})", trackers::PAUSED_RESULT);
+        }
+        if LISTING_REQUEST.available_permits() == 0
+            || (login::LOGIN_SEMAPHORE.available_permits() == 0
+                && cookie_header(settings).is_none())
+        {
+            trackers::log_parse_skipped(TRACKER_NAME, trackers::WORK_RESULT);
+            return trackers::WORK_RESULT.into();
+        }
+        // After a prolonged outage, use the first permitted request for
+        // fresh releases across categories. Resume all sections next time.
+        let recent = page == 0 && cf::awaiting_probe_since(&settings.host).is_some();
+        let cats: Vec<_> = if recent {
+            vec![ALL_CATEGORIES]
+        } else {
+            categories::ids().collect()
+        };
         let start = Instant::now();
         let ct = trackers::app_stopping();
         let mut batch = Batch::default();
         let mut results = HashMap::new();
         let mut log = String::new();
-        parser_log::write(TRACKER_NAME, format!("Starting parse page={page}"));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("Starting parse page={page}, recent={recent}"),
+        );
 
-        for cat in categories::ids() {
+        for &cat in &cats {
             let listing = read_listing(cat, page, None, &ct).await;
-            trackers::note_request(TRACKER_NAME);
             match listing {
                 Ok(Some(rows)) => batch.add(cat, rows, &ct).await,
                 Ok(None) => {
@@ -556,7 +615,7 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
         }
         results.extend(batch.results());
         let mut succeeded = 0;
-        for cat in categories::ids() {
+        for &cat in &cats {
             match results.get(cat) {
                 Some(true) => {
                     succeeded += 1;
@@ -575,7 +634,7 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
             TRACKER_NAME,
             format!(
                 "Parse finished: {succeeded}/{} categories processed in {}s",
-                categories::MAP.len(),
+                cats.len(),
                 common::took(start)
             ),
         );
@@ -587,6 +646,15 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
 
 fn listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
     source::retry_at(&settings.host).max(login::retry_at(settings))
+}
+
+fn archive_listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
+    // Reserve at most one standard cron interval. Installations without
+    // a scheduled fresh parse must still be able to resume their archive.
+    let fresh_turn = cf::awaiting_probe_since(&settings.host)
+        .map(|since| since + FRESH_INTERVAL)
+        .filter(|until| *until > Utc::now());
+    listing_retry_at(settings).max(fresh_turn)
 }
 
 /// Build the nested task map: every category × year (current year down to 1990), pages
@@ -605,7 +673,7 @@ pub async fn update_tasks_parse() -> String {
     }
 
     // Building the map needs a listing, but never spends the hash quota.
-    if let Some(until) = listing_retry_at(&conf().Kinozal) {
+    if let Some(until) = archive_listing_retry_at(&conf().Kinozal) {
         trackers::log_parse_skipped(TRACKER_NAME, &format!("source paused until {until}"));
         return trackers::PAUSED_RESULT.into();
     }
@@ -875,7 +943,8 @@ impl trackers::ParseAllStarter for Starter {
 
     fn archive_retry_at(&self) -> Option<DateTime<Utc>> {
         let settings = &conf().Kinozal;
-        listing_retry_at(settings).max(last_quota(&settings.host).map(|quota| quota.deadline(true)))
+        archive_listing_retry_at(settings)
+            .max(last_quota(&settings.host).map(|quota| quota.deadline(true)))
     }
 
     async fn parse_all_task(&self) -> String {
@@ -910,6 +979,23 @@ pub fn router() -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fresh_unfiltered_listing_can_omit_the_query() {
+        let host = "https://example.test/";
+        assert_eq!(
+            browse_url(host, "0", 0, None),
+            "https://example.test/browse.php"
+        );
+        assert_eq!(
+            browse_url(host, "0", 0, Some("&d=2020")),
+            "https://example.test/browse.php?c=0&page=0&d=2020"
+        );
+        assert_eq!(
+            browse_url(host, "8", 2, None),
+            "https://example.test/browse.php?c=8&page=2"
+        );
+    }
 
     #[tokio::test]
     async fn cancelling_a_job_stops_waiting_for_another_login() {

@@ -260,6 +260,48 @@ fn windows_1251(body: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn kinozal_reports_real_refusals_but_skips_a_known_pause_without_a_request() {
+    let _dir = TestDir::enter().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let source = Router::new().route(
+        "/browse.php",
+        get({
+            let calls = calls.clone();
+            move || async move {
+                if calls.fetch_add(1, SeqCst) == 0 {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "3600")]).into_response()
+            }
+        }),
+    );
+    let mut config = AppOptions::default();
+    config.Kinozal.host = serve(source).await;
+    config.Kinozal.reqMinute = -1;
+    config.Kinozal.cookie = Some("session=test".into());
+    config.flaresolverr.enable = false;
+    set_current(config);
+
+    let api = crab_trackers_a::kinozal::router();
+    let path = "kinozal/parse";
+    let (status, body) = cron(&api, path).await;
+    assert_eq!(status, 503);
+    assert!(body.contains("refused HTTP 403"), "{body}");
+    let (status, body) = cron(&api, path).await;
+    assert_eq!(status, 503);
+    assert!(body.contains("HTTP 429"), "{body}");
+    let failures = parse_status::snapshot()["kinozal"].consecutive_failures;
+    let (status, body) = cron(&api, path).await;
+    assert_eq!(status, 200);
+    assert!(body.starts_with("paused (source paused until"), "{body}");
+    assert_eq!(
+        parse_status::snapshot()["kinozal"].consecutive_failures,
+        failures
+    );
+    assert_eq!(calls.load(SeqCst), 2);
+}
+
+#[tokio::test]
 async fn kinozal_keeps_missing_hash_pending_then_reuses_only_verified_magnets() {
     let _dir = TestDir::enter().await;
     let calls = Arc::new(AtomicUsize::new(0));
@@ -965,6 +1007,115 @@ async fn rutracker_resumes_a_disconnected_hourly_parse_at_the_first_missing_foru
     let expected: Vec<_> = ids.iter().map(|id| format!("{id} - 0 - True")).collect();
     assert_eq!(body.lines().collect::<Vec<_>>(), expected);
     assert_eq!(next_forum(), "592");
+}
+
+#[tokio::test]
+async fn rutracker_retries_a_timed_out_second_feed_in_the_same_run() {
+    let _dir = TestDir::enter().await;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let source = Router::new().route(
+        "/feeds/:file",
+        get({
+            let requests = requests.clone();
+            move |Path(file): Path<String>| async move {
+                let forum = file.strip_suffix(".atom").unwrap();
+                let second = {
+                    let mut seen = requests.lock().await;
+                    seen.push(forum.to_owned());
+                    seen.len() == 2
+                };
+                if second {
+                    assert_eq!(next_forum(), "22");
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(31)).await;
+                    tokio::time::resume();
+                    std::future::pending::<()>().await;
+                }
+                empty_feed(forum)
+            }
+        }),
+    );
+    let api = rutracker_feed(source).await;
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body.lines().count(), 242);
+    assert!(!body.contains("False"));
+    let mut expected = crab_trackers_b::rutracker::categories::ids();
+    expected.insert(1, "22");
+    assert_eq!(*requests.lock().await, expected);
+    assert_eq!(next_forum(), "549");
+    assert_eq!(
+        parse_status::snapshot()["rutracker"].consecutive_failures,
+        0
+    );
+}
+
+#[tokio::test]
+async fn rutracker_stops_after_three_transport_failures_and_keeps_the_cursor() {
+    let _dir = TestDir::enter().await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let source = Router::new().route(
+        "/feeds/:file",
+        get({
+            let attempts = attempts.clone();
+            move |Path(file): Path<String>| async move {
+                let forum = file.strip_suffix(".atom").unwrap();
+                if forum != "22" {
+                    return empty_feed(forum).into_response();
+                }
+                attempts.fetch_add(1, SeqCst);
+                let chunks = futures::stream::iter([
+                    Ok("<feed>"),
+                    Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+                ]);
+                Body::from_stream(chunks).into_response()
+            }
+        }),
+    );
+    let api = rutracker_feed(source).await;
+    let (status, body) = cron(&api, "rutracker/parse").await;
+    assert_eq!(status, 502);
+    assert_eq!(body, "549 - 0 - True\n22 - 0 - False\n");
+    assert_eq!(attempts.load(SeqCst), 3);
+    assert_eq!(next_forum(), "22");
+    assert_eq!(
+        parse_status::snapshot()["rutracker"].consecutive_failures,
+        1
+    );
+}
+
+#[tokio::test]
+async fn rutracker_stops_retrying_on_http_backoff_and_oversized_feeds() {
+    let _dir = TestDir::enter().await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    let source = Router::new().route(
+        "/feeds/:file",
+        get({
+            let reads = reads.clone();
+            move || async move {
+                match reads.fetch_add(1, SeqCst) {
+                    0 => "x".repeat(2_000_001).into_response(),
+                    1 => {
+                        let chunks = futures::stream::iter([
+                            Ok("<feed>"),
+                            Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+                        ]);
+                        Body::from_stream(chunks).into_response()
+                    }
+                    _ => {
+                        (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "120")]).into_response()
+                    }
+                }
+            }
+        }),
+    );
+    let api = rutracker_feed(source).await;
+    let path = "rutracker/parse?cat=22";
+    assert_eq!(cron(&api, path).await.0, 502);
+    assert_eq!(reads.load(SeqCst), 1);
+    assert_eq!(cron(&api, path).await.0, 503);
+    assert_eq!(cron(&api, path).await.0, 503);
+    assert_eq!(reads.load(SeqCst), 3);
 }
 
 #[tokio::test]

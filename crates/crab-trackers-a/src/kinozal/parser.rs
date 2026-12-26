@@ -13,7 +13,7 @@ use crab_core::parsing::tparse;
 use crab_core::rx;
 use crab_core::{conf, time};
 
-use super::categories::{KinozalTitleKind, MAP};
+use super::categories::{KinozalCategory, KinozalTitleKind, MAP};
 use crate::common::{g, match_row as m, name_before_brackets, nb, parse_int, utc_datetime, year};
 
 const TRACKER_NAME: &str = "kinozal";
@@ -75,11 +75,21 @@ pub fn parse_listing_update_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
 }
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
-    let mut torrents = Vec::new();
     let Some(meta) = MAP.get(cat) else {
-        return torrents;
+        return Vec::new();
     };
+    parse_rows(html, Some(meta)).0
+}
 
+/// The unfiltered browse page mixes movies, series and unsupported sections.
+/// Count deliberately skipped links separately from missing category icons.
+pub(super) fn parse_recent(html: &str) -> (Vec<TorrentDetails>, usize) {
+    parse_rows(html, None)
+}
+
+fn parse_rows(html: &str, category: Option<&KinozalCategory>) -> (Vec<TorrentDetails>, usize) {
+    let mut torrents = Vec::new();
+    let mut skipped_links = 0;
     let html = tparse::replace_bad_names(html);
     for chunk in rx::split_i(&html, ROW_SPLIT).into_iter().skip(1) {
         // The last split also contains the footer and potentially unrelated links.
@@ -89,6 +99,23 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
         if row.trim().is_empty() {
             continue;
         }
+        let meta = match category {
+            Some(meta) => meta,
+            None => {
+                let id = m(
+                    row,
+                    r#"(?i)<img\b[^>]*\bsrc\s*=\s*["']?/pic/cat/(\d+)\.gif\b"#,
+                    1,
+                );
+                let Some(meta) = MAP.get(id.as_str()) else {
+                    if !id.is_empty() {
+                        skipped_links += count_torrent_listing_links(Some(row));
+                    }
+                    continue;
+                };
+                meta
+            }
+        };
 
         let listing_time = m(
             row,
@@ -142,7 +169,7 @@ pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
         t.relased = relased;
         torrents.push(t);
     }
-    torrents
+    (torrents, skipped_links)
 }
 
 type Names = (String, String, i32);
@@ -614,7 +641,8 @@ pub fn try_get_requested_year(arg: Option<&str>) -> Option<String> {
 
 /// Leftover browser tab: listing/empty HTML for another category or year. Without form
 /// fields it is not a mismatch; selected year 0 (all years) is not a mismatch either.
-/// Hourly parse (`arg == None`) checks the category only.
+/// A recent mixed listing must be unfiltered. Regular hourly categories
+/// (`arg == None`) only require a matching category.
 pub fn browse_filters_mismatch(html: Option<&str>, cat: &str, arg: Option<&str>) -> bool {
     let Some(html) = html.filter(|h| !h.trim().is_empty()) else {
         return false;
@@ -626,6 +654,9 @@ pub fn browse_filters_mismatch(html: Option<&str>, cat: &str, arg: Option<&str>)
         if selected_cat != cat {
             return true;
         }
+    }
+    if cat == super::ALL_CATEGORIES && arg.is_none() {
+        return try_get_selected_browse_filter(html, "d").is_some_and(|year| year != "0");
     }
     if let Some(year) = try_get_requested_year(arg) {
         if let Some(selected_year) = try_get_selected_browse_filter(html, "d") {
@@ -738,6 +769,46 @@ pub fn should_skip_hash_fetch(cached: &TorrentDetails, parsed: &TorrentDetails) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_listing_recognizes_each_supported_category_by_its_row_icon() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kinozal");
+        for (cat, meta) in MAP.iter() {
+            let html =
+                std::fs::read_to_string(fixtures.join(format!("browse_c{cat}.html"))).unwrap();
+            let (rows, skipped) = parse_recent(&html);
+            assert_eq!(skipped, 0, "cat={cat}");
+            assert!(rows.len() >= 40, "cat={cat}, parsed={}", rows.len());
+            for row in rows {
+                assert_eq!(row.types, meta.types, "cat={cat}");
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_sections_do_not_hide_missing_icons() {
+        let unsupported =
+            r#"<tr class="bg"><img src="/pic/cat/999.gif"><a href="/details.php?id=1"></a></tr>"#;
+        let missing = r#"<tr class="bg"><a href="/details.php?id=2"></a></tr>"#;
+        let (rows, skipped) = parse_recent(unsupported);
+        assert!(rows.is_empty());
+        assert_eq!(skipped, count_torrent_listing_links(Some(unsupported)));
+        let mixed = format!("{unsupported}{missing}");
+        let (rows, skipped) = parse_recent(&mixed);
+        assert!(rows.is_empty());
+        assert_eq!(skipped, 1);
+        assert_eq!(count_torrent_listing_links(Some(&mixed)), 2);
+    }
+
+    #[test]
+    fn a_year_filtered_tab_is_not_a_recent_mixed_listing() {
+        let selected = r#"<select name="d"><option value="2022" selected>2022</option></select>"#;
+        assert!(browse_filters_mismatch(Some(selected), "0", None));
+        assert!(!browse_filters_mismatch(Some(selected), "8", None));
+        let all = selected.replace("2022", "0");
+        assert!(!browse_filters_mismatch(Some(&all), "0", None));
+    }
 
     #[test]
     fn account_quota_takes_precedence_over_hashes_and_handles_markup() {

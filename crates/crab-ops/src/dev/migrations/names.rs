@@ -51,12 +51,10 @@ where
             false
         });
         migrated += migrate_all(&w, to_migrate);
-        if w.is_empty() {
-            fdb::remove_key_from_master_db(&key);
-        }
         if save_if(bucket_changed, migrated) {
             w.mark_changed();
         }
+        w.unregister_if_empty();
     }
     (processed, migrated)
 }

@@ -565,6 +565,11 @@ async fn cancelling_the_page_check_leaves_the_form_unsent() {
     tokio::time::timeout(std::time::Duration::from_secs(3), site.started.notified())
         .await
         .unwrap();
+    let cron = tokio::time::timeout(std::time::Duration::from_secs(1), kinozal::parse(0))
+        .await
+        .expect("a running panel login should not block cron");
+    assert_eq!(cron, trackers::WORK_RESULT);
+    assert_eq!(*site.requests.lock(), ["direct", "check"]);
     check.abort();
     assert!(check.await.unwrap_err().is_cancelled());
     site.release.notify_one();

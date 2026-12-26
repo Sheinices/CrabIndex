@@ -237,6 +237,10 @@ async fn fdb_operations_end_to_end() {
     assert_eq!(report["issues"]["xxKeys"]["count"], 1);
     assert_eq!(report["issues"]["orphanShardFiles"]["count"], 1);
     assert_eq!(
+        report["issues"]["orphanShardFiles"]["byContent"]["unknownPath"],
+        1
+    );
+    assert_eq!(
         report["issues"]["emptySearchFields"]["emptyBoth"]["count"],
         1
     );
@@ -260,8 +264,8 @@ async fn fdb_operations_end_to_end() {
             .unwrap();
     assert_eq!(report["fixed"]["nullRemoved"], 1);
     assert_eq!(report["fixed"]["searchFieldsFixed"], 1);
-    assert_eq!(report["fixed"]["orphansDeleted"], 1);
-    assert!(!std::path::Path::new("Data/fdb/zz/orphan").exists());
+    assert_eq!(report["fixed"]["orphansDeleted"], 0);
+    assert_eq!(std::fs::read("Data/fdb/zz/orphan").unwrap(), b"x");
     let shard = fdb::open_read(null_key, false, false);
     assert_eq!(shard.len(), 1);
     let fixed_row =

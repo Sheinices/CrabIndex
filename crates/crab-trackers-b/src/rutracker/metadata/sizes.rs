@@ -3,6 +3,8 @@
 //! Bounded retries for Atom topics that have left the first HTML page.
 //! Persist only numeric IDs, revisions and retry times, never request URLs.
 
+mod local;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use crab_core::config::TrackerSettings;
 use crab_core::models::TorrentDetails;
