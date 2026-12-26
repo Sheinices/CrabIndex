@@ -31,6 +31,7 @@ export default {
 
   // Gate (auth / connection states)
   loading: 'Loading…',
+  checking_session: 'Checking your session…',
   server_unreachable: 'Could not reach the server',
   retry: 'Retry',
 

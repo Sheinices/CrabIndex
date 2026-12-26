@@ -177,18 +177,25 @@ export const TorrentCard = memo(function TorrentCard({ item }) {
 
 export function TorrentCardSkeleton() {
   return (
-    <div className="card p-4 sm:p-5" aria-hidden>
-      <div className="skeleton h-3 w-32" />
+    <div className="card group p-4 sm:p-5" aria-hidden>
+      <div className="flex items-center gap-2">
+        <div className="skeleton size-4" />
+        <div className="skeleton h-3 w-20" />
+        <div className="skeleton h-3 w-12" />
+      </div>
       <div className="skeleton mt-3 h-4 w-11/12" />
-      <div className="skeleton mt-2 h-4 w-2/3" />
+      <div className="skeleton mt-2 h-4 w-2/3 group-even:w-1/2" />
       <div className="mt-3 flex gap-1.5">
         <div className="skeleton h-5 w-10" />
         <div className="skeleton h-5 w-14" />
         <div className="skeleton h-5 w-16" />
       </div>
-      <div className="mt-4 flex justify-between">
-        <div className="skeleton h-5 w-40" />
-        <div className="skeleton h-9 w-44" />
+      <div className="mt-4 flex items-center justify-between gap-5">
+        <div className="skeleton h-4 w-36" />
+        <div className="flex gap-1.5">
+          <div className="skeleton h-9 w-20 sm:w-28" />
+          <div className="skeleton h-9 w-9 sm:w-24" />
+        </div>
       </div>
     </div>
   )

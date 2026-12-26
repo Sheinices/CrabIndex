@@ -10,6 +10,8 @@ import { mockApiPlugin } from './mock/mockApi.js'
 // so every asset URL must be relative (`base: './'`).
 export default defineConfig(({ command }) => ({
   base: './',
+  // Resolve shared ../ui components against this app's React installation.
+  resolve: { dedupe: ['react'] },
   plugins: [react(), tailwindcss(), command === 'serve' && !process.env.VITEST ? mockApiPlugin() : null].filter(Boolean),
   build: {
     outDir: '../wwwroot/admin',

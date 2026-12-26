@@ -16,6 +16,7 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
+COPY ui/ /ui/
 RUN npm run build \
     && test -f dist/index.html \
     && test -f dist/openapi.yaml \
@@ -30,6 +31,7 @@ WORKDIR /src/admin
 COPY admin/package.json admin/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY admin/ ./
+COPY ui/ /src/ui/
 RUN npm run build && test -f /src/wwwroot/admin/index.html
 
 ################################################################################

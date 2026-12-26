@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (c) 2026 CrabIndex contributors */
+
+.crab-loader {
+  --crab-accent: var(--accent, var(--brand));
+  --crab-size: clamp(7rem, 34vw, 9.75rem);
+  width: 100%;
+  max-width: 32rem;
+  margin-inline: auto;
+  text-align: center;
+}
+
+.crab-loader-compact {
+  --crab-size: 5.5rem;
+  max-width: 22rem;
+  padding-top: 1.25rem;
+}
+
+.crab-wordmark {
+  margin-top: 1rem;
+  font-size: 1.875rem;
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}
+
+.crab-wordmark span {
+  color: var(--crab-accent);
+}
+
+.crab-status {
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.crab-art {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: 1fr var(--crab-size) 1fr;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--crab-accent);
+}
+
+.crab-art::before,
+.crab-art::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(42rem, 120vw);
+  height: 18rem;
+  pointer-events: none;
+}
+
+.crab-art::before {
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--brand, var(--color-brand)) 14%, transparent), transparent 66%);
+}
+
+.crab-art::after {
+  height: 14rem;
+  background: radial-gradient(circle, currentColor 0.8px, transparent 1px) center / 16px 16px;
+  mask-image: radial-gradient(ellipse, black, transparent 70%);
+  opacity: 0.2;
+}
+
+.crab-loader-compact .crab-art::before,
+.crab-loader-compact .crab-art::after {
+  width: 100%;
+  height: 8rem;
+}
+
+.crab-mark {
+  width: 100%;
+  height: auto;
+}
+
+.crab-signals {
+  width: 100%;
+  mask-image: linear-gradient(to right, black 78%, transparent);
+}
+
+.crab-signals g > * {
+  vector-effect: non-scaling-stroke;
+}
+
+.crab-signals:last-child {
+  transform: scaleX(-1);
+}
+
+.crab-pulse {
+  stroke-width: 1.75;
+  stroke-dasharray: 11 3 0.5 110;
+  stroke-dashoffset: -46;
+  filter: drop-shadow(0 0 3px currentColor);
+}
+
+/* Keep the dash length proportional to its path when the traces shrink on phones. */
+@media (max-width: 28rem) {
+  .crab-pulse {
+    stroke-width: 2.75;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .crab-loader {
+    /* A quick response should not flash the artwork. */
+    animation: crab-appear 200ms 120ms cubic-bezier(0.25, 1, 0.5, 1) backwards;
+  }
+
+  .crab-pulse {
+    animation: crab-signal 2.4s linear infinite;
+  }
+
+  .crab-claw {
+    transform-box: fill-box;
+    transform-origin: 96% 94%;
+    animation: crab-lift 2.4s ease-in-out infinite;
+  }
+
+  .crab-led {
+    animation: crab-blink 2.4s ease-out infinite;
+  }
+
+  .crab-led:nth-of-type(2),
+  .crab-pulse:nth-of-type(2) {
+    animation-delay: -1.6s;
+  }
+
+  .crab-led:nth-of-type(3),
+  .crab-pulse:nth-of-type(3) {
+    animation-delay: -0.8s;
+  }
+}
+
+@keyframes crab-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes crab-signal {
+  0% {
+    stroke-dashoffset: 16;
+  }
+  60%,
+  100% {
+    stroke-dashoffset: -102;
+  }
+}
+
+@keyframes crab-lift {
+  50% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes crab-blink {
+  0%,
+  46%,
+  82%,
+  100% {
+    opacity: 0.3;
+  }
+  60% {
+    opacity: 1;
+  }
+}

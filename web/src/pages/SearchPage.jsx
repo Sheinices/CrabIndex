@@ -1,6 +1,7 @@
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, CircleAlert, History, KeyRound, RotateCcw, SearchX, SlidersHorizontal, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
+import { CrabLoader } from '../../../ui/CrabLoader.jsx'
 import { ActiveFilters } from '../components/ActiveFilters.jsx'
 import { ApiKeyForm } from '../components/ApiKeyForm.jsx'
 import { FilterPanel } from '../components/FilterPanel.jsx'
@@ -171,6 +172,7 @@ export function SearchPage() {
 
   const needsKey =
     (search.status === 'error' && search.error?.unauthorized) || (conf.configured && !conf.loading && !conf.valid && !apiKey)
+  const searching = search.status === 'loading' && !needsKey
 
   if (!q) {
     return (
@@ -204,9 +206,9 @@ export function SearchPage() {
         </div>
       </StateBlock>
     )
-  } else if (search.status === 'loading') {
+  } else if (searching) {
     body = (
-      <div className="space-y-3" aria-busy="true" aria-label={t('search.loading')}>
+      <div className="search-placeholders space-y-3" aria-hidden="true">
         {Array.from({ length: 5 }, (_, i) => (
           <TorrentCardSkeleton key={i} />
         ))}
@@ -270,8 +272,10 @@ export function SearchPage() {
   return (
     <div className="mx-auto max-w-7xl px-4 pb-16 sm:px-6">
       <div className="pt-5 sm:pt-6">
-        <SearchForm query={q} onSearch={runSearch} loading={search.status === 'loading'} />
+        <SearchForm query={q} onSearch={runSearch} loading={searching} />
       </div>
+
+      {searching && <CrabLoader compact label={t('search.loading')} />}
 
       <div className="mt-5 lg:grid lg:grid-cols-[17rem_minmax(0,1fr)] lg:gap-8">
         {hasResults && (
@@ -290,7 +294,7 @@ export function SearchPage() {
           </aside>
         )}
 
-        <section aria-live="polite" aria-busy={search.status === 'loading'} className={hasResults ? '' : 'lg:col-span-2'}>
+        <section aria-live="polite" aria-busy={searching} className={hasResults ? '' : 'lg:col-span-2'}>
           {hasResults && (
             <div className="sticky top-14 z-20 -mx-4 mb-3 border-b border-line bg-bg/90 px-4 py-2.5 backdrop-blur-md sm:-mx-6 sm:px-6 lg:mx-0 lg:rounded-b-xl lg:px-0">
               <div className="flex flex-wrap items-center gap-2">

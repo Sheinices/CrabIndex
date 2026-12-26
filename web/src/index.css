@@ -141,7 +141,12 @@
 }
 .skeleton {
   @apply rounded-md bg-surface-2;
-  animation: pulse-soft 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton:not(.search-placeholders *) {
+    animation: pulse-soft 1.4s ease-in-out infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

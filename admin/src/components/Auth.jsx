@@ -13,6 +13,7 @@ export function AuthProvider({ children }) {
   const [error, setError] = useState(null)
 
   const refresh = useCallback(async () => {
+    setStatus('loading')
     try {
       const s = await apiClient.getSession()
       setSession(s)

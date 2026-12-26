@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ITEMS } from '../test/fixtures.js'
@@ -24,6 +24,34 @@ function openServer({ configured = false, validKey = 'good' } = {}) {
 }
 
 describe('SearchPage', () => {
+  it.each(['success', 'failure'])('ignores late %s from a cancelled search after the next one finishes', async (outcome) => {
+    const pending = Promise.withResolvers()
+    mockServer((url) => {
+      if (url.pathname !== '/api/v1.0/torrents') return [200, {}]
+      return [200, url.searchParams.get('search') === 'first' ? pending.promise : ITEMS]
+    })
+    renderApp('/?q=first')
+    const user = userEvent.setup()
+    const input = screen.getByRole('searchbox')
+    const status = screen.getByText('Ищем раздачи…')
+    expect(status).toHaveAttribute('role', 'status')
+    expect(status.closest('[aria-busy="true"]')).toBeNull()
+    expect(screen.queryByRole('article')).not.toBeInTheDocument()
+
+    await user.clear(input)
+    await user.type(input, 'Динозавры{Enter}')
+    expect(await screen.findAllByRole('article')).toHaveLength(ITEMS.length)
+    expect(status).not.toBeInTheDocument()
+
+    // A cancelled response can finish decoding after the new results arrived.
+    await act(async () => {
+      if (outcome === 'success') pending.resolve([])
+      else pending.reject(new Error('Cancelled while reading the response'))
+    })
+    expect(screen.getAllByRole('article')).toHaveLength(ITEMS.length)
+    expect(screen.queryByText('Ищем раздачи…')).not.toBeInTheDocument()
+  })
+
   it('shows the hero and runs a search that updates the URL', async () => {
     const calls = openServer()
     renderApp('/')

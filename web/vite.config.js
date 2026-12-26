@@ -23,6 +23,8 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss()],
+    // Resolve shared ../ui components against this app's React installation.
+    resolve: { dedupe: ['react'] },
     server: { proxy },
     preview: { proxy },
     build: {

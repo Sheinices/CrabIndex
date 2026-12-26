@@ -34,6 +34,7 @@ export default {
 
   // Gate (auth / connection states)
   loading: 'Загрузка…',
+  checking_session: 'Проверяем сессию…',
   server_unreachable: 'Не удалось связаться с сервером',
   retry: 'Повторить',
 

@@ -16,11 +16,13 @@ export function useTorrentSearch(query, apiKey, { onSuccess } = {}) {
     const ctrl = new AbortController()
     searchTorrents(q, apiKey, { signal: ctrl.signal })
       .then((items) => {
+        // A response can finish decoding after another search has taken over.
+        if (ctrl.signal.aborted) return
         setState({ key, status: 'done', items, error: null, fetchedAt: Date.now() })
         onSuccess?.(q, items)
       })
       .catch((error) => {
-        if (error?.name === 'AbortError') return
+        if (ctrl.signal.aborted || error?.name === 'AbortError') return
         setState({ key, status: 'error', items: [], error })
       })
     return () => ctrl.abort()

@@ -8,6 +8,7 @@ import { ToastProvider } from './components/Toast.jsx'
 import { ConfirmProvider } from './components/Confirm.jsx'
 import { ResultProvider } from './components/ResultDrawer.jsx'
 import { Layout } from './components/Layout.jsx'
+import { CrabLoader } from '../../ui/CrabLoader.jsx'
 import { Spinner } from './components/ui.jsx'
 import { LoginPage } from './pages/Login.jsx'
 import { OverviewPage } from './pages/Overview.jsx'
@@ -41,9 +42,9 @@ function Gate() {
   const t = useT()
   if (status === 'loading') {
     return (
-      <div className="grid min-h-screen place-items-center">
-        <Spinner className="size-6" label={t('loading')} />
-      </div>
+      <main className="grid min-h-dvh place-items-center overflow-hidden px-4 py-6">
+        <CrabLoader label={t('checking_session')} />
+      </main>
     )
   }
   if (status === 'error') {
