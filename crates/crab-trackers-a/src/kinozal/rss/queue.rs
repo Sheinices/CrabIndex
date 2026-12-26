@@ -83,6 +83,10 @@ impl Queue {
         cycle::write_json_atomic(path, self).context("could not save RSS hash queue")
     }
 
+    pub fn next_try(&self) -> Option<DateTime<Utc>> {
+        self.pending.values().map(|job| job.next_try).min()
+    }
+
     pub fn add(
         &mut self,
         releases: IndexMap<i32, Release>,

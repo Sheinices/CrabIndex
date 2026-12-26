@@ -4,6 +4,9 @@
 //! Settings form schema (groups/fields for the admin settings UI) and model validation rules.
 
 use crab_core::config::AppOptions;
+pub use crab_core::config::{
+    is_sensitive_key as is_sensitive_field, SENSITIVE_KEYS as SENSITIVE_FIELD_NAMES,
+};
 use serde_json::{json, Value};
 
 pub const KNOWN_TRACKER_SLUGS: [&str; 25] = [
@@ -61,27 +64,6 @@ pub const TRACKER_BLOCK_NAMES: [&str; 25] = [
     "Rudub",
     "SubsPlease",
 ];
-
-/// Field names whose values are secrets (case-insensitive).
-pub const SENSITIVE_FIELD_NAMES: [&str; 11] = [
-    "apikey",
-    "devkey",
-    "cookie",
-    "u",
-    "p",
-    "username",
-    "password",
-    "token",
-    "telegramToken",
-    "webhookUrl",
-    "syncKey",
-];
-
-pub fn is_sensitive_field(name: &str) -> bool {
-    SENSITIVE_FIELD_NAMES
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(name))
-}
 
 pub fn is_known_tracker(slug: &str) -> bool {
     KNOWN_TRACKER_SLUGS

@@ -11,7 +11,7 @@ pub use feed::endpoint;
 
 use anyhow::{ensure, Context};
 use axum::http::StatusCode;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use crab_core::config::TrackerSettings;
 use crab_core::parsing::parser_log;
 use crab_core::trackers::{self, login_status, parse_status::ListingAttempt};
@@ -27,6 +27,34 @@ use queue::Queue;
 // Leave room in the standard 900 second job for RSS, throttling and disk I/O.
 const HASH_BUDGET: Duration = Duration::from_secs(12 * 60);
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HashQueueStatus {
+    pub pending: usize,
+    pub retry_at_utc: Option<DateTime<Utc>>,
+}
+
+/// Report the last durable checkpoint. Reading it never reserves a browser
+/// request, starts a login or exposes release IDs, titles or the feed URL.
+pub fn hash_queue_status(settings: &TrackerSettings) -> anyhow::Result<Option<HashQueueStatus>> {
+    let Some(feed) = endpoint(settings)? else {
+        return Ok(None);
+    };
+    let queue = Queue::load(&queue::path(&feed))?;
+    let Some(first) = queue.next_try() else {
+        return Ok(None);
+    };
+    let quota = quota::last_quota(&settings.host).map(|q| q.deadline(false));
+    let retry_at_utc = Some(first)
+        .max(super::listing_retry_at(settings))
+        .max(quota)
+        .filter(|until| *until > Utc::now());
+    Ok(Some(HashQueueStatus {
+        pending: queue.pending.len(),
+        retry_at_utc,
+    }))
+}
+
 fn check_settings(settings: &TrackerSettings) -> anyhow::Result<()> {
     login::check_settings(settings).map_err(anyhow::Error::msg)?;
     ensure!(
@@ -38,8 +66,21 @@ fn check_settings(settings: &TrackerSettings) -> anyhow::Result<()> {
 
 #[derive(Default)]
 struct Progress {
+    attempted: usize,
     saved: usize,
     stats: HashStats,
+}
+
+fn auth_source(settings: &TrackerSettings) -> &'static str {
+    if settings.cookie_opt().is_some() {
+        "cookie"
+    } else if login::cookie_header(settings).is_some() {
+        "session"
+    } else if settings.login_u().trim().is_empty() || settings.login_p().trim().is_empty() {
+        "missing"
+    } else {
+        "password"
+    }
 }
 
 async fn resolve(
@@ -48,7 +89,8 @@ async fn resolve(
     progress: &mut Progress,
     ct: &CancellationToken,
 ) -> anyhow::Result<()> {
-    let mut logged_in = false;
+    // At most one password login per run. A static cookie is never replaced.
+    let mut may_login = settings.cookie_opt().is_none();
     for id in queue.due(Utc::now()) {
         trackers::check(ct)?;
         check_settings(settings)?;
@@ -63,14 +105,25 @@ async fn resolve(
             progress.stats.cached += 1;
             continue;
         }
-        if !logged_in {
+        if login::cookie_header(settings).is_none() {
+            ensure!(may_login, "id={id} login required");
+            may_login = false;
             login_for_job(ct).await?;
-            logged_in = true;
+            check_settings(settings)?;
         }
 
-        let result = fetch_hash(settings, id, &job.release.category, 0, None, ct).await;
-        trackers::check(ct)?;
-        check_settings(settings)?;
+        progress.attempted += 1;
+        let result = loop {
+            let result = fetch_hash(settings, id, &job.release.category, 0, None, ct).await;
+            trackers::check(ct)?;
+            check_settings(settings)?;
+            if !may_login || !matches!(result, Err(HashError::SessionExpired)) {
+                break result;
+            }
+            may_login = false;
+            login_for_job(ct).await?;
+            check_settings(settings)?;
+        };
         match result {
             Ok(hash) => {
                 progress.stats.repeated = None;
@@ -81,7 +134,7 @@ async fn resolve(
                 );
                 queue.pending.shift_remove(&id);
                 progress.saved += 1;
-                if login_status::get(TRACKER_NAME).is_some_and(|s| !s.ok) {
+                if login_status::get(TRACKER_NAME).is_none_or(|s| !s.ok) {
                     login_status::report(TRACKER_NAME, Ok(()));
                 }
             }
@@ -94,6 +147,9 @@ async fn resolve(
                 if let Some(reason) = progress.stats.pause.take() {
                     anyhow::bail!(reason);
                 }
+            }
+            Err(HashError::SessionExpired) => {
+                anyhow::bail!("id={id} login required");
             }
             Err(HashError::Unavailable(reason)) => {
                 anyhow::bail!("id={id} details unavailable: {reason}");
@@ -162,8 +218,9 @@ async fn run(
         StatusCode::BAD_GATEWAY
     };
 
+    let auth = auth_source(settings);
     let mut summary = format!(
-        "RSS items={count} skipped={} invalid={invalid} known={} queued={} overflow={} pending={pending}",
+        "RSS items={count} skipped={} invalid={invalid} known={} queued={} overflow={} pending={pending} auth={auth}",
         listing.skipped, added.known, added.queued, added.overflow
     );
     if let Some(reason) = issue {
@@ -178,7 +235,10 @@ async fn run(
 
     // Log the committed backlog immediately, before a potentially slow login.
     if pending > 0 {
-        parser_log::write(TRACKER_NAME, format!("RSS checkpoint pending={pending}"));
+        parser_log::write(
+            TRACKER_NAME,
+            format!("RSS checkpoint pending={pending} auth={auth}"),
+        );
     }
     let mut progress = Progress::default();
     let result = tokio::time::timeout(
@@ -200,7 +260,8 @@ async fn run(
         queue.save(&path)?;
     }
     summary.push_str(&format!(
-        " saved={} cached={} missingHash={} remaining={}",
+        " attempted={} saved={} cached={} missingHash={} remaining={}",
+        progress.attempted,
         progress.saved,
         stats.cached,
         stats.missing,

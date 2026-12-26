@@ -12,7 +12,7 @@ import { useConfirm } from '../components/Confirm.jsx'
 import { useToast } from '../components/Toast.jsx'
 import { Modal } from '../components/Modal.jsx'
 import { ErrorBox, PageHeader, ProgressBar, Spinner, StatusDot } from '../components/ui.jsx'
-import { formatNumber } from '../lib/format.js'
+import { formatDate, formatNumber } from '../lib/format.js'
 import { useT } from '../lang/index.jsx'
 
 export function parseAllProgress(pa) {
@@ -109,6 +109,24 @@ function FillSparkline({ days, values, t }) {
       <span className="text-xs tabular-nums whitespace-nowrap text-muted" title={t('tr_fill_max', { n: formatNumber(max) })}>
         {formatNumber(total)}
       </span>
+    </div>
+  )
+}
+
+function HashQueue({ queue }) {
+  const t = useT()
+  if (queue?.error) {
+    return <p className="mt-1 text-xs text-danger">{t('tr_hash_unreadable')}</p>
+  }
+  if (!(queue?.pending > 0)) return null
+  return (
+    <div className="mt-1 space-y-0.5 text-xs text-muted tabular-nums">
+      <p>{t('tr_hash_pending', { count: formatNumber(queue.pending) })}</p>
+      {queue.retryAtUtc ? (
+        <time className="block text-warn" dateTime={queue.retryAtUtc}>
+          {t('job_paused_until', { time: formatDate(queue.retryAtUtc) })}
+        </time>
+      ) : null}
     </div>
   )
 }
@@ -290,6 +308,7 @@ export function TrackersPage() {
                     </td>
                     <td className="text-sm">
                       <LoginCell tracker={tr} busy={busy === `${tr.slug}:login`} onCheck={() => checkLogin(tr)} />
+                      {tr.enabled !== false && tr.hashQueue ? <HashQueue queue={tr.hashQueue} /> : null}
                     </td>
                     <td>
                       {hasParseAll(tr.slug) && pa ? (

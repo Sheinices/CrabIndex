@@ -143,6 +143,9 @@ impl Batch {
                 }) => {
                     current.stats.missing_hash(id, reason, fingerprint);
                 }
+                Err(HashError::SessionExpired) => {
+                    current.stats.pause = Some(format!("id={id} login required"));
+                }
                 Err(HashError::Unavailable(reason)) => {
                     current.stats.pause = Some(format!("id={id} {reason}"));
                 }

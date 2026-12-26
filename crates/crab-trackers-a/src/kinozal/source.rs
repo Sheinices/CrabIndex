@@ -50,15 +50,14 @@ pub(super) fn site_paused(url: &str) -> bool {
     cf::site_paused(url)
 }
 
-/// Checking during browser backoff must not turn a pending verification
-/// into a credential error. An explicit site deadline takes precedence.
+/// Browser backoff survives a restart, while the last login result does not.
+/// An explicit HTTP deadline still takes precedence over browser verification.
 pub(super) fn ensure_ready(url: &str) -> Result<(), String> {
     let Some(until) = retry_at(url) else {
         return Ok(());
     };
     let reason = format!("source paused until {until}");
-    if !site_paused(url) && login_status::get(TRACKER_NAME).is_some_and(|s| s.verification_pending)
-    {
+    if !site_paused(url) {
         return Err(format!("{} ({reason})", login_status::SITE_VERIFICATION));
     }
     Err(reason)

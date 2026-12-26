@@ -134,7 +134,7 @@ fn record_failure(host: &str, reason: String) -> String {
     reason
 }
 
-fn login_form(html: &str) -> bool {
+pub(super) fn login_form(html: &str) -> bool {
     parser::is_login_wall(Some(html))
         && rx::re_i(r"(?s)<form\b[^>]*>.*?</form\s*>")
             .find_iter(html)

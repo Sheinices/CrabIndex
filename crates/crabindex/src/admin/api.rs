@@ -146,13 +146,21 @@ pub fn overview(c: &AppOptions) -> Value {
             } else {
                 json!({ "required": false })
             };
-            json!({
+            let mut tracker = json!({
                 "slug": slug,
                 "name": tracker_display_name(slug),
                 "enabled": !c.is_tracker_disabled(slug),
                 "parseAll": parse_all,
                 "login": login,
-            })
+            });
+            if *slug == "kinozal" && crate::health::parsed_here(c, slug) {
+                match crab_trackers_a::kinozal::hash_queue_status(&c.Kinozal) {
+                    Ok(Some(status)) => tracker["hashQueue"] = json!(status),
+                    Ok(None) => {}
+                    Err(_) => tracker["hashQueue"] = json!({ "error": true }),
+                }
+            }
+            tracker
         })
         .collect();
     let fmt_sync = |path: &str| checkpoint_iso(read_checkpoint(path));

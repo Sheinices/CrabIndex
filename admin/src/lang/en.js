@@ -217,6 +217,8 @@ export default {
   tr_col_actions: 'Actions',
   tr_col_fill: 'New in 30 days',
   tr_fill_none: 'no data',
+  tr_hash_pending: 'RSS hash queue · {count}',
+  tr_hash_unreadable: 'Could not read the RSS hash queue',
   tr_fill_aria: 'new torrents in {days} days: {total}',
   tr_fill_max: 'best day: {n}',
   tr_on: 'enabled',

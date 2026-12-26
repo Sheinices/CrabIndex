@@ -5,8 +5,9 @@
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::{routing::get, Router};
+use axum::response::{AppendHeaders, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
 use chrono::{DateTime, TimeDelta, Utc};
 use crab_core::config::{set_current, AppOptions};
 use crab_core::models::TorrentDetails;
@@ -23,7 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
-const SECRET: &str = "session=private-cookie";
+const SECRET: &str = "uid=1; pass=private-cookie;";
+const LOGIN_FORM: &str = r#"<form action="/takelogin.php">
+    <input name="username"><input name="password" type="password"></form>"#;
 const CHILD_PORT: &str = "CRABINDEX_TEST_KINOZAL_RSS_PORT";
 
 #[derive(Default)]
@@ -32,6 +35,7 @@ struct Site {
     status: Mutex<StatusCode>,
     requests: Mutex<Vec<String>>,
     replies: Mutex<HashMap<i32, (StatusCode, String)>>,
+    expire_next: AtomicBool,
     hold_next: AtomicBool,
     started: Notify,
     resume: Notify,
@@ -79,6 +83,19 @@ async fn rss(State(site): State<Arc<Site>>, headers: HeaderMap) -> Response {
     }
 }
 
+async fn login(State(site): State<Arc<Site>>, headers: HeaderMap) -> impl IntoResponse {
+    assert!(!headers.contains_key("cookie"));
+    site.requests.lock().push("login".into());
+    (
+        StatusCode::FOUND,
+        AppendHeaders([
+            ("location", "/browse.php"),
+            ("set-cookie", "uid=1; path=/"),
+            ("set-cookie", "pass=private-cookie; path=/"),
+        ]),
+    )
+}
+
 async fn details(
     State(site): State<Arc<Site>>,
     Query(params): Query<HashMap<String, String>>,
@@ -101,12 +118,13 @@ async fn details(
         site.started.notify_one();
         site.resume.notified().await;
     }
-    let (status, text) = site
-        .replies
-        .lock()
-        .get(&id)
-        .cloned()
-        .unwrap_or_else(|| (StatusCode::OK, format!("{id:040x}")));
+    if site.expire_next.swap(false, Ordering::SeqCst) {
+        return (StatusCode::OK, LOGIN_FORM.as_bytes().to_vec());
+    }
+    let (status, text) = site.replies.lock().get(&id).cloned().unwrap_or_else(|| {
+        let files = format!("<ul><li>Список файлов всего 1</li><li>Инфо хеш: {id:040X}</li></ul>");
+        (StatusCode::OK, files)
+    });
     (status, net::cp1251().encode(&text).0.into_owned())
 }
 
@@ -115,12 +133,25 @@ async fn browse(State(site): State<Arc<Site>>) -> impl IntoResponse {
     StatusCode::FORBIDDEN
 }
 
-struct PausedBrowser;
+enum Browser {
+    Paused,
+    LoginTimeout,
+}
 
 #[async_trait::async_trait]
-impl cf::ChallengeSolver for PausedBrowser {
+impl cf::ChallengeSolver for Browser {
     fn retry_at(&self, _: &str) -> Option<DateTime<Utc>> {
-        Some(Utc::now() + TimeDelta::minutes(20))
+        matches!(self, Self::Paused).then(|| Utc::now() + TimeDelta::minutes(20))
+    }
+
+    async fn login(
+        &self,
+        _: cf::LoginPage,
+        _: &str,
+        _: &str,
+    ) -> Result<cf::BrowserPost, cf::BrowserError> {
+        assert!(matches!(self, Self::LoginTimeout));
+        Err(cf::BrowserError::ChallengeTimeout)
     }
 
     async fn fetch(
@@ -160,11 +191,21 @@ fn queue_path() -> PathBuf {
 
 fn pending() -> Value {
     let raw = fs::read_to_string(queue_path()).unwrap();
-    for secret in [SECRET, "private-feed", "http://", "magnet:"] {
+    for secret in [
+        "private-cookie",
+        "private-password",
+        "private-feed",
+        "http://",
+        "magnet:",
+    ] {
         assert!(!raw.contains(secret));
     }
     let queue: Value = serde_json::from_str(&raw).unwrap();
     queue["pending"].clone()
+}
+
+fn queue_status() -> Option<kinozal::HashQueueStatus> {
+    kinozal::hash_queue_status(&crab_core::conf().Kinozal).unwrap()
 }
 
 fn saved(id: i32) -> TorrentDetails {
@@ -179,22 +220,59 @@ fn saved(id: i32) -> TorrentDetails {
 async fn child_process(port: u16) {
     let host = format!("http://127.0.0.1:{port}");
     let mut config = options(&host);
-    if std::env::var("CRABINDEX_TEST_KINOZAL_PHASE").as_deref() == Ok("site-pause") {
+    let phase = std::env::var("CRABINDEX_TEST_KINOZAL_PHASE").unwrap();
+    if phase == "site-pause" {
         set_current(config);
         assert!(kinozal::parse(0).await.starts_with("paused"));
         assert!(kinozal::parse(1).await.starts_with("paused"));
         assert!(cf::retry_at(&host).unwrap() > Utc::now() + TimeDelta::minutes(59));
         assert_eq!(pending().as_object().unwrap().len(), 3);
+        let status = queue_status().unwrap();
+        assert_eq!(status.pending, 3);
+        assert_eq!(status.retry_at_utc, cf::retry_at(&host));
         return;
     }
     config.flaresolverr.enable = true;
     config.flaresolverr.url = host;
+    if phase == "login-timeout" {
+        config.Kinozal.cookie = None;
+        config.Kinozal.login.u = Some("fixture".into());
+        config.Kinozal.login.p = Some("private-password".into());
+        set_current(config);
+        cf::register_solver(Arc::new(Browser::LoginTimeout));
+        cf::mark_guarded("127.0.0.1");
+        let response = kinozal::parse(0).await;
+        assert!(response.contains("auth=password attempted=0"), "{response}");
+        assert!(response.contains("site challenge timed out"), "{response}");
+        assert!(response.contains("remaining=2"));
+        assert!(!response.contains("private-"));
+        assert!(login_status::get("kinozal").unwrap().verification_pending);
+        assert_eq!(pending()["101"]["failures"], 0);
+        assert_eq!(pending()["102"]["failures"], 0);
+        let status = queue_status().unwrap();
+        assert_eq!(status.pending, 2);
+        assert!(status.retry_at_utc.unwrap() > Utc::now() + TimeDelta::minutes(4));
+        assert_eq!(parse_status::snapshot()["kinozal"].consecutive_failures, 0);
+        return;
+    }
     set_current(config);
-    cf::register_solver(Arc::new(PausedBrowser));
-    login_status::report("kinozal", Err(login_status::SITE_VERIFICATION.into()));
+    cf::register_solver(Arc::new(Browser::Paused));
+    // A restart restores the browser deadline but not the previous login status.
+    assert!(login_status::get("kinozal").is_none());
+    login_status::register_checker("kinozal", kinozal::login_checker());
+    let reason = login_status::check("kinozal").await.unwrap().unwrap_err();
+    assert!(reason.contains("source paused until"), "{reason}");
+    assert!(login_status::get("kinozal").unwrap().verification_pending);
     let response = kinozal::parse(0).await;
     assert!(response.starts_with("paused"), "{response}");
     assert!(response.contains("queued=2"));
+    let status = queue_status().unwrap();
+    assert_eq!(status.pending, 2);
+    assert!(status.retry_at_utc.unwrap() > Utc::now() + TimeDelta::minutes(19));
+    let public = serde_json::to_value(status).unwrap();
+    assert_eq!(public.as_object().unwrap().len(), 2);
+    assert_eq!(public["pending"], 2);
+    assert!(public["retryAtUtc"].is_string());
     assert!(login_status::get("kinozal").unwrap().verification_pending);
     assert_eq!(parse_status::snapshot()["kinozal"].consecutive_failures, 0);
     assert!(fdb::master_db().is_empty());
@@ -327,6 +405,83 @@ async fn check_storage_recovery(site: &Site, host: &str) {
     assert!(!fdb::is_master_db_dirty());
 }
 
+async fn check_hash_authentication(site: &Site, host: &str) {
+    let mut config = options(host);
+    config.Kinozal.login.u = Some("fixture".into());
+    config.Kinozal.login.p = Some("private-password".into());
+    set_current(config.clone());
+    site.publish(host, &[301], 10);
+    site.expire_next.store(true, Ordering::SeqCst);
+    let rejected = kinozal::parse(0).await;
+    assert!(
+        rejected.contains("cookie rejected by Kinozal"),
+        "{rejected}"
+    );
+    assert!(rejected.contains("auth=cookie attempted=1"));
+    assert!(!rejected.contains("private-"));
+    assert_eq!(pending()["301"]["failures"], 0);
+    site.took(&["rss", "301"]);
+
+    // Only an operator removing the static cookie enables the password flow.
+    config.Kinozal.cookie = None;
+    set_current(config);
+    assert!(kinozal::parse(0).await.contains("saved=1"));
+    site.took(&["rss", "login", "301"]);
+
+    site.publish(host, &[302, 303], 11);
+    site.expire_next.store(true, Ordering::SeqCst);
+    let renewed = kinozal::parse(0).await;
+    assert!(renewed.contains("saved=2"), "{renewed}");
+    assert!(renewed.contains("auth=session attempted=2"));
+    assert!(login_status::get("kinozal").unwrap().ok);
+    assert!(pending().as_object().unwrap().is_empty());
+    site.took(&["rss", "303", "login", "303", "302"]);
+
+    site.publish(host, &[304, 305], 12);
+    site.replies
+        .lock()
+        .insert(305, (StatusCode::OK, "<a href='/takelogin.php'>".into()));
+    let truncated = kinozal::parse(0).await;
+    assert!(truncated.contains("could not verify Kinozal session"));
+    site.took(&["rss", "305"]);
+    assert_eq!(pending()["305"]["failures"], 0);
+
+    // A sign-in prompt inside a refusal or an authenticated page is ambiguous.
+    for body in [
+        "Доступ запрещён. Войдите на сайт".into(),
+        format!("Слишком много запросов. {LOGIN_FORM}"),
+        "<a href='/logout.php'>Выход</a> Требуется авторизация".into(),
+    ] {
+        site.replies.lock().insert(305, (StatusCode::OK, body));
+        let response = kinozal::parse(0).await;
+        assert!(response.contains("details unavailable"), "{response}");
+        assert_eq!(pending()["305"]["failures"], 0);
+        site.took(&["rss", "305"]);
+    }
+
+    site.replies
+        .lock()
+        .insert(305, (StatusCode::OK, "Требуется авторизация".into()));
+    let refused = kinozal::parse(0).await;
+    assert!(refused.contains("login required"), "{refused}");
+    assert!(!login_status::get("kinozal").unwrap().ok);
+    assert_eq!(pending()["305"]["failures"], 0);
+    assert_eq!(pending()["304"]["failures"], 0);
+    site.took(&["rss", "305", "login", "305"]);
+
+    site.replies
+        .lock()
+        .insert(305, (StatusCode::FORBIDDEN, String::new()));
+    let denied = kinozal::parse(0).await;
+    assert!(denied.contains("HTTP 403"), "{denied}");
+    site.took(&["rss", "login", "305"]);
+    assert_eq!(pending()["305"]["failures"], 0);
+    site.replies.lock().remove(&305);
+    assert!(kinozal::parse(0).await.contains("saved=2"));
+    site.took(&["rss", "305", "304"]);
+    set_current(options(host));
+}
+
 async fn check_missing_and_refusals(site: &Site, host: &str) {
     site.publish(host, &[104, 105], 12);
     site.replies
@@ -337,6 +492,9 @@ async fn check_missing_and_refusals(site: &Site, host: &str) {
     site.took(&["rss", "105", "104"]);
     assert!(fdb::id_index::lookup("kinozal", 105).is_none());
     assert_eq!(pending()["105"]["failures"], 1);
+    let status = queue_status().unwrap();
+    assert_eq!(status.pending, 1);
+    assert!(status.retry_at_utc.unwrap() > Utc::now() + TimeDelta::minutes(14));
     kinozal::parse(0).await;
     site.took(&["rss"]);
 
@@ -366,6 +524,7 @@ async fn check_missing_and_refusals(site: &Site, host: &str) {
     let path = queue_path();
     let checkpoint = fs::read(&path).unwrap();
     fs::write(&path, "broken").unwrap();
+    assert!(kinozal::hash_queue_status(&crab_core::conf().Kinozal).is_err());
     assert!(kinozal::parse(0).await.contains("invalid RSS hash queue"));
     assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
     site.took(&[]);
@@ -408,11 +567,17 @@ async fn check_limits(site: &Site, host: &str) {
         108,
         (
             StatusCode::OK,
-            "Вам доступно к просмотру лишь 100 раздач в сутки".into(),
+            format!("Вам доступно к просмотру лишь 100 раздач в сутки. {LOGIN_FORM}"),
         ),
     );
     assert!(kinozal::parse(0).await.contains("kind=daily-limit"));
     site.took(&["rss", "108"]);
+    let status = queue_status().unwrap();
+    assert_eq!(status.pending, 2);
+    assert_eq!(
+        status.retry_at_utc,
+        Some(kinozal::last_quota(host).unwrap().until)
+    );
     site.publish(host, &[109], 15);
     let response = kinozal::parse(0).await;
     assert!(response.starts_with("paused"), "{response}");
@@ -442,6 +607,7 @@ async fn rss_queue_recovers_after_restart() {
     let site = Arc::new(Site::default());
     let app = Router::new()
         .route("/rss.xml", get(rss))
+        .route("/takelogin.php", post(login))
         .route("/get_srv_details.php", get(details))
         .route("/browse.php", get(browse))
         .with_state(site.clone())
@@ -455,17 +621,22 @@ async fn rss_queue_recovers_after_restart() {
     launch_parser(address.port(), "browser-pause").await;
     site.took(&["rss"]);
     assert_eq!(pending().as_object().unwrap().len(), 2);
+    launch_parser(address.port(), "login-timeout").await;
+    site.took(&["rss"]);
 
     set_current(options(&host));
     site.publish(&host, &[103], 11);
     let response = kinozal::parse(0).await;
     assert!(response.contains("saved=3"), "{response}");
+    assert!(login_status::get("kinozal").unwrap().ok);
     site.took(&["rss", "103", "102", "101"]);
     assert!(pending().as_object().unwrap().is_empty());
+    assert!(queue_status().is_none());
     assert!(fs::metadata("Data/masterDb.bz").unwrap().len() > 0);
     check_revisions(&site, &host).await;
     check_storage_recovery(&site, &host).await;
     check_session_changes(&site, &host).await;
+    check_hash_authentication(&site, &host).await;
     check_missing_and_refusals(&site, &host).await;
     check_full_feed(&site, &host).await;
 

@@ -14,7 +14,7 @@ mod source;
 
 pub use login::{cookie_from_set_cookies, extract_cookie_value, login_checker};
 pub use quota::last_quota;
-pub use rss::endpoint as feed_url;
+pub use rss::{endpoint as feed_url, hash_queue_status, HashQueueStatus};
 
 use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
@@ -211,7 +211,19 @@ enum HashError {
         reason: String,
         fingerprint: Option<u64>,
     },
+    SessionExpired,
     Unavailable(String),
+}
+
+fn rejected_session(settings: &TrackerSettings, cookie: &Arc<str>) -> HashError {
+    if settings.cookie_opt().is_some() {
+        let reason = "cookie rejected by Kinozal";
+        trackers::login_status::report(TRACKER_NAME, Err(reason.into()));
+        return HashError::Unavailable(reason.into());
+    }
+    login::forget_cookie(Some(cookie));
+    trackers::login_status::report(TRACKER_NAME, Err("login required".into()));
+    HashError::SessionExpired
 }
 
 impl HashStats {
@@ -238,7 +250,7 @@ async fn get_details(
     settings: &TrackerSettings,
     url: &str,
     req: &Req,
-    cookie: Option<&Arc<str>>,
+    cookie: &Arc<str>,
     ct: &CancellationToken,
 ) -> Result<(Option<String>, u16), HashError> {
     trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct)
@@ -265,10 +277,23 @@ async fn get_details(
     if matches!(response.status, 401 | 403) {
         return Err(HashError::Unavailable(format!("HTTP {}", response.status)));
     }
-    if parser::is_login_wall(body.as_deref()) {
-        login::forget_cookie(cookie);
-        trackers::login_status::report(TRACKER_NAME, Err("login required".into()));
-        return Err(HashError::Unavailable("login required".into()));
+    if let Some(limit) = body.as_deref().and_then(parser::daily_limit) {
+        return Err(HashError::Unavailable(quota::pause(&settings.host, limit)));
+    }
+    if response.status == 200 && parser::is_login_wall(body.as_deref()) {
+        let html = body.as_deref().unwrap_or_default();
+        if login::login_form(html)
+            && !matches!(
+                parser::hash_failure_kind(html),
+                "refused" | "ajax-required" | "not-found"
+            )
+        {
+            return Err(rejected_session(settings, cookie));
+        }
+        // A stray login link or a truncated page is not enough to resend a password.
+        return Err(HashError::Unavailable(
+            "could not verify Kinozal session".into(),
+        ));
     }
     Ok((body, response.status))
 }
@@ -292,10 +317,10 @@ async fn fetch_hash(
     }
     let url = format!("{host}/get_srv_details.php?id={id}&action=2");
     let details_url = parser::details_url(host, id);
-    let cookie = cookie_header(settings);
+    let cookie = cookie_header(settings).ok_or(HashError::SessionExpired)?;
     let req = Req::new()
         .cp1251()
-        .cookie_opt(cookie.as_deref())
+        .cookie(cookie.as_ref())
         .useproxy(settings.useproxy)
         .cancel(ct);
     let ajax = req
@@ -305,11 +330,8 @@ async fn fetch_hash(
 
     let mut retried = false;
     loop {
-        let (body, status) = get_details(settings, &url, &ajax, cookie.as_ref(), ct).await?;
+        let (body, status) = get_details(settings, &url, &ajax, &cookie, ct).await?;
         let html = body.as_deref();
-        if let Some(limit) = html.and_then(parser::daily_limit) {
-            return Err(HashError::Unavailable(quota::pause(host, limit)));
-        }
         if status == 200 {
             if let Some(hash) = parser::parse_info_hash(html) {
                 quota::recovered(host);
@@ -333,9 +355,11 @@ async fn fetch_hash(
         if transient || source::retry_at(&url).is_some() {
             return Err(HashError::Unavailable(reason));
         }
-        if kind == "login" {
-            login::forget_cookie(cookie.as_ref());
-            return Err(HashError::Unavailable(reason));
+        if status == 200 && kind == "login" {
+            if parser::is_logged_in(body) {
+                return Err(HashError::Unavailable(reason));
+            }
+            return Err(rejected_session(settings, &cookie));
         }
         if matches!(kind, "refused" | "ajax-required") {
             return Err(HashError::Unavailable(reason));
@@ -350,7 +374,7 @@ async fn fetch_hash(
         let listing = browse_url(host, cat, page, arg);
         let details = req.referer(listing);
         let (page, page_status) =
-            get_details(settings, &details_url, &details, cookie.as_ref(), ct).await?;
+            get_details(settings, &details_url, &details, &cookie, ct).await?;
         let control = match page.as_deref() {
             Some(html) if page_status == 200 => match parser::release_hash(html, host, id) {
                 Ok(hash) => {

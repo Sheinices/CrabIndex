@@ -8,6 +8,7 @@ import { ConfirmProvider } from '../../components/Confirm.jsx'
 import { ResultProvider } from '../../components/ResultDrawer.jsx'
 import { ToastProvider } from '../../components/Toast.jsx'
 import * as api from '../../lib/api.js'
+import { formatDate } from '../../lib/format.js'
 import { TrackersPage } from '../Trackers.jsx'
 
 afterEach(() => vi.restoreAllMocks())
@@ -17,10 +18,8 @@ function overview(status) {
   return { trackers: [{ slug: 'kinozal', enabled: true, login }] }
 }
 
-async function checkLogin(status) {
-  vi.spyOn(api, 'getOverview').mockResolvedValueOnce(overview(null)).mockResolvedValue(overview(status))
+function renderTrackers() {
   vi.spyOn(api, 'getStatsHistory').mockResolvedValue({})
-  vi.spyOn(api, 'checkTrackerLogin').mockResolvedValue({ ok: status.ok, error: status.error, status })
   render(
     <MemoryRouter>
       <ToastProvider>
@@ -32,13 +31,46 @@ async function checkLogin(status) {
       </ToastProvider>
     </MemoryRouter>,
   )
+}
 
+async function checkLogin(status) {
+  vi.spyOn(api, 'getOverview').mockResolvedValueOnce(overview(null)).mockResolvedValue(overview(status))
+  vi.spyOn(api, 'checkTrackerLogin').mockResolvedValue({ ok: status.ok, error: status.error, status })
+  renderTrackers()
   const check = await screen.findByRole('button', { name: 'Проверить' })
   expect(check.title).toContain('Проверить текущую сессию')
   fireEvent.click(check)
   expect(api.checkTrackerLogin).toHaveBeenCalledWith('kinozal')
   return within(screen.getByRole('table'))
 }
+
+describe('Kinozal RSS hash queue', () => {
+  it('shows the durable backlog and local pause deadline separately from login', async () => {
+    const retryAtUtc = '2026-12-26T18:55:05Z'
+    const data = overview({ ok: false, verificationPending: true })
+    data.trackers[0].hashQueue = { pending: 126, retryAtUtc }
+    vi.spyOn(api, 'getOverview').mockResolvedValueOnce(data).mockResolvedValue(overview({ ok: true }))
+    renderTrackers()
+
+    expect(await screen.findByText('Очередь хешей RSS · 126')).toBeInTheDocument()
+    expect(screen.getByText('проверка Cloudflare')).toBeInTheDocument()
+    expect(screen.getByText(`пауза до ${formatDate(retryAtUtc)}`)).toHaveAttribute('datetime', retryAtUtc)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    expect(await screen.findByText('выполнен')).toBeInTheDocument()
+    expect(screen.queryByText(/Очередь хешей RSS/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/пауза до/)).not.toBeInTheDocument()
+  })
+
+  it('distinguishes a broken checkpoint from an empty queue', async () => {
+    const data = overview(null)
+    data.trackers[0].hashQueue = { error: true }
+    vi.spyOn(api, 'getOverview').mockResolvedValue(data)
+    renderTrackers()
+    expect(await screen.findByText('Не удалось прочитать очередь хешей RSS')).toBeInTheDocument()
+    expect(screen.queryByText(/пауза до/)).not.toBeInTheDocument()
+  })
+})
 
 describe('Kinozal login', () => {
   it('explains a site challenge without reporting success or a bad password', async () => {

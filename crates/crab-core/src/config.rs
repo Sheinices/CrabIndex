@@ -1406,14 +1406,15 @@ pub fn set_current(c: AppOptions) {
 }
 
 /// Keys whose values are redacted in logs / config API.
-pub const SENSITIVE_KEYS: [&str; 10] = [
+pub const SENSITIVE_KEYS: [&str; 11] = [
     "apikey",
     "devkey",
-    "password",
-    "p",
     "cookie",
-    "token",
+    "u",
+    "p",
     "username",
+    "password",
+    "token",
     "telegramToken",
     "webhookUrl",
     "syncKey",
@@ -1682,6 +1683,23 @@ mod tests {
         assert!(is_valid_admin_token("Z0mt0N7r2hoUM2TuOk"));
         assert!(!is_valid_admin_token("short"));
         assert!(!is_valid_admin_token("Z0mt0N7r2hoUM2TuO&"));
+    }
+
+    #[test]
+    fn config_log_masks_tracker_username_password_and_session() {
+        let mut config = AppOptions::default();
+        config.Kinozal.login.u = Some("private-user".into());
+        config.Kinozal.login.p = Some("private-password".into());
+        config.Kinozal.cookie = Some("private-cookie".into());
+        let mut value = serde_json::to_value(&config).unwrap();
+        redact_sensitive(&mut value);
+
+        let tracker = &value["Kinozal"];
+        assert_eq!(tracker["login"]["u"], "***");
+        assert_eq!(tracker["login"]["p"], "***");
+        assert_eq!(tracker["cookie"], "***");
+        assert_eq!(tracker["host"], config.Kinozal.host);
+        assert!(!value.to_string().contains("private-"));
     }
 
     #[test]

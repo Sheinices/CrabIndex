@@ -220,6 +220,8 @@ export default {
   tr_col_actions: 'Действия',
   tr_col_fill: 'Новые за 30 дней',
   tr_fill_none: 'нет данных',
+  tr_hash_pending: 'Очередь хешей RSS · {count}',
+  tr_hash_unreadable: 'Не удалось прочитать очередь хешей RSS',
   tr_fill_aria: 'новых раздач за {days} дней: {total}',
   tr_fill_max: 'лучший день: {n}',
   tr_on: 'включён',

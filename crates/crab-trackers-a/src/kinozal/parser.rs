@@ -420,15 +420,9 @@ pub(super) fn daily_limit(html: &str) -> Option<u32> {
 }
 
 fn explicit_error(text: &str) -> Option<&'static str> {
-    if rx::is_match_i(
-        text,
-        concat!(
-            r"авторизуйтесь|войдите на сайт|не авторизованы|необходимо войти|",
-            r"требуется авторизация|только для зарегистрированных|login required|please log in",
-        ),
-    ) {
-        Some("login")
-    } else if daily_limit_in_text(text).is_some() {
+    // A refusal or a quota page can also invite visitors to sign in.
+    // That invitation alone must never trigger a new password submission.
+    if daily_limit_in_text(text).is_some() {
         Some("daily-limit")
     } else if rx::is_match_i(
         text,
@@ -449,6 +443,14 @@ fn explicit_error(text: &str) -> Option<&'static str> {
         r"(?:торрент[\s-]*файл|раздача|торрент)\s+(?:не найдена?|удал[её]на?)",
     ) {
         Some("not-found")
+    } else if rx::is_match_i(
+        text,
+        concat!(
+            r"авторизуйтесь|войдите на сайт|не авторизованы|необходимо войти|",
+            r"требуется авторизация|только для зарегистрированных|login required|please log in",
+        ),
+    ) {
+        Some("login")
     } else {
         None
     }

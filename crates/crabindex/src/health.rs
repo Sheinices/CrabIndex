@@ -100,7 +100,7 @@ impl Issue {
 }
 
 /// Does this host parse `slug` itself (as opposed to taking it from `syncapi`)?
-fn parsed_here(c: &AppOptions, slug: &str) -> bool {
+pub(crate) fn parsed_here(c: &AppOptions, slug: &str) -> bool {
     if c.is_tracker_disabled(slug) {
         return false;
     }
