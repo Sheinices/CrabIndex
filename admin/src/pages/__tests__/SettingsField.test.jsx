@@ -31,6 +31,7 @@ describe('Automatic settings', () => {
   it.each([
     ['synctrackers', 'stringList', ['rutor', 'toloka'], 'rutor\ntoloka'],
     ['Rutracker.feedUrl', 'string', 'https://example.org/feed', 'https://example.org/feed'],
+    ['Kinozal.feedUrl', 'string', 'https://kinozal.guru/rss.xml', 'https://kinozal.guru/rss.xml'],
   ])('restores a custom %s after toggling the default twice', async (path, type, initial, text) => {
     const user = userEvent.setup()
     render(<EditableField path={path} type={type} initial={initial} />)
@@ -42,6 +43,16 @@ describe('Automatic settings', () => {
     await user.click(automatic)
     expect(field).toBeEnabled()
     expect(field).toHaveValue(text)
+  })
+
+  it('keeps the explicit HTML choice for Kinozal when the RSS address is cleared', async () => {
+    const user = userEvent.setup()
+    render(<EditableField path="Kinozal.feedUrl" type="string" initial="https://kinozal.guru/rss.xml" />)
+    const field = screen.getByRole('textbox')
+    await user.clear(field)
+    expect(field).toBeEnabled()
+    expect(field).toHaveValue('')
+    expect(screen.getByRole('checkbox')).not.toBeChecked()
   })
 })
 

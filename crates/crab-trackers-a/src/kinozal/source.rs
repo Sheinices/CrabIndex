@@ -7,10 +7,48 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use crab_core::net::cf;
 use crab_core::net::http::retry_deadline;
-use crab_core::trackers::login_status;
+use crab_core::parsing::parser_log;
+use crab_core::trackers::{self, cycle, login_status};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
+use serde::{Deserialize, Serialize};
 
-pub(super) use cf::retry_at;
+use super::TRACKER_NAME;
+
+const PATH: &str = "Data/temp/kinozal-site-pause.json";
+
+#[derive(Deserialize, Serialize)]
+struct SitePause {
+    origin: String,
+    until: DateTime<Utc>,
+}
+
+pub(super) fn origin(url: &str) -> Option<String> {
+    Some(url::Url::parse(url).ok()?.origin().ascii_serialization())
+}
+
+// Restore only an explicit HTTP deadline. A browser cooldown must never
+// prevent the public RSS feed from recording newly published IDs.
+static SITE_PAUSE: Lazy<Mutex<()>> = Lazy::new(|| {
+    if let Some(pause) = trackers::read_json_file::<SitePause>(PATH) {
+        let host = &crab_core::conf().Kinozal.host;
+        if pause.until > Utc::now() && origin(host).as_ref() == Some(&pause.origin) {
+            cf::defer_site(host, pause.until);
+        }
+    }
+    Mutex::new(())
+});
+
+pub(super) fn retry_at(url: &str) -> Option<DateTime<Utc>> {
+    Lazy::force(&SITE_PAUSE);
+    cf::retry_at(url)
+}
+
+pub(super) fn site_paused(url: &str) -> bool {
+    Lazy::force(&SITE_PAUSE);
+    cf::site_paused(url)
+}
 
 /// Checking during browser backoff must not turn a pending verification
 /// into a credential error. An explicit site deadline takes precedence.
@@ -19,8 +57,7 @@ pub(super) fn ensure_ready(url: &str) -> Result<(), String> {
         return Ok(());
     };
     let reason = format!("source paused until {until}");
-    if !cf::site_paused(url)
-        && login_status::get(super::TRACKER_NAME).is_some_and(|s| s.verification_pending)
+    if !site_paused(url) && login_status::get(TRACKER_NAME).is_some_and(|s| s.verification_pending)
     {
         return Err(format!("{} ({reason})", login_status::SITE_VERIFICATION));
     }
@@ -39,8 +76,15 @@ pub(super) fn note_limit(url: &str, status: u16, headers: &HeaderMap) -> Option<
 }
 
 pub(super) fn pause(url: &str, status: u16, retry: Option<DateTime<Utc>>) -> String {
+    let _guard = SITE_PAUSE.lock();
     let fallback = Utc::now() + TimeDelta::minutes(5);
     let until = cf::defer_site(url, retry.unwrap_or(fallback).max(fallback));
+    let active = origin(&crab_core::conf().Kinozal.host);
+    if let Some(origin) = origin(url).filter(|site| Some(site) == active.as_ref()) {
+        if let Err(error) = cycle::write_json_atomic(PATH, &SitePause { origin, until }) {
+            parser_log::write(TRACKER_NAME, format!("Could not save site pause: {error}"));
+        }
+    }
     format!("HTTP {status}, source paused until {until}")
 }
 

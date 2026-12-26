@@ -27,7 +27,7 @@ Kinozal:
 | `cookie` | string | пусто | Сессионная cookie, скопированная из браузера. Если задана, логин обычно не нужен |
 | `login.u`, `login.p` | string | пусто | Логин и пароль для трекеров, которые умеют авторизоваться сами |
 | `topicFetchAttempts` | int | `5` | RuTracker использует этот лимит для HTML-режима `parse` и для `ParseLatest`. Архив запрашивает каждую тему один раз за проход страницы |
-| `feedUrl` | string | автоматически для rutracker.org | Каталог Atom-лент RuTracker для часового парсинга. Явная пустая строка включает HTML |
+| `feedUrl` | string | автоматически для rutracker.org и kinozal.guru | Каталог Atom-лент [RuTracker](../trackers/rutracker.md) или полный URL публичной RSS-ленты на том же сайте [Kinozal](../trackers/kinozal.md). Пустая строка включает HTML |
 
 ### reqMinute и пауза между запросами
 

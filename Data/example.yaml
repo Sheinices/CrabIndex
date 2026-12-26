@@ -219,6 +219,7 @@ TorrentBy:
 
 Kinozal:
   host: https://kinozal.guru
+  # feedUrl: https://kinozal.guru/rss.xml  # Default for kinozal.guru. Use "" for HTML.
   useproxy: false
   reqMinute: 8
   parseDelay: 7000

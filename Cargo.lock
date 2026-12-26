@@ -502,6 +502,7 @@ dependencies = [
  "indexmap",
  "once_cell",
  "parking_lot",
+ "quick-xml",
  "rand 0.8.8",
  "regex",
  "reqwest",

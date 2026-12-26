@@ -178,6 +178,13 @@ fn tracker_groups() -> Value {
                     "Адрес Atom-лент",
                     Some("Каталог лент разделов. По умолчанию для rutracker.org используется https://feed.rutracker.cc/atom/f. Пустая строка включает HTML."),
                 ));
+            } else if name == "Kinozal" {
+                fields.push(fd(
+                    "feedUrl",
+                    "string",
+                    "Адрес RSS-ленты",
+                    Some("Для kinozal.guru автоматически используется /rss.xml. Укажите полный адрес ленты на том же сайте или оставьте поле пустым для HTML."),
+                ));
             }
             json!({
                 "id": name,
@@ -558,6 +565,11 @@ pub fn validate_against_schema(
 
     validate_tracker_list(c.synctrackers.as_deref(), "synctrackers", warnings);
     validate_tracker_list(Some(&c.disable_trackers), "disable_trackers", warnings);
+    if c.Kinozal.feedUrl.is_some() && crab_trackers_a::kinozal::feed_url(&c.Kinozal).is_err() {
+        errors.push(
+            "Kinozal.feedUrl: укажите публичный URL с той же схемой, доменом и портом, что у Kinozal.host".into(),
+        );
+    }
 
     for uri in &c.tsuri {
         if uri.trim().is_empty() {
@@ -757,6 +769,23 @@ mod tests {
         assert_eq!(trackers[0]["id"], "Anibelka");
         assert_eq!(trackers[15]["trackerSlug"], "nnmclub");
         assert_eq!(groups[2]["fields"][1]["enumValues"][0], "anibelka");
+    }
+
+    #[test]
+    fn kinozal_feed_must_use_the_configured_site() {
+        let mut c = AppOptions::default();
+        c.Kinozal.feedUrl = Some("https://elsewhere.test/feed".into());
+        let mut errors = Vec::new();
+        validate_against_schema(&c, &mut errors, &mut Vec::new());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].starts_with("Kinozal.feedUrl"));
+
+        for value in ["", "https://kinozal.guru/rss.xml"] {
+            c.Kinozal.feedUrl = Some(value.into());
+            errors.clear();
+            validate_against_schema(&c, &mut errors, &mut Vec::new());
+            assert!(errors.is_empty(), "{errors:?}");
+        }
     }
 
     #[test]

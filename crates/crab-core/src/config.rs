@@ -65,7 +65,7 @@ impl Default for NotifyOptions {
 pub struct TrackerSettings {
     pub host: String,
     pub alias: Option<String>,
-    /// RuTracker Atom directory. An empty override selects HTML for hourly parsing.
+    /// RuTracker Atom directory or Kinozal RSS URL. An empty override selects HTML.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feedUrl: Option<String>,
     pub cookie: Option<String>,

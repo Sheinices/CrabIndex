@@ -88,6 +88,7 @@ impl Batch {
         ct: &CancellationToken,
     ) -> anyhow::Result<()> {
         let archive = arg.is_some();
+        let config = crab_core::conf();
         if !archive {
             self.pending
                 .sort_by_key(|item| (item.known, Reverse(item.row.createTime), Reverse(item.id)));
@@ -122,7 +123,7 @@ impl Batch {
             if archive {
                 trackers::wait_while_hourly_parse_busy(&PARSE_LOCK, ct, TRACKER_NAME).await?;
             }
-            match fetch_hash(id, &current.cat, page, arg, ct).await {
+            match fetch_hash(&config.Kinozal, id, &current.cat, page, arg, ct).await {
                 Ok(hash) => {
                     current.stats.repeated = None;
                     let mut row = item.row;

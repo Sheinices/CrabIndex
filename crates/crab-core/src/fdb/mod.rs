@@ -637,9 +637,10 @@ fn add_or_update_core(
             if rehashed {
                 first_seen::preserve(&t);
             }
-            // A replacement in the same topic invalidates the old size even
-            // when the new Atom row supplies no size of its own.
-            if t.trackerName.eq_ignore_ascii_case("rutracker")
+            // An Atom or RSS replacement invalidates the old size even when
+            // the new feed entry supplies no size of its own.
+            if (t.trackerName.eq_ignore_ascii_case("rutracker")
+                || (merge.is_some() && t.trackerName.eq_ignore_ascii_case("kinozal")))
                 && is_blank(&torrent.sizeName)
                 && changed
             {

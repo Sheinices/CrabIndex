@@ -319,12 +319,14 @@ mod tests {
         let current = serde_json::to_value(crab_core::config::AppOptions::default()).unwrap();
         let mut proposed = current.clone();
         proposed["Rutracker"]["feedUrl"] = json!("");
+        proposed["Kinozal"]["feedUrl"] = json!("");
         proposed["synctrackers"] = json!([]);
 
         for (old, new) in [(&current, &proposed), (&proposed, &current)] {
             let diff = compute_config_diff(old, new, false);
-            assert_eq!(diff.len(), 2);
+            assert_eq!(diff.len(), 3);
             assert!(diff.iter().any(|d| d.path == "Rutracker.feedUrl"));
+            assert!(diff.iter().any(|d| d.path == "Kinozal.feedUrl"));
             assert!(diff.iter().any(|d| d.path == "synctrackers"));
         }
     }

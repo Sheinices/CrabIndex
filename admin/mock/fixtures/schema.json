@@ -2217,6 +2217,16 @@
        "min": null,
        "max": null,
        "enumValues": null
+      },
+      {
+       "key": "feedUrl",
+       "type": "string",
+       "label": "Адрес RSS-ленты",
+       "description": "Для kinozal.guru автоматически используется /rss.xml. Укажите полный адрес ленты на том же сайте или оставьте поле пустым для HTML.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": null
       }
      ]
     },

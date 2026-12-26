@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! kinozal: `browse.php?c={cat}&page=N[&d={year}&t=1]` listings (cp1251, login cookie),
-//! info hash from `get_srv_details.php`. Task map is nested: category → year arg → pages.
+//! Kinozal: public RSS for fresh releases, authenticated HTML for the archive,
+//! info hashes from `get_srv_details.php`. Task map: category → year arg → pages.
 
 mod batch;
 pub mod categories;
 mod login;
 pub mod parser;
 mod quota;
+mod rss;
 mod source;
 
 pub use login::{cookie_from_set_cookies, extract_cookie_value, login_checker};
 pub use quota::last_quota;
+pub use rss::endpoint as feed_url;
 
 use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
@@ -233,39 +235,46 @@ impl HashStats {
 }
 
 async fn get_details(
+    settings: &TrackerSettings,
     url: &str,
     req: &Req,
     cookie: Option<&Arc<str>>,
     ct: &CancellationToken,
 ) -> Result<(Option<String>, u16), HashError> {
-    let delay = conf().Kinozal.parse_delay();
-    trackers::throttle(TRACKER_NAME, delay, ct)
+    trackers::throttle(TRACKER_NAME, settings.parse_delay(), ct)
         .await
         .map_err(|_| HashError::Unavailable("cancelled".into()))?;
     if ct.is_cancelled() || source::retry_at(url).is_some() {
         return Err(HashError::Unavailable("source paused".into()));
     }
+    login::check_settings(settings).map_err(|s| HashError::Unavailable(s.into()))?;
     trackers::note_request(TRACKER_NAME);
     let (body, response) = net::http::base_get(url, req).await;
-    if response.verification_failed {
-        return Err(HashError::Unavailable(
-            trackers::login_status::SITE_VERIFICATION.into(),
-        ));
-    }
     if let Some(reason) = source::note_limit(url, response.status, &response.headers) {
         return Err(HashError::Unavailable(reason));
+    }
+    login::check_settings(settings).map_err(|s| HashError::Unavailable(s.into()))?;
+    if ct.is_cancelled() {
+        return Err(HashError::Unavailable("cancelled".into()));
+    }
+    if response.verification_failed {
+        let error = trackers::login_status::SITE_VERIFICATION;
+        trackers::login_status::report(TRACKER_NAME, Err(error.into()));
+        return Err(HashError::Unavailable(error.into()));
     }
     if matches!(response.status, 401 | 403) {
         return Err(HashError::Unavailable(format!("HTTP {}", response.status)));
     }
     if parser::is_login_wall(body.as_deref()) {
         login::forget_cookie(cookie);
+        trackers::login_status::report(TRACKER_NAME, Err("login required".into()));
         return Err(HashError::Unavailable("login required".into()));
     }
     Ok((body, response.status))
 }
 
 async fn fetch_hash(
+    settings: &TrackerSettings,
     id: i32,
     cat: &str,
     page: i32,
@@ -276,18 +285,18 @@ async fn fetch_hash(
         permit = HASH_REQUEST.acquire() => permit.expect("hash semaphore is never closed"),
         _ = ct.cancelled() => return Err(HashError::Unavailable("cancelled".into())),
     };
-    let c = conf();
-    let host = c.Kinozal.host.trim_end_matches('/');
+    login::check_settings(settings).map_err(|s| HashError::Unavailable(s.into()))?;
+    let host = settings.host.trim_end_matches('/');
     if let Some(reason) = quota::blocked(host, arg.is_some()) {
         return Err(HashError::Unavailable(reason));
     }
     let url = format!("{host}/get_srv_details.php?id={id}&action=2");
     let details_url = parser::details_url(host, id);
-    let cookie = cookie_header(&c.Kinozal);
+    let cookie = cookie_header(settings);
     let req = Req::new()
         .cp1251()
         .cookie_opt(cookie.as_deref())
-        .useproxy(c.Kinozal.useproxy)
+        .useproxy(settings.useproxy)
         .cancel(ct);
     let ajax = req
         .clone()
@@ -296,14 +305,16 @@ async fn fetch_hash(
 
     let mut retried = false;
     loop {
-        let (body, status) = get_details(&url, &ajax, cookie.as_ref(), ct).await?;
+        let (body, status) = get_details(settings, &url, &ajax, cookie.as_ref(), ct).await?;
         let html = body.as_deref();
         if let Some(limit) = html.and_then(parser::daily_limit) {
             return Err(HashError::Unavailable(quota::pause(host, limit)));
         }
-        if let Some(hash) = parser::parse_info_hash(html) {
-            quota::recovered(host);
-            return Ok(hash);
+        if status == 200 {
+            if let Some(hash) = parser::parse_info_hash(html) {
+                quota::recovered(host);
+                return Ok(hash);
+            }
         }
         let transient = status >= 500
             || (status == 200
@@ -338,16 +349,17 @@ async fn fetch_hash(
 
         let listing = browse_url(host, cat, page, arg);
         let details = req.referer(listing);
-        let (page, page_status) = get_details(&details_url, &details, cookie.as_ref(), ct).await?;
+        let (page, page_status) =
+            get_details(settings, &details_url, &details, cookie.as_ref(), ct).await?;
         let control = match page.as_deref() {
-            Some(html) => match parser::release_hash(html, host, id) {
+            Some(html) if page_status == 200 => match parser::release_hash(html, host, id) {
                 Ok(hash) => {
                     quota::recovered(host);
                     return Ok(hash);
                 }
                 Err(issue) => issue,
             },
-            None => "no-response",
+            _ => "no-response",
         };
         let shape = parser::hash_reply_shape(body);
         let reason = format!("{reason} details={page_status} control={control} {shape}");
@@ -558,17 +570,16 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
     let body = trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async {
         let config = conf();
         let settings = &config.Kinozal;
-        if let Some(until) = listing_retry_at(settings) {
-            let reason = format!("source paused until {until}");
-            trackers::log_parse_skipped(TRACKER_NAME, &reason);
-            return format!("{} ({reason})", trackers::PAUSED_RESULT);
+        let ct = trackers::app_stopping();
+        if page == 0 && !source::site_paused(&settings.host) {
+            if let Some((code, message)) = rss::parse(settings, &ct).await {
+                status = code;
+                return message;
+            }
         }
-        if LISTING_REQUEST.available_permits() == 0
-            || (login::LOGIN_SEMAPHORE.available_permits() == 0
-                && cookie_header(settings).is_none())
-        {
-            trackers::log_parse_skipped(TRACKER_NAME, trackers::WORK_RESULT);
-            return trackers::WORK_RESULT.into();
+        if let Some(reason) = listing_blocked(settings) {
+            trackers::log_parse_skipped(TRACKER_NAME, &reason);
+            return reason;
         }
         // After a prolonged outage, use the first permitted request for
         // fresh releases across categories. Resume all sections next time.
@@ -579,7 +590,6 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
             categories::ids().collect()
         };
         let start = Instant::now();
-        let ct = trackers::app_stopping();
         let mut batch = Batch::default();
         let mut results = HashMap::new();
         let mut log = String::new();
@@ -646,6 +656,21 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
 
 fn listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
     source::retry_at(&settings.host).max(login::retry_at(settings))
+}
+
+fn listing_blocked(settings: &TrackerSettings) -> Option<String> {
+    if let Some(until) = listing_retry_at(settings) {
+        return Some(format!(
+            "{} (source paused until {until})",
+            trackers::PAUSED_RESULT
+        ));
+    }
+    if LISTING_REQUEST.available_permits() == 0
+        || (login::LOGIN_SEMAPHORE.available_permits() == 0 && cookie_header(settings).is_none())
+    {
+        return Some(trackers::WORK_RESULT.into());
+    }
+    None
 }
 
 fn archive_listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {

@@ -10,7 +10,7 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use super::TRACKER_NAME;
+use super::{source::origin, TRACKER_NAME};
 
 const PATH: &str = "Data/temp/kinozal-quota.json";
 static CURRENT: Lazy<Mutex<Option<Quota>>> =
@@ -49,10 +49,6 @@ impl Quota {
             self.deadline(archive).to_rfc3339()
         )
     }
-}
-
-fn origin(host: &str) -> Option<String> {
-    Some(url::Url::parse(host).ok()?.origin().ascii_serialization())
 }
 
 pub fn last_quota(host: &str) -> Option<Quota> {

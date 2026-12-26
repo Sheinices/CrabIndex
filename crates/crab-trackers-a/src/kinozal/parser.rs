@@ -145,31 +145,45 @@ fn parse_rows(html: &str, category: Option<&KinozalCategory>) -> (Vec<TorrentDet
 
         let url = details_url(&conf().Kinozal.host, details_id);
 
-        let (mut name, originalname, relased) = match meta.title_kind {
-            KinozalTitleKind::Movie => parse_movie_title(&title),
-            KinozalTitleKind::SerialRu => parse_serial_ru_title(&title, row),
-            KinozalTitleKind::SerialEn => parse_serial_en_title(&title, row),
-            KinozalTitleKind::TvShow => parse_tv_show_title(&title),
-        };
-        if !nb(&name) {
-            name = name_before_brackets(&title);
-        }
-        if !nb(&name) {
+        let Some(mut t) = from_title(meta, url, &title, row, create_time) else {
             continue;
-        }
+        };
 
-        let mut t = TorrentDetails::new(TRACKER_NAME, meta.types, url, title);
         t.magnet = crab_core::util::embedded_magnet(row).unwrap_or_default();
         t.sid = parse_int(&sid);
         t.pir = parse_int(&pir);
         t.sizeName = size_name;
-        t.createTime = create_time;
-        t.name = name;
-        t.originalname = originalname;
-        t.relased = relased;
         torrents.push(t);
     }
     (torrents, skipped_links)
+}
+
+pub(super) fn from_title(
+    meta: &KinozalCategory,
+    url: String,
+    title: &str,
+    context: &str,
+    create_time: DateTime<Utc>,
+) -> Option<TorrentDetails> {
+    let (mut name, originalname, relased) = match meta.title_kind {
+        KinozalTitleKind::Movie => parse_movie_title(title),
+        KinozalTitleKind::SerialRu => parse_serial_ru_title(title, context),
+        KinozalTitleKind::SerialEn => parse_serial_en_title(title, context),
+        KinozalTitleKind::TvShow => parse_tv_show_title(title),
+    };
+    if !nb(&name) {
+        name = name_before_brackets(title);
+    }
+    if !nb(&name) {
+        return None;
+    }
+
+    let mut row = TorrentDetails::new(TRACKER_NAME, meta.types, url, title.to_owned());
+    row.createTime = create_time;
+    row.name = name;
+    row.originalname = originalname;
+    row.relased = relased;
+    Some(row)
 }
 
 type Names = (String, String, i32);

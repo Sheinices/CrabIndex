@@ -158,6 +158,8 @@ export function SettingsField({ field, path, value, onChange, problem, onInvalid
   ) : null
   const label = field.label || field.key
   const fieldKey = <span className="block font-mono text-xs font-normal text-muted">{path}</span>
+  // Missing feed addresses select automatic discovery. An empty string explicitly selects HTML.
+  const feed = path === 'Rutracker.feedUrl' || path === 'Kinozal.feedUrl'
   const props = {
     id,
     'data-setting': path,
@@ -237,8 +239,6 @@ export function SettingsField({ field, path, value, onChange, problem, onInvalid
       control = <PasswordField {...props} token={path === 'admin.token'} value={value} onChange={onChange} />
       break
     default: {
-      // RuTracker distinguishes a missing feed URL (automatic) from an empty one (HTML).
-      const feed = path === 'Rutracker.feedUrl'
       control = (
         <>
           <input
@@ -260,7 +260,7 @@ export function SettingsField({ field, path, value, onChange, problem, onInvalid
     }
   }
 
-  const fullWidth = ['json', 'stringList', 'password'].includes(field.type) || path === 'Rutracker.feedUrl'
+  const fullWidth = ['json', 'stringList', 'password'].includes(field.type) || feed
   return (
     <div className={fullWidth ? 'col-span-full' : ''}>
       <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
