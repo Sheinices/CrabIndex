@@ -7,6 +7,7 @@
 //! login flow also register a checker ([`register_checker`]) so the panel's "check login"
 //! button can run it on demand.
 
+use crate::config::AppOptions;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use once_cell::sync::Lazy;
@@ -38,20 +39,39 @@ pub struct LoginStatus {
 pub type CheckFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 pub type Checker = Arc<dyn Fn() -> CheckFuture + Send + Sync>;
 
-static STATUS: Lazy<DashMap<String, LoginStatus>> = Lazy::new(DashMap::new);
+struct Record {
+    address: Option<(String, Option<String>)>,
+    status: LoginStatus,
+}
+
+static STATUS: Lazy<DashMap<String, Record>> = Lazy::new(DashMap::new);
 static CHECKERS: Lazy<DashMap<String, Checker>> = Lazy::new(DashMap::new);
 
 fn key(tracker: &str) -> String {
     tracker.trim().to_ascii_lowercase()
 }
 
-pub(super) fn clear_disabled(config: &crate::config::AppOptions) {
-    STATUS.retain(|slug, _| !config.is_tracker_disabled(slug));
+fn address(config: &AppOptions, tracker: &str) -> Option<(String, Option<String>)> {
+    let settings = config.tracker(tracker.trim())?;
+    Some((settings.host.clone(), settings.alias.clone()))
+}
+
+pub(super) fn clear_disabled(config: &AppOptions) {
+    STATUS.retain(|slug, record| {
+        !config.is_tracker_disabled(slug) && record.address == address(config, slug)
+    });
 }
 
 /// Record a login outcome (`Ok(())` or the failure reason).
 pub fn report(tracker: &str, result: Result<(), String>) {
-    if super::is_tracker_disabled(tracker) {
+    report_for(tracker, &crate::conf(), result);
+}
+
+/// A request started before a reload cannot confirm a login on another site.
+pub fn report_for(tracker: &str, config: &AppOptions, result: Result<(), String>) {
+    let current = crate::conf();
+    let source = address(config, tracker);
+    if current.is_tracker_disabled(tracker) || source != address(&current, tracker) {
         return;
     }
     let (ok, error) = match result {
@@ -60,17 +80,24 @@ pub fn report(tracker: &str, result: Result<(), String>) {
     };
     STATUS.insert(
         key(tracker),
-        LoginStatus {
-            ok,
-            at: Utc::now(),
-            verification_pending: is_site_verification(&error),
-            error,
+        Record {
+            address: source,
+            status: LoginStatus {
+                ok,
+                at: Utc::now(),
+                verification_pending: is_site_verification(&error),
+                error,
+            },
         },
     );
 }
 
 pub fn get(tracker: &str) -> Option<LoginStatus> {
-    STATUS.get(&key(tracker)).map(|s| s.clone())
+    let current = address(&crate::conf(), tracker);
+    STATUS
+        .get(&key(tracker))
+        .filter(|record| record.address == current)
+        .map(|record| record.status.clone())
 }
 
 /// Register the on-demand login check of a tracker (runs the real login flow).
@@ -85,11 +112,15 @@ pub fn has_checker(tracker: &str) -> bool {
 /// Run the tracker's login check now; `None` when the tracker has no checker.
 pub async fn check(tracker: &str) -> Option<Result<(), String>> {
     let f = CHECKERS.get(&key(tracker)).map(|c| c.clone())?;
-    if super::is_tracker_disabled(tracker) {
+    let config = crate::conf();
+    if config.is_tracker_disabled(tracker) {
         return Some(Err(super::DISABLED_RESULT.into()));
     }
     let r = f().await;
-    report(tracker, r.clone());
+    if address(&config, tracker) != address(&crate::conf(), tracker) {
+        return Some(Err("tracker address changed during login check".into()));
+    }
+    report_for(tracker, &config, r.clone());
     Some(r)
 }
 

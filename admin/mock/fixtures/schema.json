@@ -1426,7 +1426,7 @@
   {
    "id": "trackers",
    "title": "Трекеры",
-   "description": "Настройки парсеров (host задаётся по умолчанию)",
+   "description": "Выберите трекер, чтобы изменить адрес сайта и настройки парсера. Используйте только сайты, которым доверяете данные входа.",
    "trackers": [
     {
      "id": "Anibelka",
@@ -1435,10 +1435,22 @@
      "trackerSlug": "anibelka",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://anibelka.com"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -1523,14 +1535,16 @@
      "trackerSlug": "anidub",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://tr.anidub.com"
+       ]
       },
       {
        "key": "useproxy",
@@ -1611,10 +1625,22 @@
      "trackerSlug": "anifilm",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://anifilm.pro"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -1699,14 +1725,16 @@
      "trackerSlug": "aniliberty",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://aniliberty.top"
+       ]
       },
       {
        "key": "useproxy",
@@ -1787,14 +1815,16 @@
      "trackerSlug": "animelayer",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://animelayer.ru"
+       ]
       },
       {
        "key": "useproxy",
@@ -1875,10 +1905,22 @@
      "trackerSlug": "anistar",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://anistar.org"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -1963,14 +2005,16 @@
      "trackerSlug": "baibako",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "http://baibako.tv"
+       ]
       },
       {
        "key": "useproxy",
@@ -2051,14 +2095,16 @@
      "trackerSlug": "bitru",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://bitru.org"
+       ]
       },
       {
        "key": "useproxy",
@@ -2139,10 +2185,23 @@
      "trackerSlug": "kinozal",
      "fields": [
       {
-       "key": "alias",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://kinozal.guru",
+        "https://kinozal.jumpingcrab.com"
+       ]
+      },
+      {
+       "key": "feedUrl",
        "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "label": "Адрес RSS-ленты",
+       "description": "У обоих сайтов лента доступна по пути /rss.xml. Укажите адрес на том же сайте или оставьте поле пустым для HTML.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -2217,16 +2276,6 @@
        "min": null,
        "max": null,
        "enumValues": null
-      },
-      {
-       "key": "feedUrl",
-       "type": "string",
-       "label": "Адрес RSS-ленты",
-       "description": "Для kinozal.guru автоматически используется /rss.xml. Укажите полный адрес ленты на том же сайте или оставьте поле пустым для HTML.",
-       "sensitive": false,
-       "min": null,
-       "max": null,
-       "enumValues": null
       }
      ]
     },
@@ -2237,14 +2286,16 @@
      "trackerSlug": "knaben",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://api.knaben.org"
+       ]
       },
       {
        "key": "useproxy",
@@ -2325,10 +2376,22 @@
      "trackerSlug": "korsars",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://korsars.pro"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -2413,10 +2476,22 @@
      "trackerSlug": "leproduction",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://www.le-production.online"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -2501,14 +2576,16 @@
      "trackerSlug": "lostfilm",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://www.lostfilm.tv"
+       ]
       },
       {
        "key": "useproxy",
@@ -2589,14 +2666,16 @@
      "trackerSlug": "mazepa",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://mazepa.to"
+       ]
       },
       {
        "key": "useproxy",
@@ -2677,10 +2756,22 @@
      "trackerSlug": "megapeer",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "http://megapeer.vip"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -2765,10 +2856,22 @@
      "trackerSlug": "nnmclub",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://nnmclub.to"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -2853,10 +2956,22 @@
      "trackerSlug": "rudub",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://r4.rudub.world"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -2941,10 +3056,22 @@
      "trackerSlug": "rutor",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "http://rutor.info"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -3029,10 +3156,32 @@
      "trackerSlug": "rutracker",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://rutracker.org"
+       ]
+      },
+      {
        "key": "alias",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": null
+      },
+      {
+       "key": "feedUrl",
        "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "label": "Адрес Atom-лент",
+       "description": "Каталог лент разделов. По умолчанию для rutracker.org используется https://feed.rutracker.cc/atom/f. Пустая строка включает HTML.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -3107,16 +3256,6 @@
        "min": null,
        "max": null,
        "enumValues": null
-      },
-      {
-       "key": "feedUrl",
-       "type": "string",
-       "label": "Адрес Atom-лент",
-       "description": "Каталог лент разделов. По умолчанию для rutracker.org используется https://feed.rutracker.cc/atom/f. Пустая строка включает HTML.",
-       "sensitive": false,
-       "min": null,
-       "max": null,
-       "enumValues": null
       }
      ]
     },
@@ -3127,14 +3266,16 @@
      "trackerSlug": "selezen",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://use.selezen.club"
+       ]
       },
       {
        "key": "useproxy",
@@ -3215,10 +3356,22 @@
      "trackerSlug": "subsplease",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://subsplease.org"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -3303,14 +3456,16 @@
      "trackerSlug": "toloka",
      "fields": [
       {
-       "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
        "sensitive": false,
        "min": null,
        "max": null,
-       "enumValues": null
+       "enumValues": [
+        "https://toloka.to"
+       ]
       },
       {
        "key": "useproxy",
@@ -3391,10 +3546,22 @@
      "trackerSlug": "torrentby",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://torrent.by"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -3479,10 +3646,22 @@
      "trackerSlug": "ultradox",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://ultradox.vip"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,
@@ -3567,10 +3746,22 @@
      "trackerSlug": "viruseproject",
      "fields": [
       {
+       "key": "host",
+       "type": "url",
+       "label": "Адрес трекера",
+       "description": "Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа.",
+       "sensitive": false,
+       "min": null,
+       "max": null,
+       "enumValues": [
+        "https://viruseproject.tv"
+       ]
+      },
+      {
        "key": "alias",
-       "type": "string",
-       "label": "Alias URL",
-       "description": "Onion/worker URL",
+       "type": "url",
+       "label": "Зеркало для запросов",
+       "description": "Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути.",
        "sensitive": false,
        "min": null,
        "max": null,

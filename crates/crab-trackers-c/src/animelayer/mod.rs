@@ -19,17 +19,17 @@ use serde::Deserialize;
 
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
-use crab_core::trackers::{self, ParseLock};
+use crab_core::trackers::{self, CookieCache, ParseLock};
 use crab_core::util::is_blank;
 use crab_core::{conf, fdb, rx};
 
 use crate::common::{
-    b, cached, group_by_key, int_param, kv, login_client, read_capped, secs, Expiring,
+    b, cached, group_by_key, int_param, kv, login_client, login_creds, read_capped, secs,
 };
 use parser::TRACKER;
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
-static COOKIE_CACHE: Expiring = Expiring::new();
+static COOKIE_CACHE: CookieCache = CookieCache::new(COOKIE_TTL);
 static LOGIN_SEMAPHORE: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 const COOKIE_TTL: Duration = Duration::from_secs(24 * 3600);
 
@@ -58,27 +58,20 @@ fn useproxy() -> bool {
     conf().Animelayer.useproxy
 }
 
-fn login_creds() -> Option<(String, String)> {
+fn static_cookie(site: &str) -> Option<String> {
     let c = conf();
-    let u = c.Animelayer.login.u.clone().unwrap_or_default();
-    let p = c.Animelayer.login.p.clone().unwrap_or_default();
-    if is_blank(&u) || is_blank(&p) {
-        None
-    } else {
-        Some((u, p))
+    if ensure_https(&c.Animelayer.host) != site {
+        return None;
     }
-}
-
-fn static_cookie() -> Option<String> {
-    conf().Animelayer.cookie.clone().filter(|c| !is_blank(c))
+    c.Animelayer.cookie_opt().map(str::to_owned)
 }
 
 fn log_kv(msg: &str, data: Vec<(String, String)>) {
     parser_log::write_kv(TRACKER, msg, &data);
 }
 
-fn invalidate_cookie() {
-    COOKIE_CACHE.remove();
+fn invalidate_cookie(site: &str) {
+    COOKIE_CACHE.remove(site);
     log_kv(
         "Cookie invalidated",
         kv!("reason" => "likely expired during parsing"),
@@ -104,11 +97,11 @@ pub fn looks_like_html(data: Option<&[u8]>) -> bool {
     false
 }
 
-async fn validate_cookie(cookie: &str) -> bool {
+async fn validate_cookie(site: &str, cookie: &str) -> bool {
     if is_blank(cookie) {
         return false;
     }
-    let test_url = format!("{}/torrents/anime/", base_host());
+    let test_url = format!("{site}/torrents/anime/");
     let Some(html) = net::get(
         &test_url,
         &Req::new().cookie(cookie).useproxy(useproxy()).http2(),
@@ -146,14 +139,15 @@ pub async fn take_login() -> bool {
         );
         return false;
     };
-    let Some((user, pass)) = login_creds() else {
+    let c = conf();
+    let Some((user, pass)) = login_creds(&c.Animelayer) else {
         log_kv(
             "TakeLogin failed",
             kv!("reason" => "credentials not configured"),
         );
         return false;
     };
-    match take_login_inner(&user, &pass).await {
+    match take_login_inner(&c.Animelayer.host, user, pass).await {
         Ok(v) => v,
         Err((msg, ty)) => {
             log_kv(
@@ -165,11 +159,14 @@ pub async fn take_login() -> bool {
     }
 }
 
-async fn take_login_inner(user: &str, pass: &str) -> Result<bool, (String, String)> {
+async fn take_login_inner(
+    config_host: &str,
+    user: &str,
+    pass: &str,
+) -> Result<bool, (String, String)> {
     let client =
         login_client(10).ok_or_else(|| ("client build failed".to_string(), "http".to_string()))?;
-    let config_host = conf().Animelayer.host.clone();
-    let base = ensure_https(&config_host);
+    let base = ensure_https(config_host);
     let login_url = format!("{base}/auth/login/");
     log_kv(
         "Attempting login",
@@ -261,7 +258,7 @@ async fn take_login_inner(user: &str, pass: &str) -> Result<bool, (String, Strin
             if !is_blank(&phpsessid) {
                 value.push_str(&format!(";PHPSESSID={phpsessid}"));
             }
-            COOKIE_CACHE.set(value, COOKIE_TTL);
+            COOKIE_CACHE.set(&base, value);
             log_kv(
                 "TakeLogin successful",
                 kv!("user" => user, "hasLayerHash" => b(true), "hasLayerId" => b(true), "hasPhpSessId" => b(!is_blank(&phpsessid))),
@@ -302,14 +299,15 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
         return trackers::DISABLED_RESULT.into();
     }
     // authorization
+    let base_url = base_host();
     let mut need_login = false;
-    match static_cookie() {
+    match static_cookie(&base_url) {
         None => need_login = true,
         Some(c) => {
             let c = c.trim().to_string();
             log_kv("Using static cookie from config", kv!());
-            if validate_cookie(&c).await {
-                COOKIE_CACHE.set(c, COOKIE_TTL);
+            if validate_cookie(&base_url, &c).await {
+                COOKIE_CACHE.set(&base_url, c);
             } else {
                 log_kv(
                     "Static cookie is invalid",
@@ -321,21 +319,21 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
     }
 
     if need_login {
-        if login_creds().is_some() {
+        if login_creds(&conf().Animelayer).is_some() {
             if take_login().await {
-                let Some(cookie) = COOKIE_CACHE.get().filter(|c| !is_blank(c)) else {
+                let Some(cookie) = COOKIE_CACHE.get(&base_url).filter(|c| !is_blank(c)) else {
                     log_kv(
                         "Authorization failed",
                         kv!("reason" => "login succeeded but no cookie retrieved"),
                     );
                     return "work_login".into();
                 };
-                if !validate_cookie(&cookie).await {
+                if !validate_cookie(&base_url, &cookie).await {
                     log_kv(
                         "Authorization failed",
                         kv!("reason" => "login cookie validation failed"),
                     );
-                    invalidate_cookie();
+                    invalidate_cookie(&base_url);
                     return "work_login".into();
                 }
             } else {
@@ -353,7 +351,6 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
 
     trackers::run_parse(TRACKER, &PARSE_LOCK, || async move {
         let sw = Instant::now();
-        let base_url = base_host();
         let mut start = if parse_from > 0 { parse_from } else { 1 };
         let mut end = if parse_to > 0 { parse_to } else if parse_from > 0 { parse_from } else { 1 };
         if start > end {
@@ -372,7 +369,10 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
             if page > 1 {
                 log_kv("Parsing page", kv!("page" => page, "url" => format!("{base_url}/torrents/anime/?page={page}")));
             }
-            let r = parse_page_with_retry(page).await;
+            if base_host() != base_url {
+                return "tracker address changed".to_owned();
+            }
+            let r = parse_page_with_retry(&base_url, page).await;
             tot = (tot.0 + r.0, tot.1 + r.1, tot.2 + r.2, tot.3 + r.3, tot.4 + r.4);
         }
         log_kv(
@@ -384,37 +384,37 @@ pub async fn parse(parse_from: i32, parse_to: i32) -> String {
     .await
 }
 
-async fn parse_page_with_retry(page: i32) -> Counts {
-    let Some(cookie) = COOKIE_CACHE.get().filter(|c| !is_blank(c)) else {
+async fn parse_page_with_retry(base: &str, page: i32) -> Counts {
+    let Some(cookie) = COOKIE_CACHE.get(base).filter(|c| !is_blank(c)) else {
         log_kv("Page parse failed - no cookie", kv!("page" => page));
         return (0, 0, 0, 0, 0);
     };
-    let result = parse_page(page, &cookie).await;
-    if result.0 > 0 {
+    let result = parse_page(base, page, &cookie).await;
+    if result.0 > 0 || base_host() != base {
         return result;
     }
     log_kv(
         "Page parse returned zeros, attempting cookie refresh",
         kv!("page" => page, "retryAttempt" => 1),
     );
-    invalidate_cookie();
+    invalidate_cookie(base);
 
     let new_cookie: Option<String>;
-    if let Some(sc) = static_cookie() {
+    if let Some(sc) = static_cookie(base) {
         log_kv("Using static cookie from config", kv!());
         let sc = sc.trim().to_string();
-        if !validate_cookie(&sc).await {
+        if !validate_cookie(base, &sc).await {
             log_kv(
                 "Static cookie is invalid, aborting page parse",
                 kv!("page" => page, "reason" => "anonymous page markers found"),
             );
             return (0, 0, 0, 0, 0);
         }
-        COOKIE_CACHE.set(sc.clone(), COOKIE_TTL);
+        COOKIE_CACHE.set(base, sc.clone());
         new_cookie = Some(sc);
-    } else if login_creds().is_some() {
+    } else if login_creds(&conf().Animelayer).is_some() {
         if take_login().await {
-            new_cookie = COOKIE_CACHE.get();
+            new_cookie = COOKIE_CACHE.get(base);
             log_kv("Re-login successful", kv!());
         } else {
             log_kv("Re-login failed, aborting page parse", kv!("page" => page));
@@ -426,14 +426,13 @@ async fn parse_page_with_retry(page: i32) -> Counts {
     }
 
     match new_cookie.filter(|c| !is_blank(c)) {
-        Some(c) => parse_page(page, &c).await,
+        Some(c) => parse_page(base, page, &c).await,
         None => (0, 0, 0, 0, 0),
     }
 }
 
-async fn parse_page(page: i32, cookie: &str) -> Counts {
+async fn parse_page(base: &str, page: i32, cookie: &str) -> Counts {
     let attempt = ListingAttempt::new(TRACKER, None);
-    let base = base_host();
     let url = format!(
         "{base}/torrents/anime/{}",
         if page > 1 {
@@ -464,7 +463,7 @@ async fn parse_page(page: i32, cookie: &str) -> Counts {
     }
 
     attempt.finish(true);
-    let torrents = parser::parse_torrent_list_from_html(&html, &base, page);
+    let torrents = parser::parse_torrent_list_from_html(&html, base, page);
     let parsed = torrents.len() as i32;
     let (mut added, mut updated, mut skipped, mut failed) = (0, 0, 0, 0);
 

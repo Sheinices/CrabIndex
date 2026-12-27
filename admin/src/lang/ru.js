@@ -230,6 +230,8 @@ export default {
   tr_remaining: 'осталось {pending} из {total}',
   tr_log: 'Лог',
   tr_log_of: 'Лог {slug}',
+  tr_address: 'Адрес',
+  tr_address_of: 'Изменить адрес {slug}',
   tr_empty_defaults: 'Пустые поля - значения сервера по умолчанию.',
   tr_heavy_confirm: '{desc}. Задача может занять несколько часов и нагружает трекер. Запустить?',
 
@@ -318,6 +320,10 @@ export default {
 
   // Settings field controls
   sf_bad_json: 'Проверьте синтаксис JSON',
+  sf_bad_host: 'Укажите адрес с http:// или https:// без пути, параметров и данных входа.',
+  sf_bad_alias: 'Укажите HTTP(S)-адрес без параметров и данных входа или очистите поле.',
+  sf_alias_empty: 'Использовать адрес трекера',
+  sf_host_default: 'по умолчанию',
   sf_integer: 'Введите целое число',
   sf_stats_interval: 'Укажите -1 для паузы или интервал от 1 минуты.',
   sf_min: 'Минимальное значение — {limit}',

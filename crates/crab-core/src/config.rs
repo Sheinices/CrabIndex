@@ -725,7 +725,19 @@ impl Default for AppOptions {
 impl AppOptions {
     /// Re-derive computed fields after deserialization.
     fn finalize(mut self) -> Self {
+        // Parsers append paths with their own leading slash. Leave legacy
+        // query strings and non-URL values unchanged for the config editor.
+        fn trim_address(value: &mut String) {
+            if value.contains("://") && !value.contains(['?', '#']) {
+                value.truncate(value.trim_end_matches('/').len());
+            }
+        }
+
         for t in self.trackers_mut() {
+            trim_address(&mut t.host);
+            if let Some(alias) = &mut t.alias {
+                trim_address(alias);
+            }
             t.parseDelay = t.parse_delay();
         }
         self

@@ -12,10 +12,8 @@ pub mod parser;
 use axum::extract::Query;
 use axum::routing::get;
 use axum::Router;
-use chrono::{DateTime, Utc};
 use crab_core::trackers::parse_status::ListingAttempt;
 use indexmap::IndexMap;
-use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
@@ -24,7 +22,7 @@ use std::time::{Duration, Instant};
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
 use crab_core::trackers::login_status;
-use crab_core::trackers::{self, ParseLock};
+use crab_core::trackers::{self, CookieCache, ParseLock};
 use crab_core::{conf, fdb, rx, time, util};
 
 use crate::common::{self, bool_str, cached_row, group_by_key, log_kv, q_bool, secs_f1, Counts};
@@ -36,17 +34,9 @@ const CSRF_INPUT_RE2: &str = r#"(?i)<input[^>]+value="([^"]+)"[^>]+name="([^"]*C
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
 
-struct CookieState {
-    dyn_cookie: Option<String>,
-    last_login_attempt: DateTime<Utc>,
-}
-
-static COOKIE: Lazy<Mutex<CookieState>> = Lazy::new(|| {
-    Mutex::new(CookieState {
-        dyn_cookie: None,
-        last_login_attempt: time::min(),
-    })
-});
+// AniFilm keeps a session until the server rejects it.
+static COOKIE: CookieCache = CookieCache::new(Duration::MAX);
+static LAST_ATTEMPT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 fn host() -> String {
     common::trim_host(&conf().Anifilm.rq_host())
@@ -68,7 +58,7 @@ pub async fn parse(fullparse: bool) -> String {
         let sw = Instant::now();
         let mut total = Counts::default();
 
-        ensure_login().await;
+        ensure_login(&host).await;
 
         log_kv(
             TRACKER,
@@ -95,7 +85,7 @@ pub async fn parse(fullparse: bool) -> String {
                     &page_url,
                     &Req::new()
                         .encoding(encoding_rs::UTF_8)
-                        .cookie_opt(cookie_header())
+                        .cookie_opt(cookie_header(&host))
                         .referer(format!("{host}/"))
                         .useproxy(useproxy()),
                 )
@@ -105,7 +95,7 @@ pub async fn parse(fullparse: bool) -> String {
                     continue;
                 };
                 if looks_like_login_form(&body) {
-                    invalidate_cookie();
+                    invalidate_cookie(&host);
                     continue;
                 }
 
@@ -189,7 +179,7 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
                 &t.t.url,
                 &Req::new()
                     .encoding(encoding_rs::UTF_8)
-                    .cookie_opt(cookie_header())
+                    .cookie_opt(cookie_header(host))
                     .referer(format!("{host}/"))
                     .useproxy(useproxy()),
             )
@@ -198,7 +188,7 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
                 Some(h) if !looks_like_login_form(&h) => h,
                 other => {
                     if other.is_some() {
-                        invalidate_cookie();
+                        invalidate_cookie(host);
                     }
                     c.failed += 1;
                     parser_log::write_failed(
@@ -226,7 +216,7 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
             let file = net::download(
                 &down_url,
                 &Req::new()
-                    .cookie_opt(cookie_header())
+                    .cookie_opt(cookie_header(host))
                     .referer(t.t.url.clone())
                     .useproxy(useproxy())
                     .timeout(30),
@@ -260,51 +250,52 @@ async fn save_torrents(torrents: Vec<AnifilmDetails>, host: &str) -> Counts {
     c
 }
 
-fn cookie_header() -> Option<String> {
-    if let Some(c) = COOKIE
-        .lock()
-        .dyn_cookie
-        .clone()
-        .filter(|c| !util::is_blank(c))
-    {
-        return Some(c);
+fn cookie_header(site: &str) -> Option<String> {
+    let c = conf();
+    if c.Anifilm.rq_host() != site {
+        return None;
     }
-    conf()
-        .Anifilm
-        .cookie
-        .as_deref()
-        .filter(|c| !util::is_blank(c))
-        .map(|c| c.trim().to_string())
+    COOKIE
+        .get(site)
+        .or_else(|| c.Anifilm.cookie_opt().map(|s| s.trim().to_owned()))
 }
 
-async fn ensure_login() {
-    if cookie_header().is_some() {
+async fn ensure_login(site: &str) {
+    if cookie_header(site).is_some() {
         return;
     }
     if util::is_blank(conf().Anifilm.login_u()) {
         return;
     }
-    take_login().await;
+    take_login(site).await;
 }
 
-fn invalidate_cookie() {
-    let mut g = COOKIE.lock();
-    g.dyn_cookie = None;
-    g.last_login_attempt = time::min();
+fn invalidate_cookie(site: &str) {
+    COOKIE.remove(site);
+    let mut attempt = LAST_ATTEMPT.lock();
+    if attempt.as_ref().is_some_and(|(host, _)| host == site) {
+        *attempt = None;
+    }
 }
 
-async fn take_login() {
+async fn take_login(site: &str) {
+    let c = conf();
+    let host = c.Anifilm.rq_host();
+    if host != site {
+        return;
+    }
     {
-        let mut g = COOKIE.lock();
-        if time::now() - g.last_login_attempt < chrono::Duration::minutes(2) {
+        let mut attempt = LAST_ATTEMPT.lock();
+        if attempt.as_ref().is_some_and(|(previous, at)| {
+            previous == site && at.elapsed() < Duration::from_secs(120)
+        }) {
             return;
         }
-        g.last_login_attempt = time::now();
+        *attempt = Some((host.clone(), Instant::now()));
     }
 
-    let host = host();
-    let user = conf().Anifilm.login_u().trim().to_string();
-    let pass = conf().Anifilm.login_p().to_string();
+    let user = c.Anifilm.login_u().trim().to_string();
+    let pass = c.Anifilm.login_p().to_string();
     if util::is_blank(&host) || util::is_blank(&user) {
         return;
     }
@@ -322,11 +313,12 @@ async fn take_login() {
                 "Login error",
                 &[("message", message.clone()), ("type", kind.to_string())],
             );
-            login_status::report(TRACKER, Err(format!("{kind}: {message}")));
+            login_status::report_for(TRACKER, &c, Err(format!("{kind}: {message}")));
         }
-        Ok(()) if cookie_header().is_some() => login_status::report(TRACKER, Ok(())),
-        Ok(()) => login_status::report(
+        Ok(()) if cookie_header(&host).is_some() => login_status::report_for(TRACKER, &c, Ok(())),
+        Ok(()) => login_status::report_for(
             TRACKER,
+            &c,
             Err("site did not return a session (wrong login or password?)".into()),
         ),
     }
@@ -343,8 +335,9 @@ pub fn login_checker() -> login_status::Checker {
             if util::is_blank(c.Anifilm.login_u()) {
                 return Err("credentials not configured (cookie or login.u / login.p)".to_string());
             }
-            invalidate_cookie();
-            take_login().await;
+            let site = c.Anifilm.rq_host();
+            invalidate_cookie(&site);
+            take_login(&site).await;
             match login_status::get(TRACKER) {
                 Some(s) if s.ok => Ok(()),
                 Some(s) => Err(s.error),
@@ -417,7 +410,7 @@ async fn login_flow(host: &str, user: &str, pass: &str) -> Result<(), (String, &
         parser_log::write(TRACKER, "Login failed - no cookies in response");
         return Ok(());
     }
-    COOKIE.lock().dyn_cookie = Some(final_cookies);
+    COOKIE.set(host, final_cookies);
     parser_log::write(TRACKER, "Login OK");
     Ok(())
 }

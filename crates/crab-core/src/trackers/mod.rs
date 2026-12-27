@@ -2,6 +2,7 @@
 // Copyright (c) 2026 CrabIndex contributors
 
 //! Tracker infrastructure shared by all tracker crates.
+mod cookie;
 pub mod cycle;
 pub mod flat;
 pub mod login_status;
@@ -9,6 +10,7 @@ pub mod parse_status;
 pub mod registry;
 pub mod sync;
 
+pub use cookie::CookieCache;
 pub use cycle as parse_all;
 pub use registry::{parse_all_starters, register_parse_all_starter, ParseAllStarter};
 pub use sync::*;

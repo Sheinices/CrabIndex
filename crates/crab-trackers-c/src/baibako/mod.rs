@@ -18,11 +18,11 @@ use serde::Deserialize;
 
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
-use crab_core::trackers::{self, ParseLock, DISABLED_RESULT};
+use crab_core::trackers::{self, CookieCache, ParseLock, DISABLED_RESULT};
 use crab_core::util::is_blank;
 use crab_core::{conf, fdb, rx};
 
-use crate::common::{cached, group_by_key, int_param, kv, login_client, secs, Expiring};
+use crate::common::{cached, group_by_key, int_param, kv, login_client, login_creds, secs};
 use parser::{BaibakoDetails, TRACKER};
 
 const COOKIE_PHPSESSID: &str = "PHPSESSID";
@@ -33,7 +33,7 @@ const ENDPOINT_BROWSE: &str = "/browse.php";
 const COOKIE_TTL: Duration = Duration::from_secs(24 * 3600);
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
-static COOKIE_CACHE: Expiring = Expiring::new();
+static COOKIE_CACHE: CookieCache = CookieCache::new(COOKIE_TTL);
 static LOGIN_SEMAPHORE: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
 
 type Counts = (i32, i32, i32, i32, i32);
@@ -50,29 +50,22 @@ fn log_kv(msg: &str, data: Vec<(String, String)>) {
     parser_log::write_kv(TRACKER, msg, &data);
 }
 
-fn cookie() -> Option<String> {
-    if let Some(c) = conf().Baibako.cookie.clone().filter(|c| !is_blank(c)) {
-        return Some(c);
-    }
-    COOKIE_CACHE.get()
-}
-
-fn login_creds() -> Option<(String, String)> {
+fn cookie(site: &str) -> Option<String> {
     let c = conf();
-    let u = c.Baibako.login.u.clone().unwrap_or_default();
-    let p = c.Baibako.login.p.clone().unwrap_or_default();
-    if is_blank(&u) || is_blank(&p) {
-        None
-    } else {
-        Some((u, p))
+    if c.Baibako.host != site {
+        return None;
     }
+    c.Baibako
+        .cookie_opt()
+        .map(str::to_owned)
+        .or_else(|| COOKIE_CACHE.get(site))
 }
 
 async fn check_login() -> bool {
-    if cookie().is_some() {
+    if cookie(&host()).is_some() {
         return true;
     }
-    if login_creds().is_some() {
+    if login_creds(&conf().Baibako).is_some() {
         return take_login().await;
     }
     log("No cookie or login credentials available");
@@ -98,13 +91,14 @@ async fn take_login() -> bool {
         log("TakeLogin skipped: login semaphore timeout (15s)");
         return false;
     };
-    if cookie().is_some() {
+    let c = conf();
+    let host = &c.Baibako.host;
+    if cookie(host).is_some() {
         return true;
     }
-    let Some((user, pass)) = login_creds() else {
+    let Some((user, pass)) = login_creds(&c.Baibako) else {
         return false;
     };
-    let host = host();
     if host.is_empty() {
         return false;
     }
@@ -117,7 +111,7 @@ async fn take_login() -> bool {
             "user-agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/75.0.3770.100 Safari/537.36",
         )
-        .form(&[("username", user.as_str()), ("password", pass.as_str())])
+        .form(&[("username", user), ("password", pass)])
         .send()
         .await;
     match resp {
@@ -133,7 +127,10 @@ async fn take_login() -> bool {
                 let pass_cookie = extract_cookie_value(&lines, COOKIE_PASS).unwrap_or_default();
                 let uid = extract_cookie_value(&lines, COOKIE_UID).unwrap_or_default();
                 if !is_blank(&sessid) && !is_blank(&uid) && !is_blank(&pass_cookie) {
-                    COOKIE_CACHE.set(format!("{COOKIE_PHPSESSID}={sessid}; {COOKIE_UID}={uid}; {COOKIE_PASS}={pass_cookie}"), COOKIE_TTL);
+                    let value = format!(
+                        "{COOKIE_PHPSESSID}={sessid}; {COOKIE_UID}={uid}; {COOKIE_PASS}={pass_cookie}"
+                    );
+                    COOKIE_CACHE.set(host, value);
                     log("Login OK");
                     return true;
                 }
@@ -236,9 +233,10 @@ async fn process(
     t: &mut BaibakoDetails,
     existing: Option<crab_core::models::TorrentDetails>,
     st: &mut Stats,
+    site: &str,
 ) -> bool {
-    let cookie = cookie();
-    let referer = format!("{}{ENDPOINT_BROWSE}", host());
+    let cookie = cookie(site);
+    let referer = format!("{site}{ENDPOINT_BROWSE}");
 
     if let Some(c) = existing
         .as_ref()
@@ -310,7 +308,7 @@ async fn parse_page(page: i32) -> Counts {
     let h = host();
     let html = net::get(
         &format!("{h}{ENDPOINT_BROWSE}?page={page}"),
-        &Req::new().cp1251().cookie_opt(cookie()),
+        &Req::new().cp1251().cookie_opt(cookie(&h)),
     )
     .await;
     let html = match html {
@@ -334,7 +332,7 @@ async fn parse_page(page: i32) -> Counts {
         };
         for mut t in group {
             let existing = cached(&w, &t.t.url);
-            if process(&mut t, existing, &mut st).await {
+            if process(&mut t, existing, &mut st, &h).await {
                 w.add_or_update(&t.t);
             }
         }

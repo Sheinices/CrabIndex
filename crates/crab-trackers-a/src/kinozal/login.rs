@@ -124,13 +124,17 @@ pub fn cookie_from_set_cookies(lines: &[String]) -> Option<String> {
 }
 
 fn record_failure(host: &str, reason: String) -> String {
+    let config = conf();
+    if config.Kinozal.host.trim_end_matches('/') != host {
+        return reason;
+    }
     *LAST_FAILURE.lock() = Some(Failure {
         host: host.to_owned(),
         until: Utc::now() + TimeDelta::minutes(5),
         reason: reason.clone(),
     });
     parser_log::write(TRACKER_NAME, format!("TakeLogin failed: {reason}"));
-    login_status::report(TRACKER_NAME, Err(reason.clone()));
+    login_status::report_for(TRACKER_NAME, &config, Err(reason.clone()));
     reason
 }
 
@@ -334,7 +338,7 @@ pub(super) async fn ensure_logged_in() -> Result<(), String> {
         cookie: cookie.into(),
     });
     *LAST_FAILURE.lock() = None;
-    login_status::report(TRACKER_NAME, Ok(()));
+    login_status::report_for(TRACKER_NAME, &c, Ok(()));
     parser_log::write(TRACKER_NAME, message);
     Ok(())
 }

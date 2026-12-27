@@ -24,7 +24,7 @@ use crab_core::models::{TaskMap, TorrentDetails};
 use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
 use crab_core::trackers::{
-    self, cycle, Cancelled, LatestLock, ParseAllStarter, ParseLock, WorkFlag,
+    self, cycle, Cancelled, CookieCache, LatestLock, ParseAllStarter, ParseLock, WorkFlag,
 };
 use crab_core::{conf, fdb, util};
 
@@ -41,8 +41,7 @@ const CONFIG_MISSING: &str = "Config missing - add Korsars.host";
 static TASK_PARSE: Lazy<Mutex<TaskMap>> =
     Lazy::new(|| Mutex::new(common::load_task_map(TASK_PARSE_PATH)));
 
-/// Session cookie obtained by login (value, obtained at).
-static DYN_COOKIE: Lazy<Mutex<Option<(String, Instant)>>> = Lazy::new(|| Mutex::new(None));
+static DYN_COOKIE: CookieCache = CookieCache::new(COOKIE_TTL);
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
 static PARSE_ALL_TASK_WORK: WorkFlag = WorkFlag::new();
@@ -76,47 +75,37 @@ fn parse_delay() -> i32 {
     conf().Korsars.parse_delay()
 }
 
-fn cookie_header() -> Option<String> {
-    {
-        let mut g = DYN_COOKIE.lock();
-        match g.as_ref() {
-            Some((c, at)) if at.elapsed() < COOKIE_TTL && !util::is_blank(c) => {
-                return Some(c.clone())
-            }
-            Some(_) => *g = None,
-            None => {}
-        }
+fn cookie_header(site: &str) -> Option<String> {
+    let c = conf();
+    if c.Korsars.rq_host() != site {
+        return None;
     }
-    conf()
-        .Korsars
-        .cookie
-        .as_deref()
-        .filter(|c| !util::is_blank(c))
-        .map(|c| c.trim().to_string())
+    DYN_COOKIE
+        .get(site)
+        .or_else(|| c.Korsars.cookie_opt().map(|s| s.trim().to_owned()))
 }
 
-fn invalidate_cookie() {
-    *DYN_COOKIE.lock() = None;
-}
-
-fn get_req(ct: &CancellationToken) -> Req {
+fn get_req(site: &str, ct: &CancellationToken) -> Req {
     Req::new()
         .encoding(encoding_rs::UTF_8)
-        .cookie_opt(cookie_header())
+        .cookie_opt(cookie_header(site))
         .useproxy(useproxy())
         .cancel(ct)
 }
 
-async fn ensure_login(ct: &CancellationToken) -> Result<bool, Cancelled> {
-    if cookie_header().is_some() {
+async fn ensure_login(site: &str, ct: &CancellationToken) -> Result<bool, Cancelled> {
+    if cookie_header(site).is_some() {
         return Ok(true);
     }
-    take_login(ct).await
+    take_login(site, ct).await
 }
 
-async fn take_login(ct: &CancellationToken) -> Result<bool, Cancelled> {
-    let host = request_host();
+async fn take_login(site: &str, ct: &CancellationToken) -> Result<bool, Cancelled> {
     let c = conf();
+    let host = c.Korsars.rq_host();
+    if host != site {
+        return Ok(false);
+    }
     let user = c
         .Korsars
         .login
@@ -215,7 +204,7 @@ async fn take_login(ct: &CancellationToken) -> Result<bool, Cancelled> {
         parser_log::write(TRACKER, "Login FAILED - no bb_data in cookies");
         return Ok(false);
     }
-    *DYN_COOKIE.lock() = Some((cookie_str, Instant::now()));
+    DYN_COOKIE.set(&host, cookie_str);
     parser_log::write(TRACKER, "Login OK, got bb_data");
     Ok(true)
 }
@@ -230,7 +219,7 @@ pub async fn parse(page: i32) -> String {
             return "config missing".to_string();
         }
         let ct = CancellationToken::new();
-        if !ensure_login(&ct).await.unwrap_or(false) {
+        if !ensure_login(&rq_host, &ct).await.unwrap_or(false) {
             return "login failed".to_string();
         }
 
@@ -302,13 +291,17 @@ pub fn update_tasks_parse() -> String {
             parser_log::write(TRACKER, CONFIG_MISSING);
             return Ok(());
         }
-        if !ensure_login(&ct).await? {
+        if !ensure_login(&rq_host, &ct).await? {
             parser_log::write(TRACKER, "UpdateTasksParse: login failed");
             return Ok(());
         }
         for cat in categories::ids() {
             trackers::check(&ct)?;
-            let html = net::get(&parser::forum_url(&rq_host, cat, 0), &get_req(&ct)).await;
+            let html = net::get(
+                &parser::forum_url(&rq_host, cat, 0),
+                &get_req(&rq_host, &ct),
+            )
+            .await;
             let Some(html) = html.filter(|h| !h.is_empty()) else {
                 parser_log::write(TRACKER, format!("UpdateTasksParse f={cat}: empty response"));
                 continue;
@@ -318,7 +311,7 @@ pub fn update_tasks_parse() -> String {
                     TRACKER,
                     format!("UpdateTasksParse f={cat}: login form - invalidating session"),
                 );
-                invalidate_cookie();
+                DYN_COOKIE.remove(&rq_host);
                 continue;
             }
             let max_page = parser::last_page_from_html(&html);
@@ -351,7 +344,7 @@ pub fn parse_all_task() -> String {
             parser_log::write(TRACKER, CONFIG_MISSING);
             return Ok(());
         }
-        if !ensure_login(&ct).await? {
+        if !ensure_login(&rq_host, &ct).await? {
             parser_log::write(TRACKER, "ParseAllTask: login failed");
             return Ok(());
         }
@@ -430,7 +423,7 @@ pub async fn parse_latest(pages: i32) -> String {
             return "config missing".to_string();
         }
         let ct = CancellationToken::new();
-        if !ensure_login(&ct).await.unwrap_or(false) {
+        if !ensure_login(&rq_host, &ct).await.unwrap_or(false) {
             return "login failed".to_string();
         }
         let pages = if pages <= 0 { 5 } else { pages };
@@ -516,12 +509,12 @@ pub async fn parse_latest(pages: i32) -> String {
 }
 
 async fn rebuild_tasks(rq_host: &str, ct: &CancellationToken) -> Result<(), Cancelled> {
-    if !ensure_login(ct).await? {
+    if !ensure_login(rq_host, ct).await? {
         return Ok(());
     }
     for cat in categories::ids() {
         trackers::check(ct)?;
-        let html = net::get(&parser::forum_url(rq_host, cat, 0), &get_req(ct)).await;
+        let html = net::get(&parser::forum_url(rq_host, cat, 0), &get_req(rq_host, ct)).await;
         let Some(html) = html.filter(|h| !h.is_empty() && !parser::looks_like_login_form(h)) else {
             continue;
         };
@@ -541,7 +534,7 @@ async fn parse_category_page(
 ) -> Result<Counts, Cancelled> {
     let attempt = ListingAttempt::new(TRACKER, Some(ct));
     let list_url = parser::forum_url(rq_host, cat, page);
-    let list_html = net::get(&list_url, &get_req(ct)).await;
+    let list_html = net::get(&list_url, &get_req(rq_host, ct)).await;
     trackers::check(ct)?;
     let Some(list_html) = list_html.filter(|h| !h.is_empty()) else {
         log_kv(
@@ -560,7 +553,7 @@ async fn parse_category_page(
             TRACKER,
             format!("cat={cat} page={page} returned login form - invalidating session"),
         );
-        invalidate_cookie();
+        DYN_COOKIE.remove(rq_host);
         return Ok(Counts::failure());
     }
     let torrents = parser::parse_listing_html(&list_html, cat, canon_host);

@@ -477,6 +477,29 @@ async fn editing_the_password_invalidates_the_session_but_other_settings_do_not(
 }
 
 #[tokio::test]
+async fn a_delayed_login_check_cannot_overwrite_the_status_of_a_new_site() {
+    let _guard = SERIAL.lock().await;
+    let first = start(Mode::ConcurrentRenewal).await;
+    login_status::register_checker("kinozal", kinozal::login_checker());
+    assert_eq!(login_status::check("kinozal").await, Some(Ok(())));
+    assert!(login_status::get("kinozal").unwrap().ok);
+
+    let pending = tokio::spawn(login_status::check("kinozal"));
+    tokio::time::timeout(std::time::Duration::from_secs(3), first.started.notified())
+        .await
+        .unwrap();
+    let second = start(Mode::Redirect).await;
+    assert!(login_status::get("kinozal").is_none());
+    first.release.notify_one();
+    assert!(pending.await.unwrap().unwrap().is_err());
+    assert!(login_status::get("kinozal").is_none());
+    assert_eq!(login_status::check("kinozal").await, Some(Ok(())));
+    assert!(login_status::get("kinozal").unwrap().ok);
+    assert_eq!(*first.requests.lock(), ["direct", "browse"]);
+    assert_eq!(*second.requests.lock(), ["direct"]);
+}
+
+#[tokio::test]
 async fn a_delayed_login_form_cannot_trigger_a_login_for_a_different_account() {
     let _guard = SERIAL.lock().await;
     let site = start(Mode::ConcurrentRenewal).await;

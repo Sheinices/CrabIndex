@@ -71,13 +71,25 @@ function FieldGrid({ fields, data, onChange, prefix, problems, onInvalid }) {
   )
 }
 
-function TrackersGroup({ group, data, ...editor }) {
+function TrackersGroup({ group, data, original, requestedTracker, ...editor }) {
   const t = useT()
-  const [q, setQ] = useState('')
-  const list = (group.trackers || []).filter((tr) => {
-    const s = q.trim().toLowerCase()
-    if (!s) return true
-    return tr.title.toLowerCase().includes(s) || String(getByPath(data, `${tr.id}.host`) ?? '').toLowerCase().includes(s)
+  const trackers = group.trackers || []
+  const selected = trackers.find((tr) => tr.trackerSlug === requestedTracker)
+  const [q, setQ] = useState(selected?.title ?? '')
+  const search = q.trim().toLowerCase()
+  const list = trackers.filter((tr) => {
+    if (!search) return true
+    // Keep the editor visible while replacing the address used to find it.
+    const hosts = tr.fields.find((field) => field.key === 'host')?.enumValues || []
+    const values = [
+      tr.title,
+      ...hosts,
+      data[tr.id]?.host,
+      original[tr.id]?.host,
+      data[tr.id]?.alias,
+      original[tr.id]?.alias,
+    ]
+    return values.some((value) => value?.toLowerCase().includes(search))
   })
   return (
     <div className="space-y-3">
@@ -92,11 +104,11 @@ function TrackersGroup({ group, data, ...editor }) {
           onChange={(e) => setQ(e.target.value)}
         />
       </div>
-      <p className="text-xs text-muted">{t('st_shown_of', { shown: list.length, total: (group.trackers || []).length })}</p>
+      <p className="text-xs text-muted">{t('st_shown_of', { shown: list.length, total: trackers.length })}</p>
       {list.map((tr) => (
-        <details key={tr.id} className="group rounded-xl border border-border">
+        <details key={tr.id} open={tr === selected || undefined} className="group rounded-xl border border-border">
           <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-            <span className="font-medium">{tr.title}</span>
+            <span className="shrink-0 font-medium">{tr.title}</span>
             <span className="truncate font-mono text-xs text-muted">{String(getByPath(data, `${tr.id}.host`) ?? '')}</span>
             <ChevronDown className="ml-auto size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
           </summary>
@@ -222,6 +234,7 @@ export default function SettingsPage() {
   const selectGroup = (id) => {
     const next = new URLSearchParams(searchParams)
     next.set('group', id)
+    next.delete('tracker')
     setSearchParams(next, { replace: true })
   }
 
@@ -232,6 +245,7 @@ export default function SettingsPage() {
       selectGroup(groupId)
     } else {
       // Reset a search hiding the tracker. Invalid drafts stay in problems.
+      if (searchParams.has('tracker')) selectGroup(groupId)
       setRev((r) => r + 1)
     }
   }
@@ -664,7 +678,16 @@ export default function SettingsPage() {
                 </div>
               ) : null}
               <fieldset disabled={busy} aria-busy={busy} className="min-w-0">
-                {group.trackers ? <TrackersGroup group={group} {...editor} /> : <FieldGrid fields={group.fields} {...editor} />}
+                {group.trackers ? (
+                  <TrackersGroup
+                    group={group}
+                    original={original}
+                    requestedTracker={searchParams.get('tracker')}
+                    {...editor}
+                  />
+                ) : (
+                  <FieldGrid fields={group.fields} {...editor} />
+                )}
               </fieldset>
             </section>
           ) : (

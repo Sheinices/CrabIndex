@@ -3,7 +3,7 @@
 
 import { useId, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { Download, FileText, KeyRound, Play, RefreshCw, Search } from 'lucide-react'
+import { Download, FileText, KeyRound, Play, RefreshCw, Search, Settings2 } from 'lucide-react'
 import { checkTrackerLogin, getOverview, getStatsHistory, runCron } from '../lib/api.js'
 import { actionsFor, cleanParams, hasParseAll, TRACKER_ACTIONS, trackerLogName } from '../lib/actions.js'
 import { usePolling } from '../hooks/usePolling.js'
@@ -341,6 +341,13 @@ export function TrackersPage() {
                             {a.label}
                           </button>
                         ))}
+                        <Link
+                          to={`/settings?group=trackers&tracker=${encodeURIComponent(tr.slug)}`}
+                          className="btn btn-sm btn-ghost"
+                          aria-label={t('tr_address_of', { slug: tr.slug })}
+                        >
+                          <Settings2 className="size-3.5" aria-hidden="true" /> {t('tr_address')}
+                        </Link>
                         <Link to={`/logs?name=${encodeURIComponent(trackerLogName(tr.slug))}`} className="btn btn-sm btn-ghost" aria-label={t('tr_log_of', { slug: tr.slug })}>
                           <FileText className="size-3.5" aria-hidden="true" /> {t('tr_log')}
                         </Link>

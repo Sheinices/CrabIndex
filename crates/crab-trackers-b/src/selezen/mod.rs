@@ -14,7 +14,7 @@ use crab_core::net::{self, Req};
 use crab_core::parsing::parser_log;
 use crab_core::trackers::login_status;
 use crab_core::trackers::parse_status::ListingAttempt;
-use crab_core::trackers::{self, ParseLock};
+use crab_core::trackers::{self, CookieCache, ParseLock};
 use crab_core::{conf, rx, util};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use crate::common;
 
 pub const TRACKER_NAME: &str = "selezen";
-const COOKIE_KEY: &str = "selezen:cookie";
+static COOKIE: CookieCache = CookieCache::new(Duration::from_secs(24 * 3600));
 const AUTH_KEY: &str = "selezen:TakeLogin()";
 const SELEZEN_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// DLE release id: the number that starts the last path segment, in any section and on any of
@@ -51,10 +51,6 @@ fn selezen_headers() -> Vec<(String, String)> {
     ]
 }
 
-fn cookie() -> Option<String> {
-    common::cache_get(COOKIE_KEY)
-}
-
 struct LoginRelease;
 impl Drop for LoginRelease {
     fn drop(&mut self) {
@@ -77,13 +73,13 @@ async fn take_login() -> bool {
     }
     let _release = LoginRelease;
 
-    if common::cache_has(AUTH_KEY) {
-        return false;
-    }
-    common::cache_set(AUTH_KEY, "0", Duration::from_secs(2 * 60));
-
     let c = conf();
     let host = c.Selezen.host.trim_end_matches('/').to_string();
+    if common::cache_get(AUTH_KEY).as_deref() == Some(host.as_str()) {
+        return false;
+    }
+    common::cache_set(AUTH_KEY, &host, Duration::from_secs(2 * 60));
+
     let (u, p) = (
         c.Selezen.login.u.clone().unwrap_or_default(),
         c.Selezen.login.p.clone().unwrap_or_default(),
@@ -94,8 +90,9 @@ async fn take_login() -> bool {
             "TakeLogin failed",
             &kv(&[("reason", "credentials not configured".into())]),
         );
-        login_status::report(
+        login_status::report_for(
             TRACKER_NAME,
+            &c,
             Err("credentials not configured (login.u / login.p)".into()),
         );
         return false;
@@ -114,24 +111,25 @@ async fn take_login() -> bool {
         .unwrap_or(false);
     if guarded || !take_login_direct(&host, &form).await {
         if let Some(cookie) = take_login_browser(&host, &u, &form).await {
-            common::cache_set(COOKIE_KEY, cookie, Duration::from_secs(24 * 3600));
+            COOKIE.set(&host, cookie);
             parser_log::write_kv(
                 TRACKER_NAME,
                 "TakeLogin success",
                 &kv(&[("host", host), ("via", "browser".into())]),
             );
-            login_status::report(TRACKER_NAME, Ok(()));
+            login_status::report_for(TRACKER_NAME, &c, Ok(()));
             return true;
         }
-        login_status::report(
+        login_status::report_for(
             TRACKER_NAME,
+            &c,
             Err(
                 "login failed: direct POST and browser login both refused (see selezen.log)".into(),
             ),
         );
         return false;
     }
-    login_status::report(TRACKER_NAME, Ok(()));
+    login_status::report_for(TRACKER_NAME, &c, Ok(()));
     true
 }
 
@@ -140,7 +138,7 @@ pub fn login_checker() -> login_status::Checker {
     std::sync::Arc::new(|| {
         Box::pin(async {
             common::cache_remove(AUTH_KEY);
-            common::cache_remove(COOKIE_KEY);
+            COOKIE.remove(&conf().Selezen.host);
             if take_login().await {
                 Ok(())
             } else {
@@ -181,11 +179,7 @@ async fn take_login_direct(host: &str, form: &[(&str, String); 4]) -> bool {
                 .last()
                 .unwrap_or_default();
             if !util::is_blank(&sess) {
-                common::cache_set(
-                    COOKIE_KEY,
-                    format!("PHPSESSID={sess}; _ym_isad=2;"),
-                    Duration::from_secs(24 * 3600),
-                );
+                COOKIE.set(host, format!("PHPSESSID={sess}; _ym_isad=2;"));
                 parser_log::write_kv(
                     TRACKER_NAME,
                     "TakeLogin success",
@@ -359,7 +353,8 @@ fn lookup(db: &ShardMap, t: &TorrentDetails) -> Option<TorrentDetails> {
 async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
     let attempt = ListingAttempt::new(TRACKER_NAME, None);
     let c = conf();
-    if cookie().is_none()
+    let host = c.Selezen.host.trim_end_matches('/');
+    if COOKIE.get(host).is_none()
         && c.Selezen.cookie.as_deref().unwrap_or("").is_empty()
         && !take_login().await
     {
@@ -367,8 +362,9 @@ async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
     }
 
     // A fresh login beats the pasted cookie (it may be stale or bound to another IP).
-    let cookie = cookie().or_else(|| c.Selezen.cookie.clone().filter(|s| !s.trim().is_empty()));
-    let host = c.Selezen.host.trim_end_matches('/').to_string();
+    let cookie = COOKIE
+        .get(host)
+        .or_else(|| c.Selezen.cookie_opt().map(str::to_owned));
     let list_url = if page <= 1 {
         format!("{host}/relizy-ot-selezen/")
     } else {
@@ -412,7 +408,7 @@ async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
     if !html.contains(&format!(">{}<", c.Selezen.login_u())) {
         // Not logged in (expired session or a pasted cookie that does not work): log in again,
         // the next run uses the fresh cookie.
-        common::cache_remove(COOKIE_KEY);
+        COOKIE.remove(host);
         take_login().await;
         parser_log::write_kv(
             TRACKER_NAME,
@@ -440,6 +436,16 @@ async fn parse_page(page: i32) -> (i32, i32, i32, i32, i32) {
         let req = &req;
         common::add_or_update_async(torrents, lookup, |mut t, cached| async move {
             let (added, updated, skipped, failed) = counters;
+            // The listing contains absolute links. Never send the login
+            // cookie to a different site named by a listing item.
+            if !t
+                .url
+                .strip_prefix(host)
+                .is_some_and(|path| path.starts_with('/'))
+            {
+                failed.fetch_add(1, Ordering::SeqCst);
+                return None;
+            }
             let fullnews = net::get(&t.url, req).await;
             if let Some(magnet) = parser::extract_magnet_from_detail_page(fullnews.as_deref())
                 .filter(|m| !util::is_blank(m))

@@ -103,6 +103,71 @@ function IntegerField({ field, value, onChange, problem, onInvalid, ...props }) 
   )
 }
 
+function validAddress(text, mirror) {
+  if (!text) return mirror
+  const prefix = /^https?:\/\//i.exec(text)
+  if (!prefix || /[\\?#\s]/.test(text)) return false
+  const [authority, ...path] = text.slice(prefix[0].length).split('/')
+  if (!authority || authority.includes('@') || (!mirror && path.some(Boolean))) return false
+  try {
+    const url = new URL(text)
+    return !!url.hostname && url.port !== '0'
+  } catch {
+    return false
+  }
+}
+
+function TrackerAddressField({ field, value, onChange, problem, onInvalid, ...props }) {
+  const t = useT()
+  const mirror = field.key === 'alias'
+  const addresses = field.enumValues || []
+  const text = problem?.text ?? value ?? ''
+
+  const edit = (next) => {
+    if (validAddress(next, mirror)) {
+      onChange(next || null)
+    } else {
+      onInvalid({ text: next, key: mirror ? 'sf_bad_alias' : 'sf_bad_host' })
+    }
+  }
+
+  return (
+    <>
+      <input
+        {...props}
+        type="url"
+        className="input font-mono text-xs @sm:text-sm"
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        required={!mirror}
+        placeholder={mirror ? t('sf_alias_empty') : addresses[0]}
+        value={text}
+        onChange={(e) => edit(e.target.value)}
+        onBlur={() => {
+          if (!problem && text.endsWith('/')) edit(text.replace(/\/+$/, ''))
+        }}
+      />
+      {addresses.length > 1 || (addresses.length === 1 && addresses[0] !== text) ? (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {addresses.map((address, index) => (
+            <button
+              key={address}
+              type="button"
+              className="btn btn-sm max-w-full flex-wrap gap-x-1.5 gap-y-0.5 aria-pressed:border-brand aria-pressed:text-accent"
+              aria-pressed={address === text}
+              onClick={() => edit(address)}
+            >
+              <span className="font-mono wrap-anywhere">{address.replace(/^https?:\/\//, '')}</span>
+              {index === 0 ? <span className="text-muted">{t('sf_host_default')}</span> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function PasswordField({ token, value, onChange, ...props }) {
   const t = useT()
   const [reveal, setReveal] = useState(false)
@@ -185,6 +250,18 @@ export function SettingsField({ field, path, value, onChange, problem, onInvalid
 
   let control
   switch (field.type) {
+    case 'url':
+      control = (
+        <TrackerAddressField
+          {...props}
+          field={field}
+          value={value}
+          onChange={onChange}
+          problem={problem}
+          onInvalid={onInvalid}
+        />
+      )
+      break
     case 'int':
       control = <IntegerField {...props} field={field} value={value} onChange={onChange} problem={problem} onInvalid={onInvalid} />
       break
@@ -260,7 +337,7 @@ export function SettingsField({ field, path, value, onChange, problem, onInvalid
     }
   }
 
-  const fullWidth = ['json', 'stringList', 'password'].includes(field.type) || feed
+  const fullWidth = ['json', 'stringList', 'password'].includes(field.type) || feed || path === 'Kinozal.host'
   return (
     <div className={fullWidth ? 'col-span-full' : ''}>
       <label htmlFor={id} className="mb-1.5 block text-sm font-medium">

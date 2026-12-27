@@ -9,7 +9,12 @@ import { ConfirmProvider } from '../../components/Confirm.jsx'
 import { ToastProvider } from '../../components/Toast.jsx'
 import { LangProvider, useLang } from '../../lang/index.jsx'
 import { setBaseForTests } from '../../lib/base.js'
+import mockSchema from '../../../mock/fixtures/schema.json'
 import SettingsPage from '../settings/Settings.jsx'
+
+const trackerFields = mockSchema.groups.find((group) => group.id === 'trackers').trackers
+const kinozal = trackerFields.find((tracker) => tracker.id === 'Kinozal')
+const rutor = trackerFields.find((tracker) => tracker.id === 'Rutor')
 
 const schema = {
   groups: [
@@ -30,11 +35,21 @@ const schema = {
     {
       id: 'trackers',
       title: 'Трекеры',
-      trackers: [{
-        id: 'Rutor',
-        title: 'RuTor',
-        fields: [{ key: 'reqMinute', label: 'Запросы', type: 'int', min: 1 }],
-      }],
+      trackers: [
+        {
+          id: 'Rutor',
+          title: 'RuTor',
+          trackerSlug: 'rutor',
+          fields: [
+            ...rutor.fields.filter((field) => ['host', 'alias'].includes(field.key)),
+            { key: 'reqMinute', label: 'Запросы', type: 'int', min: 1 },
+          ],
+        },
+        {
+          ...kinozal,
+          fields: kinozal.fields.filter((field) => ['host', 'feedUrl'].includes(field.key)),
+        },
+      ],
     },
   ],
 }
@@ -49,7 +64,7 @@ function Editor() {
   )
 }
 
-async function setup() {
+async function setup(entry = '/settings') {
   setBaseForTests('/admin')
   localStorage.setItem('crab.lang', 'ru')
   const user = userEvent.setup()
@@ -59,7 +74,8 @@ async function setup() {
     devkey: 'demo',
     admin: { enable: true, token: 'demoToken1234', path: '/admin' },
     logging: { categories: { db: 'Warning' } },
-    Rutor: { reqMinute: 4 },
+    Rutor: { host: 'http://rutor.info', alias: null, reqMinute: 4 },
+    Kinozal: { host: 'https://kinozal.guru', cookie: 'test-cookie' },
   }
   const requests = []
   let revision = 'rev1'
@@ -89,7 +105,7 @@ async function setup() {
     }
     throw new Error('Unexpected request ' + url)
   })
-  const router = createMemoryRouter([{ path: '/settings', element: <Editor /> }], { initialEntries: ['/settings'] })
+  const router = createMemoryRouter([{ path: '/settings', element: <Editor /> }], { initialEntries: [entry] })
   render(
     <LangProvider>
       <ToastProvider>
@@ -99,7 +115,8 @@ async function setup() {
       </ToastProvider>
     </LangProvider>,
   )
-  const port = await screen.findByRole('spinbutton')
+  await screen.findByRole('button', { name: 'Проверить' })
+  const port = screen.queryByRole('spinbutton')
   const externalSave = () => {
     revision = 'rev2'
   }
@@ -112,6 +129,60 @@ afterEach(() => {
 })
 
 describe('settings editor', () => {
+  it('opens the selected tracker, previews its address and keeps RSS automatic after saving', async () => {
+    const { user, requests } = await setup('/settings?group=trackers&tracker=kinozal')
+    const field = screen.getByLabelText(/Адрес трекера Kinozal.host/)
+    expect(field.closest('details').open).toBe(true)
+    expect(field).toHaveValue('https://kinozal.guru')
+    expect(screen.queryByText('RuTor')).toBeNull()
+    expect(screen.getByRole('checkbox')).toBeChecked()
+
+    await user.click(screen.getByRole('button', { name: 'kinozal.jumpingcrab.com' }))
+    expect(field).toHaveValue('https://kinozal.jumpingcrab.com')
+    await user.click(screen.getByRole('button', { name: 'Сохранить…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).not.toHaveTextContent('test-cookie')
+    expect(requests.filter((r) => r.path === 'config' && r.method === 'POST')).toHaveLength(0)
+    await user.click(within(dialog).getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const saved = requests.find((r) => r.path === 'config' && r.method === 'POST')
+    expect(saved.body.data.Kinozal).toEqual({ host: 'https://kinozal.jumpingcrab.com', cookie: 'test-cookie' })
+    expect(screen.getByRole('checkbox')).toBeChecked()
+    await user.click(screen.getByRole('button', { name: /kinozal\.guru/ }))
+    expect(screen.getByLabelText(/Kinozal.host/)).toHaveValue('https://kinozal.guru')
+  })
+
+  it('keeps the filtered address editable and only submits valid base URLs', async () => {
+    const { user, requests } = await setup()
+    await user.click(screen.getByRole('button', { name: 'Трекеры' }))
+    await user.type(screen.getByRole('searchbox'), 'rutor.info')
+    await user.click(screen.getByText('RuTor'))
+    const host = screen.getByLabelText(/Rutor.host/)
+    for (const value of ['', 'example.org', 'https://name:secret@example.org', 'https://example.org/details.php?id=1']) {
+      fireEvent.change(host, { target: { value } })
+      expect(host).toBeInvalid()
+      expect(screen.getByRole('button', { name: 'Сохранить…' })).toBeDisabled()
+    }
+    fireEvent.change(host, { target: { value: 'https://new.test:8443/' } })
+    fireEvent.blur(host)
+    expect(host).toBeValid()
+    expect(host).toHaveValue('https://new.test:8443')
+    const mirror = screen.getByLabelText(/Rutor.alias/)
+    fireEvent.change(mirror, { target: { value: 'file:///tmp/example' } })
+    expect(mirror).toBeInvalid()
+    fireEvent.change(mirror, { target: { value: 'https://mirror.test/prefix' } })
+    await user.click(screen.getByRole('button', { name: 'Проверить' }))
+    const validation = requests.find((r) => r.path === 'config/validate')
+    expect(validation.body.data.Rutor).toEqual({
+      host: 'https://new.test:8443',
+      alias: 'https://mirror.test/prefix',
+      reqMinute: 4,
+    })
+    await user.clear(mirror)
+    await user.click(screen.getByRole('button', { name: /rutor\.info/ }))
+    expect(screen.getByRole('button', { name: 'Сохранить…' })).toBeDisabled()
+  })
+
   it('keeps unsaved changes when the language changes and clears stale validation on edit', async () => {
     const { user, port, requests } = await setup()
     await user.click(screen.getByRole('button', { name: 'Проверить' }))

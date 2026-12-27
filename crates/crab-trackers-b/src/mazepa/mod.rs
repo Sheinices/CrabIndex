@@ -11,7 +11,7 @@ use axum::Router;
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log};
 use crab_core::trackers::parse_status::ListingAttempt;
-use crab_core::trackers::{self, ParseLock};
+use crab_core::trackers::{self, CookieCache, ParseLock};
 use crab_core::{conf, time};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use crate::common;
 
 pub const TRACKER_NAME: &str = "mazepa";
-const COOKIE_KEY: &str = "cron:MazepaController:Cookie";
+static COOKIE: CookieCache = CookieCache::new(Duration::from_secs(2 * 3600));
 
 pub const CATEGORIES: [(&str, &[&str]); 27] = [
     // Українські фільми
@@ -64,12 +64,8 @@ pub const CATEGORIES: [(&str, &[&str]); 27] = [
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
 
-fn cookie() -> Option<String> {
-    common::cache_get(COOKIE_KEY)
-}
-
 async fn check_login() -> bool {
-    if cookie().is_some() {
+    if COOKIE.get(&conf().Mazepa.host).is_some() {
         return true;
     }
     take_login().await
@@ -113,7 +109,7 @@ async fn take_login() -> bool {
                     .collect::<Vec<_>>()
                     .join("; ");
                 if cookie_str.contains("bb_") {
-                    common::cache_set(COOKIE_KEY, cookie_str, Duration::from_secs(2 * 3600));
+                    COOKIE.set(&host, cookie_str);
                     parser_log::write(TRACKER_NAME, "Login OK");
                     return true;
                 }
@@ -174,7 +170,7 @@ pub async fn parse() -> String {
 
 async fn parse_category(url: &str, types: &[&str], host: &str) -> (i32, i32, Option<String>) {
     let attempt = ListingAttempt::new(TRACKER_NAME, None);
-    let Some(html) = net::get(url, &Req::new().cookie_opt(cookie()))
+    let Some(html) = net::get(url, &Req::new().cookie_opt(COOKIE.get(host)))
         .await
         .filter(|h| !h.is_empty())
     else {
@@ -208,7 +204,7 @@ async fn parse_category(url: &str, types: &[&str], host: &str) -> (i32, i32, Opt
 
         let req = Req::new()
             .timeout(30)
-            .cookie_opt(cookie())
+            .cookie_opt(COOKIE.get(host))
             .referer(host.to_string());
         let file = net::download(&format!("{host}/dl.php?id={}", t.download_id), &req).await;
         // Announce URLs embed the user's passkey, so trackers are stripped.

@@ -16,9 +16,8 @@ use crab_core::conf;
 use crab_core::fdb;
 use crab_core::net::{self, Req};
 use crab_core::parsing::{bencode, parser_log as plog};
-use crab_core::trackers::{self, ParseLock};
+use crab_core::trackers::{self, CookieCache, ParseLock};
 use once_cell::sync::Lazy;
-use parking_lot::Mutex;
 
 use crate::common::{self, kv, QueryMap};
 
@@ -40,31 +39,25 @@ const COOKIE_CACHE_DURATION: Duration = Duration::from_secs(24 * 3600);
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
 static LOGIN_SEMAPHORE: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
-/// Session cookie obtained by login, with its expiry.
-static COOKIE_CACHE: Lazy<Mutex<Option<(String, Instant)>>> = Lazy::new(|| Mutex::new(None));
+static COOKIE_CACHE: CookieCache = CookieCache::new(COOKIE_CACHE_DURATION);
 
 fn host() -> String {
     conf().Rudub.rq_host().trim_end_matches('/').to_string()
 }
 
-fn cookie() -> Option<String> {
+fn cookie(site: &str) -> Option<String> {
     let c = conf();
-    if let Some(ck) = c.Rudub.cookie.as_deref().filter(|s| !s.trim().is_empty()) {
-        return Some(ck.trim().to_string());
+    if c.Rudub.rq_host() != site {
+        return None;
     }
-    let mut g = COOKIE_CACHE.lock();
-    match g.as_ref() {
-        Some((ck, exp)) if Instant::now() < *exp => Some(ck.clone()),
-        Some(_) => {
-            *g = None;
-            None
-        }
-        None => None,
-    }
+    c.Rudub
+        .cookie_opt()
+        .map(|s| s.trim().to_owned())
+        .or_else(|| COOKIE_CACHE.get(site))
 }
 
 async fn check_login() -> bool {
-    if cookie().is_some() {
+    if cookie(&host()).is_some() {
         return true;
     }
     let c = conf();
@@ -84,13 +77,13 @@ async fn take_login() -> bool {
         );
         return false;
     };
-    if cookie().is_some() {
+    let c = conf();
+    let host = c.Rudub.rq_host();
+    if cookie(&host).is_some() {
         return true;
     }
-    let c = conf();
     let login = c.Rudub.login_u().to_string();
     let pass = c.Rudub.login_p().to_string();
-    let host = host();
     if host.is_empty() {
         return false;
     }
@@ -153,7 +146,7 @@ async fn take_login() -> bool {
 
     let cookie_str =
         format!("{COOKIE_PHPSESSID}={sessid}; {COOKIE_UID}={uid}; {COOKIE_PASS}={pass_cookie}");
-    *COOKIE_CACHE.lock() = Some((cookie_str, Instant::now() + COOKIE_CACHE_DURATION));
+    COOKIE_CACHE.set(&host, cookie_str);
     plog::write(TRACKER_NAME, "Login OK");
     true
 }
@@ -263,7 +256,7 @@ async fn parse_page(page: i32, video_format: i32) -> (i32, i32, i32, i32, i32) {
     let url = format!("{host}{ENDPOINT_BROWSE}?incldead=0&sort=4&type=desc&videoformat={video_format}&page={page}");
     let req = Req::new()
         .cp1251()
-        .cookie_opt(cookie())
+        .cookie_opt(cookie(&host))
         .useproxy(conf().Rudub.useproxy);
     let html = net::get(&url, &req).await;
     let html = match html {
@@ -299,7 +292,7 @@ async fn parse_page(page: i32, video_format: i32) -> (i32, i32, i32, i32, i32) {
                 continue;
             };
             for mut d in list {
-                let ck = cookie();
+                let ck = cookie(&host);
                 let cached = common::cached_row(&w, &d.t.url);
                 let write = match &cached {
                     Some(c) if c.title.trim().to_lowercase() == d.t.title.trim().to_lowercase() => {

@@ -5,6 +5,7 @@
 
 use std::time::Instant;
 
+use crab_core::config::TrackerSettings;
 use crab_core::fdb::{self, WriteGuard};
 use crab_core::models::TorrentDetails;
 use indexmap::IndexMap;
@@ -84,36 +85,13 @@ pub(crate) fn take_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-/// A small expiring in-memory value (cookie cache).
-pub(crate) struct Expiring {
-    inner: parking_lot::Mutex<Option<(String, std::time::Instant)>>,
-}
-
-impl Expiring {
-    pub(crate) const fn new() -> Self {
-        Expiring {
-            inner: parking_lot::const_mutex(None),
-        }
-    }
-
-    pub(crate) fn get(&self) -> Option<String> {
-        let mut g = self.inner.lock();
-        match g.as_ref() {
-            Some((v, until)) if Instant::now() < *until => Some(v.clone()),
-            Some(_) => {
-                *g = None;
-                None
-            }
-            None => None,
-        }
-    }
-
-    pub(crate) fn set(&self, value: String, ttl: std::time::Duration) {
-        *self.inner.lock() = Some((value, Instant::now() + ttl));
-    }
-
-    pub(crate) fn remove(&self) {
-        *self.inner.lock() = None;
+pub(crate) fn login_creds(settings: &TrackerSettings) -> Option<(&str, &str)> {
+    let u = settings.login_u();
+    let p = settings.login_p();
+    if u.trim().is_empty() || p.trim().is_empty() {
+        None
+    } else {
+        Some((u, p))
     }
 }
 

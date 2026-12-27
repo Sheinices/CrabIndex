@@ -12,7 +12,8 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{Path, Query};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Redirect};
-use axum::{routing::get, Router};
+use axum::routing::{get, post};
+use axum::Router;
 use crab_core::config::{set_current, AppOptions, TRACKER_SLUGS};
 use crab_core::models::{TaskMap, TaskParse};
 use crab_core::trackers::{self, cycle, login_status, parse_status};
@@ -76,6 +77,45 @@ async fn wait_for_jobs() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn changing_the_tracker_address_never_reuses_a_cookie_from_another_site() {
+    let _dir = TestDir::enter().await;
+    let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = AppOptions::default();
+    for id in ["first", "second"] {
+        let sender = send.clone();
+        let site = Router::new()
+            .route(
+                "/takelogin.php",
+                post(move || async move {
+                    let mut headers = HeaderMap::new();
+                    for cookie in ["PHPSESSID=test", "uid=1", &format!("pass={id}")] {
+                        headers.append("set-cookie", cookie.parse().unwrap());
+                    }
+                    headers
+                }),
+            )
+            .route(
+                "/browse.php",
+                get(move |headers: HeaderMap| async move {
+                    sender.send(headers.get("cookie").cloned()).unwrap();
+                    r#"<div id="navtop"></div>"#
+                }),
+            );
+        config.Baibako.host = serve(site).await;
+        config.Baibako.login.u = Some("fixture".into());
+        config.Baibako.login.p = Some("fixture-password".into());
+        set_current(config.clone());
+
+        assert_eq!(crab_trackers_c::baibako::parse(0, 0).await, "ok");
+        let cookie = received.try_recv().unwrap().unwrap();
+        assert_eq!(
+            cookie.to_str().unwrap(),
+            format!("PHPSESSID=test; uid=1; pass={id}")
+        );
+    }
 }
 
 #[tokio::test]

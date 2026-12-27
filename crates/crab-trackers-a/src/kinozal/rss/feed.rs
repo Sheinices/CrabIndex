@@ -15,9 +15,9 @@ use reqwest::header::ACCEPT;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
-use url::Url;
+use url::{Position, Url};
 
-use super::super::{categories, parser, source, TRACKER_NAME};
+use super::super::{categories, parser, source, ALTERNATE_HOST, TRACKER_NAME};
 
 pub fn endpoint(settings: &TrackerSettings) -> anyhow::Result<Option<Url>> {
     let custom = settings.feedUrl.as_deref().map(str::trim);
@@ -25,9 +25,11 @@ pub fn endpoint(settings: &TrackerSettings) -> anyhow::Result<Option<Url>> {
         return Ok(None);
     }
     let host = Url::parse(&settings.host).context("invalid Kinozal.host")?;
+    let known_site =
+        host.host_str() == Some("kinozal.guru") || &host[..Position::BeforePath] == ALTERNATE_HOST;
     let feed = match custom {
         Some(url) => Url::parse(url).context("invalid Kinozal.feedUrl")?,
-        None if host.host_str() == Some("kinozal.guru") => host.join("/rss.xml")?,
+        None if known_site => host.join("/rss.xml")?,
         None => return Ok(None),
     };
     ensure!(
@@ -100,7 +102,12 @@ pub(super) struct Listing {
 // Never visit a URL from the feed, even if it looks like a release link.
 fn release_id(feed: &Url, link: &str) -> Option<i32> {
     let url = Url::parse(link.trim()).ok()?;
-    if url.origin() != feed.origin()
+    // The alternate site's RSS publishes kinozal.me permalinks. Only take
+    // their numeric ID. Requests and stored links still use the selected site.
+    let alternate_permalink = &feed[..Position::BeforePath] == ALTERNATE_HOST
+        && feed.path() == "/rss.xml"
+        && &url[..Position::BeforePath] == "https://kinozal.me";
+    if (url.origin() != feed.origin() && !alternate_permalink)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
@@ -243,15 +250,15 @@ mod tests {
     }
 
     #[test]
-    fn only_default_site_enables_rss_automatically_and_custom_urls_are_public() {
-        let mut settings = TrackerSettings {
-            host: format!("{HOST}/"),
-            ..Default::default()
-        };
-        assert_eq!(
-            endpoint(&settings).unwrap().unwrap().as_str(),
-            format!("{HOST}/rss.xml")
-        );
+    fn known_sites_enable_rss_automatically_and_custom_urls_are_public() {
+        let mut settings = TrackerSettings::default();
+        for host in [HOST, ALTERNATE_HOST] {
+            settings.host = format!("{host}/");
+            assert_eq!(
+                endpoint(&settings).unwrap().unwrap().as_str(),
+                format!("{host}/rss.xml")
+            );
+        }
         settings.feedUrl = Some(" ".into());
         assert!(endpoint(&settings).unwrap().is_none());
         settings.host = "https://mirror.test".into();
@@ -270,6 +277,45 @@ mod tests {
             settings.feedUrl = Some(url.into());
             assert!(endpoint(&settings).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn alternate_feed_uses_only_the_id_from_canonical_permalinks() {
+        let feed = Url::parse(&format!("{ALTERNATE_HOST}/rss.xml")).unwrap();
+        let entry =
+            item(2168208, "8", "Кино / 2026 / HD", DATE).replace(HOST, "https://kinozal.me");
+        let xml = format!("<rss><channel>{entry}</channel></rss>");
+        let listing = parse(&feed, xml.as_bytes()).unwrap();
+        let row = listing.releases[&2168208]
+            .row(ALTERNATE_HOST, 2168208)
+            .unwrap();
+        assert_eq!(row.url, format!("{ALTERNATE_HOST}/details.php?id=2168208"));
+
+        let link = "https://kinozal.me/details.php?id=2168208";
+        for other in [
+            "https://kinozal.guru/rss.xml",
+            "https://other.test/rss.xml",
+            "http://kinozal.jumpingcrab.com/rss.xml",
+            "https://kinozal.jumpingcrab.com:8443/rss.xml",
+            "https://kinozal.jumpingcrab.com/other.xml",
+        ] {
+            assert!(
+                release_id(&Url::parse(other).unwrap(), link).is_none(),
+                "{other}"
+            );
+        }
+        for invalid in [
+            "http://kinozal.me/details.php?id=2168208",
+            "https://kinozal.me:8443/details.php?id=2168208",
+            "https://kinozal.me.example.org/details.php?id=2168208",
+            "https://user@kinozal.me/details.php?id=2168208",
+            "https://kinozal.me/details.php?id=2168208&other=1",
+            "https://kinozal.me/userdetails.php?id=2168208",
+        ] {
+            assert!(release_id(&feed, invalid).is_none(), "{invalid}");
+        }
+        let conflict = xml.replacen("2168208", "2168209", 1);
+        assert!(parse(&feed, conflict.as_bytes()).is_err());
     }
 
     #[test]

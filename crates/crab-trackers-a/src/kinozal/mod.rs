@@ -45,6 +45,7 @@ use self::login::{cookie_header, login_for_job};
 use crate::common::{self, q_i32};
 
 pub const TRACKER_NAME: &str = "kinozal";
+pub const ALTERNATE_HOST: &str = "https://kinozal.jumpingcrab.com";
 const TASK_PARSE_PATH: &str = "Data/temp/kinozal_taskParse.json";
 // Kinozal's category selector uses 0 for the unfiltered recent listings.
 const ALL_CATEGORIES: &str = "0";

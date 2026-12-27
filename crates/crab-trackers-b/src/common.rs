@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! Helpers shared by the trackers in this crate: a small TTL cache for login cookies,
+//! Helpers shared by the trackers in this crate: a small TTL cache for login attempts,
 //! task-map persistence, lenient date parsing and an async FileDB upsert loop.
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
@@ -12,7 +12,7 @@ use once_cell::sync::Lazy;
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
-// In-memory TTL cache (cookies, login back-off markers)
+// In-memory TTL cache for login back-off markers
 // ---------------------------------------------------------------------------
 
 static MEM: Lazy<DashMap<String, (String, Instant)>> = Lazy::new(DashMap::new);
@@ -28,10 +28,6 @@ pub fn cache_get(key: &str) -> Option<String> {
         }
         None => None,
     }
-}
-
-pub fn cache_has(key: &str) -> bool {
-    cache_get(key).is_some()
 }
 
 pub fn cache_set(key: &str, value: impl Into<String>, ttl: Duration) {

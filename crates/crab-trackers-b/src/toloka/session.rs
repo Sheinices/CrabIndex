@@ -200,8 +200,9 @@ pub(super) async fn get(force: bool, ct: &CancellationToken) -> Result<Arc<Sessi
             }
         }
         let result = Session::login(&options.Toloka).await;
-        login_status::report(
+        login_status::report_for(
             TRACKER_NAME,
+            &options,
             result.as_ref().map(|_| ()).map_err(ToString::to_string),
         );
         let ttl = if result.is_ok() {
@@ -228,7 +229,9 @@ pub(super) async fn invalidate(session: &Arc<Session>, error: &Error) {
     let mut cache = CACHE.lock().await;
     if let Some(c) = cache.as_mut() {
         if c.result.as_ref().is_ok_and(|s| Arc::ptr_eq(s, session)) {
-            login_status::report(TRACKER_NAME, Err(error.to_string()));
+            if let Some(options) = c.config.upgrade() {
+                login_status::report_for(TRACKER_NAME, &options, Err(error.to_string()));
+            }
             c.result = Err(error.clone());
             c.until = Instant::now() + RETRY;
         }

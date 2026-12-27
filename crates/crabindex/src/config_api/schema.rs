@@ -137,22 +137,56 @@ fn group(id: &str, title: &str, description: Option<&str>, fields: Vec<Value>) -
     json!({ "id": id, "title": title, "description": description, "fields": fields })
 }
 
+/// Only advertise an alias when the parser uses rq_host() for its requests.
+pub(super) fn supports_alias(name: &str) -> bool {
+    matches!(
+        name,
+        "Anibelka"
+            | "Anifilm"
+            | "Anistar"
+            | "Korsars"
+            | "Leproduction"
+            | "Megapeer"
+            | "NNMClub"
+            | "Rudub"
+            | "Rutor"
+            | "Rutracker"
+            | "SubsPlease"
+            | "TorrentBy"
+            | "Ultradox"
+            | "Viruseproject"
+    )
+}
+
 fn tracker_groups() -> Value {
+    let defaults = AppOptions::default();
     let mut names = TRACKER_BLOCK_NAMES.to_vec();
     names.sort_by_key(|n| n.to_lowercase());
     let trackers: Vec<Value> = names
         .into_iter()
         .map(|name| {
-            let mut fields = vec![
-                fd("alias", "string", "Alias URL", Some("Onion/worker URL")),
-                fd("useproxy", "bool", "Use proxy", None),
-                field("reqMinute", "int", "Запросов/мин", Some("-1 - отключить"), min(-1)),
-                field("topicFetchAttempts", "int", "Попыток topic GET", Some("Rutracker: ретраи magnet/details за прогон (дефолт 5)"), min(1)),
-                fd("log", "bool", "Лог парсера", Some("Data/log/{tracker}.log, default: true")),
-                field("cookie", "password", "Cookie", Some("Статический cookie"), secret()),
-                field("login.u", "password", "Login", None, secret()),
-                field("login.p", "password", "Password", None, secret()),
-            ];
+            let tracker = defaults.tracker(name).expect("known tracker block");
+            let mut hosts = vec![tracker.host.as_str()];
+            if name == "Kinozal" {
+                hosts.push(crab_trackers_a::kinozal::ALTERNATE_HOST);
+            }
+            // The first suggestion is the built-in default. The editor also
+            // accepts addresses outside this list.
+            let mut fields = vec![field(
+                "host",
+                "url",
+                "Адрес трекера",
+                Some("Укажите адрес сайта без пути к странице. Перед сменой проверьте, кому будут отправлены данные входа."),
+                enums(&hosts),
+            )];
+            if supports_alias(name) {
+                fields.push(fd(
+                    "alias",
+                    "url",
+                    "Зеркало для запросов",
+                    Some("Оставьте поле пустым для запросов к основному сайту. Можно указать адрес зеркала с префиксом пути."),
+                ));
+            }
             if name == "Rutracker" {
                 fields.push(fd(
                     "feedUrl",
@@ -165,9 +199,18 @@ fn tracker_groups() -> Value {
                     "feedUrl",
                     "string",
                     "Адрес RSS-ленты",
-                    Some("Для kinozal.guru автоматически используется /rss.xml. Укажите полный адрес ленты на том же сайте или оставьте поле пустым для HTML."),
+                    Some("У обоих сайтов лента доступна по пути /rss.xml. Укажите адрес на том же сайте или оставьте поле пустым для HTML."),
                 ));
             }
+            fields.extend([
+                fd("useproxy", "bool", "Use proxy", None),
+                field("reqMinute", "int", "Запросов/мин", Some("-1 - отключить"), min(-1)),
+                field("topicFetchAttempts", "int", "Попыток topic GET", Some("Rutracker: ретраи magnet/details за прогон (дефолт 5)"), min(1)),
+                fd("log", "bool", "Лог парсера", Some("Data/log/{tracker}.log, default: true")),
+                field("cookie", "password", "Cookie", Some("Статический cookie"), secret()),
+                field("login.u", "password", "Login", None, secret()),
+                field("login.p", "password", "Password", None, secret()),
+            ]);
             json!({
                 "id": name,
                 "title": name,
@@ -180,7 +223,7 @@ fn tracker_groups() -> Value {
     json!({
         "id": "trackers",
         "title": "Трекеры",
-        "description": "Настройки парсеров (host задаётся по умолчанию)",
+        "description": "Выберите трекер, чтобы изменить адрес сайта и настройки парсера. Используйте только сайты, которым доверяете данные входа.",
         "trackers": trackers,
     })
 }
@@ -468,6 +511,51 @@ fn validate_tracker_list(list: Option<&[String]>, field: &str, warnings: &mut Ve
     }
 }
 
+fn valid_tracker_address(value: &str, allow_path: bool) -> bool {
+    // URL parsers repair some malformed inputs (e.g. https:///host). The
+    // original string also has to be usable by parsers that append paths.
+    let Some((_, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || (!allow_path && rest.trim_end_matches('/').contains('/'))
+        || value.contains(['\\', '?', '#'])
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    url::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https") && url.has_host() && url.port() != Some(0)
+    })
+}
+
+fn validate_tracker_addresses(current: &AppOptions, next: &AppOptions, errors: &mut Vec<String>) {
+    // Existing installations can have blank hosts (disabled parsers) or
+    // legacy worker URLs. They must still be able to save unrelated changes.
+    for name in TRACKER_BLOCK_NAMES {
+        let before = current.tracker(name).expect("known tracker block");
+        let tracker = next.tracker(name).expect("known tracker block");
+        if tracker.host != before.host && !valid_tracker_address(&tracker.host, false) {
+            errors.push(format!(
+                "{name}.host: укажите адрес с http:// или https:// без пути, параметров и данных входа"
+            ));
+        }
+        if supports_alias(name)
+            && tracker.alias != before.alias
+            && tracker
+                .alias
+                .as_deref()
+                .is_some_and(|alias| !alias.is_empty() && !valid_tracker_address(alias, true))
+        {
+            errors.push(format!(
+                "{name}.alias: укажите HTTP(S)-адрес без параметров и данных входа или очистите поле"
+            ));
+        }
+    }
+}
+
 /// Model-level validation; appends messages to `errors` / `warnings`.
 pub fn validate_against_schema(
     c: &AppOptions,
@@ -547,6 +635,7 @@ pub fn validate_against_schema(
 
     validate_tracker_list(c.synctrackers.as_deref(), "synctrackers", warnings);
     validate_tracker_list(Some(&c.disable_trackers), "disable_trackers", warnings);
+    validate_tracker_addresses(&crab_core::conf(), c, errors);
     if c.Kinozal.feedUrl.is_some() && crab_trackers_a::kinozal::feed_url(&c.Kinozal).is_err() {
         errors.push(
             "Kinozal.feedUrl: укажите публичный URL с той же схемой, доменом и портом, что у Kinozal.host".into(),
@@ -751,6 +840,83 @@ mod tests {
         assert_eq!(trackers[0]["id"], "Anibelka");
         assert_eq!(trackers[15]["trackerSlug"], "nnmclub");
         assert_eq!(groups[2]["fields"][1]["enumValues"][0], "anibelka");
+    }
+
+    #[test]
+    fn all_trackers_offer_their_default_address_and_kinozal_offers_both_sites() {
+        let defaults = AppOptions::default();
+        let group = tracker_groups();
+        for tracker in group["trackers"].as_array().unwrap() {
+            let name = tracker["id"].as_str().unwrap();
+            let fields = tracker["fields"].as_array().unwrap();
+            let host = &fields[0];
+            assert_eq!(host["key"], "host");
+            assert_eq!(host["type"], "url");
+            assert_eq!(host["enumValues"][0], defaults.tracker(name).unwrap().host);
+            if name == "Kinozal" {
+                assert_eq!(
+                    host["enumValues"],
+                    json!(["https://kinozal.guru", "https://kinozal.jumpingcrab.com"])
+                );
+                assert_eq!(fields[1]["key"], "feedUrl");
+            }
+            assert_eq!(
+                fields.iter().any(|f| f["key"] == "alias"),
+                supports_alias(name)
+            );
+        }
+        assert!(supports_alias("Rutor"));
+        assert!(supports_alias("Rutracker"));
+        assert!(!supports_alias("Kinozal"));
+        assert!(!supports_alias("Toloka"));
+    }
+
+    #[test]
+    fn unchanged_legacy_addresses_do_not_block_unrelated_edits() {
+        let mut current = AppOptions::default();
+        current.Mazepa.host.clear();
+        current.Rutor.alias = Some("https://worker.test/source?path=/".into());
+        let mut next = current.clone();
+        next.Kinozal.host = crab_trackers_a::kinozal::ALTERNATE_HOST.into();
+        let mut errors = Vec::new();
+        validate_tracker_addresses(&current, &next, &mut errors);
+        assert!(errors.is_empty());
+        next.Rutor.alias = Some("https://worker.test/new?path=/".into());
+        validate_tracker_addresses(&current, &next, &mut errors);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].starts_with("Rutor.alias:"));
+    }
+
+    #[test]
+    fn tracker_address_rules_allow_ports_and_mirror_prefixes() {
+        for value in [
+            "https://site.test",
+            "http://localhost:9118/",
+            "https://[::1]:8443",
+        ] {
+            assert!(valid_tracker_address(value, false), "{value}");
+        }
+        assert!(valid_tracker_address("https://worker.test/source", true));
+        assert!(!valid_tracker_address("https://site.test/login.php", false));
+        for value in [
+            "",
+            "site.test",
+            "file:///etc/passwd",
+            "ftp://site.test",
+            "https:site.test",
+            "https:///site.test",
+            "https://site.test:0",
+            "https://site.test:70000",
+            "https://user:pass@site.test",
+            "https://@site.test",
+            "https://site.test/details.php?id=2168208",
+            "https://site.test#frag",
+            "https://site.test/\n",
+            "https://site.test\\more",
+        ] {
+            assert!(!valid_tracker_address(value, false), "{value}");
+            assert!(!valid_tracker_address(value, true), "{value}");
+        }
     }
 
     #[test]

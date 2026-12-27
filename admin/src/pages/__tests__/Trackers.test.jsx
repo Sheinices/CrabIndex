@@ -73,6 +73,13 @@ describe('Kinozal RSS hash queue', () => {
 })
 
 describe('Kinozal login', () => {
+  it('links to the address editor for this tracker', async () => {
+    vi.spyOn(api, 'getOverview').mockResolvedValue(overview(null))
+    renderTrackers()
+    const link = await screen.findByRole('link', { name: 'Изменить адрес kinozal' })
+    expect(link).toHaveAttribute('href', '/settings?group=trackers&tracker=kinozal')
+  })
+
   it('explains a site challenge without reporting success or a bad password', async () => {
     const table = await checkLogin({ ok: false, verificationPending: true, error: 'site verification unavailable' })
     expect(await table.findByText('проверка Cloudflare')).toBeInTheDocument()

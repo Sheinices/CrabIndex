@@ -461,4 +461,30 @@ mod tests {
         );
         assert_eq!(prepare(&json!({"tracksmod": 1})).unwrap()["tracksmod"], 1);
     }
+
+    #[test]
+    fn prepare_validates_tracker_addresses_and_preserves_feed_mode() {
+        let host = crab_trackers_a::kinozal::ALTERNATE_HOST;
+        let saved = prepare(&json!({
+            "kinozal": { "host": format!("{host}/"), "feedUrl": "", "cookie": "test-cookie" },
+            "Rutor": { "alias": "https://other.test/path/" },
+        }))
+        .unwrap();
+        assert_eq!(saved["Kinozal"]["host"], host);
+        assert_eq!(saved["Kinozal"]["feedUrl"], "");
+        assert_eq!(saved["Kinozal"]["cookie"], "test-cookie");
+        assert_eq!(saved["Rutor"]["alias"], "https://other.test/path");
+
+        let wrong_feed = json!({
+            "Kinozal": { "host": host, "feedUrl": "https://kinozal.guru/rss.xml" }
+        });
+        let error = prepare(&wrong_feed).unwrap_err();
+        assert!(error.starts_with("Kinozal.feedUrl:"), "{error}");
+        for (name, field) in [("Kinozal", "host"), ("Anistar", "alias"), ("Rutor", "host")] {
+            let data = json!({ (name): { (field): "https://private:secret@example.test" } });
+            let error = prepare(&data).unwrap_err();
+            assert!(error.starts_with(&format!("{name}.{field}:")), "{error}");
+            assert!(!error.contains("secret"));
+        }
+    }
 }

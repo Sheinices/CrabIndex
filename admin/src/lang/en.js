@@ -227,6 +227,8 @@ export default {
   tr_remaining: '{pending} of {total} left',
   tr_log: 'Log',
   tr_log_of: 'Log {slug}',
+  tr_address: 'Address',
+  tr_address_of: 'Change address for {slug}',
   tr_empty_defaults: 'Empty fields use the server defaults.',
   tr_heavy_confirm: '{desc}. The job may take several hours and loads the tracker. Start?',
 
@@ -315,6 +317,10 @@ export default {
 
   // Settings field controls
   sf_bad_json: 'Check the JSON syntax',
+  sf_bad_host: 'Enter an HTTP or HTTPS address without a path, parameters or credentials.',
+  sf_bad_alias: 'Enter an HTTP or HTTPS address without parameters or credentials, or clear the field.',
+  sf_alias_empty: 'Use the tracker address',
+  sf_host_default: 'default',
   sf_integer: 'Enter a whole number',
   sf_stats_interval: 'Enter -1 to pause or an interval of at least one minute.',
   sf_min: 'Minimum value is {limit}',

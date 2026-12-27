@@ -63,13 +63,38 @@ pub fn validate_config_model(parsed: &AppOptions) -> ValidationResult {
 
 pub fn validate_config_object(data: &Value) -> ValidationResult {
     match parse_options(data) {
-        Ok(parsed) => validate_config_model(&parsed),
+        Ok(parsed) => {
+            let mut result = validate_config_model(&parsed);
+            if result.ok {
+                warn_login_destinations(&crab_core::conf(), &parsed, &mut result.warnings);
+            }
+            result
+        }
         Err(e) => ValidationResult {
             ok: false,
             error: Some(e.clone()),
             errors: vec![e],
             warnings: vec![],
         },
+    }
+}
+
+/// Both the form and raw editor preview the new login destination before saving.
+fn warn_login_destinations(current: &AppOptions, next: &AppOptions, warnings: &mut Vec<String>) {
+    for name in schema::TRACKER_BLOCK_NAMES {
+        let before = current.tracker(name).expect("known tracker block");
+        let after = next.tracker(name).expect("known tracker block");
+        let has_credentials = after.cookie_opt().is_some()
+            || !after.login_u().trim().is_empty()
+            || !after.login_p().is_empty();
+        let mirror_changed = schema::supports_alias(name)
+            && before.alias.as_deref().unwrap_or_default()
+                != after.alias.as_deref().unwrap_or_default();
+        if has_credentials && (before.host != after.host || mirror_changed) {
+            warnings.push(format!(
+                "{name}: после сохранения парсер может отправить данные входа или cookie на новый адрес. Убедитесь, что доверяете этому сайту."
+            ));
+        }
     }
 }
 
@@ -110,6 +135,32 @@ mod tests {
         let r = validate_config_object(&json!({ "listenport": 9118, "rutor": { "reqMinute": 5 } }));
         assert!(r.ok, "{r:?}");
         assert!(r.error.is_none());
+    }
+
+    #[test]
+    fn login_destination_warning_requires_a_change_and_credentials() {
+        let mut current = AppOptions::default();
+        current.Kinozal.login.p = Some("private-password".into());
+        let mut next = current.clone();
+        next.Kinozal.host = crab_trackers_a::kinozal::ALTERNATE_HOST.into();
+        next.Rutor.alias = Some("https://mirror.test".into());
+        let mut warnings = Vec::new();
+        warn_login_destinations(&current, &next, &mut warnings);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("Kinozal:"));
+        assert!(!warnings[0].contains("private-password"));
+
+        warnings.clear();
+        next.Kinozal.login.p = None;
+        next.Rutor.cookie = Some("private-cookie".into());
+        warn_login_destinations(&current, &next, &mut warnings);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("Rutor:"));
+        assert!(!warnings[0].contains("private-cookie"));
+
+        warnings.clear();
+        warn_login_destinations(&next, &next, &mut warnings);
+        assert!(warnings.is_empty());
     }
 
     #[test]

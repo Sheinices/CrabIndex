@@ -155,7 +155,16 @@ pub fn compute_diff(
 }
 
 fn entry(path: String, old: Option<&Value>, new: Option<&Value>, change: &str) -> ConfigDiffEntry {
+    // A raw draft or a legacy address can contain userinfo or query tokens
+    // even when validation prevents the new address from being saved.
+    let private_address = matches!(path.rsplit('.').next(), Some("host" | "alias" | "feedUrl"))
+        && [old, new]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|s| s.contains(['@', '?', '#']));
     let sensitive = is_sensitive_path(&path)
+        || private_address
         || old.is_some_and(contains_sensitive_field)
         || new.is_some_and(contains_sensitive_field);
     ConfigDiffEntry {
@@ -328,6 +337,22 @@ mod tests {
             assert!(diff.iter().any(|d| d.path == "Rutracker.feedUrl"));
             assert!(diff.iter().any(|d| d.path == "Kinozal.feedUrl"));
             assert!(diff.iter().any(|d| d.path == "synctrackers"));
+        }
+    }
+
+    #[test]
+    fn preview_marks_private_addresses_but_shows_plain_hosts() {
+        for (address, sensitive) in [
+            ("https://site.test", false),
+            ("https://user:password@site.test", true),
+            ("https://site.test?token=test", true),
+        ] {
+            let old = json!({"Kinozal": {"host": "https://old.test"}});
+            let new = json!({"Kinozal": {"host": address}});
+            for (a, b) in [(&old, &new), (&new, &old)] {
+                let entries = compute_diff(Some(a), Some(b), "");
+                assert_eq!(entries[0].sensitive, sensitive);
+            }
         }
     }
 

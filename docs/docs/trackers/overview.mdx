@@ -25,7 +25,7 @@
 | Трекер | Slug | Хост по умолчанию | Авторизация | Задачи | Объём |
 | --- | --- | --- | --- | --- | --- |
 | [Rutracker](rutracker.md) | `rutracker` | `https://rutracker.org` | публичный Atom, HTML для архива | trio + ParseLatest | ~1,5 млн |
-| [Kinozal](kinozal.md) | `kinozal` | `https://kinozal.guru` | cookie или логин + FlareSolverr | trio + ParseLatest | ~550 тыс. |
+| [Kinozal](kinozal.md) | `kinozal` | `https://kinozal.guru` | RSS без входа, для хешей нужны cookie или логин | trio + ParseLatest | ~550 тыс. |
 | [Rutor](rutor.md) | `rutor` | `http://rutor.info` | нет | trio + ParseLatest | ~550 тыс. |
 | [NNM-Club](nnmclub.md) | `nnmclub` | `https://nnmclub.to` | нет | trio + ParseLatest | ~145 тыс. |
 | [Megapeer](megapeer.md) | `megapeer` | `http://megapeer.vip` | нет | trio + ParseLatest | ~113 тыс. |
@@ -87,6 +87,8 @@ BitRu, Knaben, SubsPlease и AniLiberty получают данные через
 Mazepa и RuDub сохраняют магниты без адресов трекеров, только для DHT.
 
 ## Общие настройки трекера
+
+Чтобы [сменить адрес сайта](../configuration/trackers.md#как-изменить-адрес-в-панели), откройте **Трекеры** в панели и нажмите **Адрес** в строке трекера.
 
 У каждого трекера в `init.yaml` свой блок (`Rutor`, `Kinozal`, `NNMClub`, `TorrentBy`, `SubsPlease` и т. д.; регистр ключей не важен). Все поля необязательны: если поля нет, берётся значение по умолчанию.
 
