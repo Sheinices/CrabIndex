@@ -12,7 +12,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use crab_core::config::{set_current, AppOptions};
 use crab_core::models::TorrentDetails;
 use crab_core::net::cf;
-use crab_core::trackers::{login_status, parse_status};
+use crab_core::trackers::{login_status, parse_status, ParseAllStarter};
 use crab_core::{fdb, net};
 use crab_trackers_a::kinozal;
 use parking_lot::Mutex;
@@ -221,6 +221,22 @@ async fn child_process(port: u16) {
     let host = format!("http://127.0.0.1:{port}");
     let mut config = options(&host);
     let phase = std::env::var("CRABINDEX_TEST_KINOZAL_PHASE").unwrap();
+    if phase == "ready-backlog" {
+        set_current(config.clone());
+        let deadline = kinozal::Starter.archive_retry_at().unwrap();
+        assert!(deadline > Utc::now() + TimeDelta::minutes(14));
+        assert_eq!(kinozal::parse_all_task(), "paused");
+        assert_eq!(kinozal::parse_latest(1).await, "paused");
+        assert_eq!(kinozal::update_tasks_parse().await, "paused");
+        assert_eq!(kinozal::Starter.archive_retry_at(), Some(deadline));
+
+        config.Kinozal.feedUrl = Some(String::new());
+        set_current(config);
+        assert!(kinozal::Starter.archive_retry_at().is_none());
+        set_current(options("https://another.test"));
+        assert!(kinozal::Starter.archive_retry_at().is_none());
+        return;
+    }
     if phase == "site-pause" {
         set_current(config);
         assert!(kinozal::parse(0).await.starts_with("paused"));
@@ -495,6 +511,7 @@ async fn check_missing_and_refusals(site: &Site, host: &str) {
     let status = queue_status().unwrap();
     assert_eq!(status.pending, 1);
     assert!(status.retry_at_utc.unwrap() > Utc::now() + TimeDelta::minutes(14));
+    assert!(kinozal::Starter.archive_retry_at().is_none());
     kinozal::parse(0).await;
     site.took(&["rss"]);
 
@@ -621,6 +638,8 @@ async fn rss_queue_recovers_after_restart() {
     launch_parser(address.port(), "browser-pause").await;
     site.took(&["rss"]);
     assert_eq!(pending().as_object().unwrap().len(), 2);
+    launch_parser(address.port(), "ready-backlog").await;
+    site.took(&[]);
     launch_parser(address.port(), "login-timeout").await;
     site.took(&["rss"]);
 

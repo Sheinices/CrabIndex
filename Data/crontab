@@ -45,14 +45,15 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # --- kinozal (~550k) ---
 # kinozal-parse -> /cron/kinozal/parse (max_time=900s)
-3,18,33,48 * * * *  /opt/crabindex/Data/run-job.sh kinozal-parse http://127.0.0.1:9117/cron/kinozal/parse 900
+# Start fresh releases 7 minutes before each ResumeParseAll tick.
+8,23,38,53 * * * *  /opt/crabindex/Data/run-job.sh kinozal-parse http://127.0.0.1:9117/cron/kinozal/parse 900
 
 # kinozal-UpdateTasksParse -> /cron/kinozal/UpdateTasksParse (max_time=60s)
-10 2 * * *  /opt/crabindex/Data/run-job.sh kinozal-UpdateTasksParse http://127.0.0.1:9117/cron/kinozal/UpdateTasksParse 60
+12 2 * * *  /opt/crabindex/Data/run-job.sh kinozal-UpdateTasksParse http://127.0.0.1:9117/cron/kinozal/UpdateTasksParse 60
 
 # kinozal-ParseAllTask -> /cron/kinozal/ParseAllTask (max_time=60s)
 # ~4h cycle; 05:xx and 17:xx. New round only when pending=0.
-35 5,17 * * *  /opt/crabindex/Data/run-job.sh kinozal-ParseAllTask http://127.0.0.1:9117/cron/kinozal/ParseAllTask 60
+42 5,17 * * *  /opt/crabindex/Data/run-job.sh kinozal-ParseAllTask http://127.0.0.1:9117/cron/kinozal/ParseAllTask 60
 
 # --- rutor (~550k) ---
 # rutor-parse -> /cron/rutor/parse (max_time=900s)
@@ -196,7 +197,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 10 7 * * *  /opt/crabindex/Data/run-job.sh anibelka-ParseLatest http://127.0.0.1:9117/cron/anibelka/ParseLatest 900
 
 # --- korsars (login / bb_data; Rutor-style) ---
-# minutes 15/27/45/57 - avoid kinozal :03,:18,:33,:48
+# minutes 15/27/45/57 - avoid kinozal :08,:23,:38,:53
 # korsars-parse -> /cron/korsars/parse (max_time=900s)
 15,27,45,57 * * * *  /opt/crabindex/Data/run-job.sh korsars-parse http://127.0.0.1:9117/cron/korsars/parse 900
 

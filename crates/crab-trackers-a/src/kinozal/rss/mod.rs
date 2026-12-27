@@ -20,12 +20,18 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    fetch_hash, listing_blocked, login, login_for_job, quota, HashError, HashStats, TRACKER_NAME,
+    fetch_hash, listing_blocked, login, login_for_job, quota, source, HashError, HashStats,
+    TRACKER_NAME,
 };
 use queue::Queue;
 
 // Leave room in the standard 900 second job for RSS, throttling and disk I/O.
 const HASH_BUDGET: Duration = Duration::from_secs(12 * 60);
+
+pub(super) fn archive_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
+    let feed = endpoint(settings).ok()??;
+    queue::archive_retry_at(&feed)
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +281,9 @@ async fn run(
             status = StatusCode::BAD_GATEWAY;
         }
         summary.push_str(&format!(" / {reason}"));
+    }
+    if status.is_success() {
+        source::fresh_finished(&settings.host);
     }
     Ok(Some((status, summary)))
 }

@@ -30,7 +30,7 @@ use axum::Router;
 use chrono::{DateTime, Datelike, Utc};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crab_core::conf;
@@ -60,8 +60,9 @@ static TASK_PARSE: Lazy<Mutex<NestedTaskMap>> = Lazy::new(|| {
     Mutex::new(trackers::read_json_file::<NestedTaskMap>(TASK_PARSE_PATH).unwrap_or_default())
 });
 
-static HASH_REQUEST: Semaphore = Semaphore::const_new(1);
-static LISTING_REQUEST: Semaphore = Semaphore::const_new(1);
+// A fresh parse holds the turn for its entire batch. The archive releases it
+// after each listing or hash, including when a request fails or is cancelled.
+static PARSER_TURN: AsyncMutex<()> = AsyncMutex::const_new(());
 static CONSECUTIVE_STALES: AtomicI32 = AtomicI32::new(0);
 
 static PARSE_LOCK: ParseLock = ParseLock::new();
@@ -307,10 +308,6 @@ async fn fetch_hash(
     arg: Option<&str>,
     ct: &CancellationToken,
 ) -> Result<String, HashError> {
-    let _permit = tokio::select! {
-        permit = HASH_REQUEST.acquire() => permit.expect("hash semaphore is never closed"),
-        _ = ct.cancelled() => return Err(HashError::Unavailable("cancelled".into())),
-    };
     login::check_settings(settings).map_err(|s| HashError::Unavailable(s.into()))?;
     let host = settings.host.trim_end_matches('/');
     if let Some(reason) = quota::blocked(host, arg.is_some()) {
@@ -410,11 +407,6 @@ async fn read_listing(
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<Vec<TorrentDetails>>> {
     trackers::check(ct)?;
-    let _listing = ct
-        .run_until_cancelled(LISTING_REQUEST.acquire())
-        .await
-        .ok_or(trackers::Cancelled)?
-        .expect("listing semaphore is never closed");
     login_for_job(ct).await?;
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
 
@@ -573,10 +565,14 @@ async fn parse_page(
     arg: Option<&str>,
     ct: &CancellationToken,
 ) -> anyhow::Result<bool> {
-    if let Some(reason) = quota::blocked(&conf().Kinozal.host, true) {
-        anyhow::bail!("details unavailable: {reason}");
-    }
-    let Some(rows) = read_listing(cat, page, arg, ct).await? else {
+    let listing = {
+        let _turn = archive_turn(ct).await?;
+        if let Some(reason) = quota::blocked(&conf().Kinozal.host, true) {
+            anyhow::bail!("details unavailable: {reason}");
+        }
+        read_listing(cat, page, arg, ct).await?
+    };
+    let Some(rows) = listing else {
         return Ok(false);
     };
     let mut batch = Batch::default();
@@ -593,9 +589,13 @@ pub async fn parse(page: i32) -> String {
 async fn parse_response(page: i32) -> (StatusCode, String) {
     let mut status = StatusCode::OK;
     let body = trackers::run_parse(TRACKER_NAME, &PARSE_LOCK, || async {
+        let ct = trackers::app_stopping();
+        let Some(_turn) = ct.run_until_cancelled(PARSER_TURN.lock()).await else {
+            status = StatusCode::SERVICE_UNAVAILABLE;
+            return trackers::Cancelled.to_string();
+        };
         let config = conf();
         let settings = &config.Kinozal;
-        let ct = trackers::app_stopping();
         if page == 0 && !source::site_paused(&settings.host) {
             if let Some((code, message)) = rss::parse(settings, &ct).await {
                 status = code;
@@ -606,9 +606,18 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
             trackers::log_parse_skipped(TRACKER_NAME, &reason);
             return reason;
         }
+        if page != 0 {
+            if let Some(until) = fresh_priority_until(settings) {
+                let reason = format!("paused (fresh releases first until {until})");
+                trackers::log_parse_skipped(TRACKER_NAME, &reason);
+                return reason;
+            }
+        }
         // After a prolonged outage, use the first permitted request for
         // fresh releases across categories. Resume all sections next time.
-        let recent = page == 0 && cf::awaiting_probe_since(&settings.host).is_some();
+        let recent = page == 0
+            && (source::fresh_until(&settings.host).is_some()
+                || cf::awaiting_probe_since(&settings.host).is_some());
         let cats: Vec<_> = if recent {
             vec![ALL_CATEGORIES]
         } else {
@@ -673,6 +682,9 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
                 common::took(start)
             ),
         );
+        if page == 0 && status.is_success() {
+            source::fresh_finished(&settings.host);
+        }
         log
     })
     .await;
@@ -690,21 +702,58 @@ fn listing_blocked(settings: &TrackerSettings) -> Option<String> {
             trackers::PAUSED_RESULT
         ));
     }
-    if LISTING_REQUEST.available_permits() == 0
-        || (login::LOGIN_SEMAPHORE.available_permits() == 0 && cookie_header(settings).is_none())
-    {
+    if login::LOGIN_SEMAPHORE.available_permits() == 0 && cookie_header(settings).is_none() {
         return Some(trackers::WORK_RESULT.into());
     }
     None
 }
 
-fn archive_listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
+fn fresh_priority_until(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
     // Reserve at most one standard cron interval. Installations without
     // a scheduled fresh parse must still be able to resume their archive.
-    let fresh_turn = cf::awaiting_probe_since(&settings.host)
-        .map(|since| since + FRESH_INTERVAL)
-        .filter(|until| *until > Utc::now());
-    listing_retry_at(settings).max(fresh_turn)
+    cf::awaiting_probe_since(&settings.host)
+        .and_then(|since| since.checked_add_signed(FRESH_INTERVAL))
+        .filter(|until| *until > Utc::now())
+        .max(source::fresh_until(&settings.host))
+        .max(rss::archive_retry_at(settings))
+}
+
+fn archive_listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
+    listing_retry_at(settings).max(fresh_priority_until(settings))
+}
+
+#[derive(Debug)]
+struct ArchivePaused;
+
+impl std::fmt::Display for ArchivePaused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(trackers::PAUSED_RESULT)
+    }
+}
+
+impl std::error::Error for ArchivePaused {}
+
+/// Recheck after waiting. A fresh batch may have left more work for its next
+/// turn. Stopping here must not count as an attempt on the interrupted page.
+async fn archive_turn(ct: &CancellationToken) -> anyhow::Result<MutexGuard<'static, ()>> {
+    // Leave the turn free during the inter-request delay. A fresh parse
+    // arriving while we throttle can take it immediately.
+    trackers::yield_to_hourly_parse_and_throttle(
+        &PARSE_LOCK,
+        TRACKER_NAME,
+        conf().Kinozal.parse_delay(),
+        ct,
+    )
+    .await?;
+    let turn = ct
+        .run_until_cancelled(PARSER_TURN.lock())
+        .await
+        .ok_or(trackers::Cancelled)?;
+    if let Some(until) = archive_listing_retry_at(&conf().Kinozal) {
+        parser_log::write(TRACKER_NAME, format!("Archive paused until {until}"));
+        return Err(ArchivePaused.into());
+    }
+    Ok(turn)
 }
 
 /// Build the nested task map: every category × year (current year down to 1990), pages
@@ -727,8 +776,13 @@ pub async fn update_tasks_parse() -> String {
         trackers::log_parse_skipped(TRACKER_NAME, &format!("source paused until {until}"));
         return trackers::PAUSED_RESULT.into();
     }
-    if let Err(error) = login::ensure_logged_in().await {
-        return format!("login failed: {error}");
+    {
+        let Ok(_turn) = PARSER_TURN.try_lock() else {
+            return trackers::WORK_RESULT.into();
+        };
+        if let Err(error) = login::ensure_logged_in().await {
+            return format!("login failed: {error}");
+        }
     }
 
     trackers::run_in_background(
@@ -739,9 +793,13 @@ pub async fn update_tasks_parse() -> String {
             let delay_ms = parser::update_tasks_parse_delay_ms(conf().Kinozal.parse_delay());
             let mut pruned = 0;
             let this_year = chrono::Local::now().year();
-            for cat in categories::ids() {
+            'categories: for cat in categories::ids() {
                 for year in (1990..=this_year).rev() {
                     trackers::check(&ct)?;
+                    let turn = match archive_turn(&ct).await {
+                        Err(error) if error.is::<ArchivePaused>() => break 'categories,
+                        result => result?,
+                    };
                     let c = conf();
                     let session = BrowseSession::new(&c.Kinozal);
                     let html = get_browse_html(
@@ -750,6 +808,7 @@ pub async fn update_tasks_parse() -> String {
                         &ct,
                     )
                     .await?;
+                    drop(turn);
                     trackers::check(&ct)?;
                     if parser::is_login_wall(html.as_deref()) {
                         login::forget_cookie(session.cookie.as_ref());
@@ -850,15 +909,10 @@ pub fn parse_all_task() -> String {
 
             for (cat, arg, page, _) in pending {
                 trackers::check(&ct)?;
-                trackers::yield_to_hourly_parse_and_throttle(
-                    &PARSE_LOCK,
-                    TRACKER_NAME,
-                    conf().Kinozal.parse_delay(),
-                    &ct,
-                )
-                .await?;
-
                 let res = parse_page(&cat, page, Some(&arg), &ct).await;
+                if res.as_ref().is_err_and(|error| error.is::<ArchivePaused>()) {
+                    break;
+                }
                 trackers::check(&ct)?;
                 trackers::note_request(TRACKER_NAME);
 
@@ -938,13 +992,6 @@ async fn latest_response(pages: i32) -> (StatusCode, String) {
 
             for (cat, arg, ps) in plan {
                 for page in ps {
-                    trackers::yield_to_hourly_parse_and_throttle(
-                        &PARSE_LOCK,
-                        TRACKER_NAME,
-                        conf().Kinozal.parse_delay(),
-                        &ct,
-                    )
-                    .await?;
                     let res = parse_page(&cat, page, Some(&arg), &ct).await?;
                     trackers::note_request(TRACKER_NAME);
                     if res {
@@ -970,6 +1017,12 @@ async fn latest_response(pages: i32) -> (StatusCode, String) {
         let result = run.await;
         persist_task_parse();
         let status = if let Err(e) = result {
+            if e.is::<ArchivePaused>() {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    trackers::PAUSED_RESULT.into(),
+                );
+            }
             parser_log::write(TRACKER_NAME, format!("ParseLatest Error: {e}"));
             log.push_str(&format!("error: {e}\n"));
             StatusCode::SERVICE_UNAVAILABLE

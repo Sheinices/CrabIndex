@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
 
-use super::TRACKER_NAME;
+use super::{FRESH_INTERVAL, TRACKER_NAME};
 
 const PATH: &str = "Data/temp/kinozal-site-pause.json";
 
@@ -24,21 +24,54 @@ struct SitePause {
     until: DateTime<Utc>,
 }
 
+impl SitePause {
+    fn fresh_until(&self, host: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let end = self.until.checked_add_signed(FRESH_INTERVAL)?;
+        (self.until <= now && now < end && origin(host).as_ref() == Some(&self.origin))
+            .then_some(end)
+    }
+}
+
 pub(super) fn origin(url: &str) -> Option<String> {
     Some(url::Url::parse(url).ok()?.origin().ascii_serialization())
 }
 
 // Restore only an explicit HTTP deadline. A browser cooldown must never
 // prevent the public RSS feed from recording newly published IDs.
-static SITE_PAUSE: Lazy<Mutex<()>> = Lazy::new(|| {
-    if let Some(pause) = trackers::read_json_file::<SitePause>(PATH) {
+static SITE_PAUSE: Lazy<Mutex<Option<SitePause>>> = Lazy::new(|| {
+    let saved = trackers::read_json_file::<Option<SitePause>>(PATH).flatten();
+    if let Some(pause) = &saved {
         let host = &crab_core::conf().Kinozal.host;
         if pause.until > Utc::now() && origin(host).as_ref() == Some(&pause.origin) {
             cf::defer_site(host, pause.until);
         }
     }
-    Mutex::new(())
+    Mutex::new(saved)
 });
+
+fn save(current: &mut Option<SitePause>, value: Option<SitePause>) {
+    if let Err(error) = cycle::write_json_atomic(PATH, &value) {
+        parser_log::write(TRACKER_NAME, format!("Could not save site pause: {error}"));
+    }
+    *current = value;
+}
+
+/// Keep the first turn after an HTTP deadline for page zero. This deadline
+/// applies only to archive work and must never extend the site's own pause.
+pub(super) fn fresh_until(host: &str) -> Option<DateTime<Utc>> {
+    SITE_PAUSE.lock().as_ref()?.fresh_until(host, Utc::now())
+}
+
+pub(super) fn fresh_finished(host: &str) {
+    let mut current = SITE_PAUSE.lock();
+    // A concurrent site check might already have recorded a newer refusal.
+    if current
+        .as_ref()
+        .is_some_and(|p| p.fresh_until(host, Utc::now()).is_some())
+    {
+        save(&mut current, None);
+    }
+}
 
 pub(super) fn retry_at(url: &str) -> Option<DateTime<Utc>> {
     Lazy::force(&SITE_PAUSE);
@@ -75,14 +108,12 @@ pub(super) fn note_limit(url: &str, status: u16, headers: &HeaderMap) -> Option<
 }
 
 pub(super) fn pause(url: &str, status: u16, retry: Option<DateTime<Utc>>) -> String {
-    let _guard = SITE_PAUSE.lock();
+    let mut current = SITE_PAUSE.lock();
     let fallback = Utc::now() + TimeDelta::minutes(5);
     let until = cf::defer_site(url, retry.unwrap_or(fallback).max(fallback));
     let active = origin(&crab_core::conf().Kinozal.host);
     if let Some(origin) = origin(url).filter(|site| Some(site) == active.as_ref()) {
-        if let Err(error) = cycle::write_json_atomic(PATH, &SitePause { origin, until }) {
-            parser_log::write(TRACKER_NAME, format!("Could not save site pause: {error}"));
-        }
+        save(&mut current, Some(SitePause { origin, until }));
     }
     format!("HTTP {status}, source paused until {until}")
 }
@@ -110,5 +141,19 @@ mod tests {
         note_limit("https://limited.test/browse", 429, &HeaderMap::new()).unwrap();
         assert!(retry_at("https://limited.test/details").unwrap() >= now + TimeDelta::hours(2));
         assert!(retry_at("https://other.test/details").is_none());
+    }
+
+    #[test]
+    fn fresh_turn_is_bounded_by_the_original_http_deadline_and_origin() {
+        let host = "https://example.test";
+        let until = Utc::now();
+        let pause = SitePause {
+            origin: host.into(),
+            until,
+        };
+        assert_eq!(pause.fresh_until(host, until - TimeDelta::seconds(1)), None);
+        assert_eq!(pause.fresh_until(host, until), Some(until + FRESH_INTERVAL));
+        assert_eq!(pause.fresh_until("https://other.test", until), None);
+        assert_eq!(pause.fresh_until(host, until + FRESH_INTERVAL), None);
     }
 }

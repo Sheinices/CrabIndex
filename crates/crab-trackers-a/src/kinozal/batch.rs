@@ -13,7 +13,7 @@ use crab_core::parsing::parser_log;
 use crab_core::trackers;
 use tokio_util::sync::CancellationToken;
 
-use super::{fetch_hash, parser, HashError, HashStats, PARSE_LOCK, TRACKER_NAME};
+use super::{archive_turn, fetch_hash, parser, HashError, HashStats, TRACKER_NAME};
 
 struct Pending {
     page: usize,
@@ -120,10 +120,15 @@ impl Batch {
                 }
                 continue;
             }
-            if archive {
-                trackers::wait_while_hourly_parse_busy(&PARSE_LOCK, ct, TRACKER_NAME).await?;
-            }
-            match fetch_hash(&config.Kinozal, id, &current.cat, page, arg, ct).await {
+            let result = {
+                let _turn = if archive {
+                    Some(archive_turn(ct).await?)
+                } else {
+                    None
+                };
+                fetch_hash(&config.Kinozal, id, &current.cat, page, arg, ct).await
+            };
+            match result {
                 Ok(hash) => {
                     current.stats.repeated = None;
                     let mut row = item.row;

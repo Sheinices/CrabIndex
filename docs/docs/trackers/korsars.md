@@ -83,7 +83,7 @@ Korsars:
 ## Рекомендуемое расписание
 
 ```crontab
-# минуты 15/27/45/57, чтобы не пересекаться с kinozal (:03, :18, :33, :48)
+# минуты 15/27/45/57, чтобы не пересекаться с kinozal (:08, :23, :38, :53)
 15,27,45,57 * * * *  /opt/crabindex/Data/run-job.sh korsars-parse http://127.0.0.1:9117/cron/korsars/parse 900
 
 45 2 * * *  /opt/crabindex/Data/run-job.sh korsars-UpdateTasksParse http://127.0.0.1:9117/cron/korsars/UpdateTasksParse 60

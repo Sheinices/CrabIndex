@@ -11,11 +11,13 @@ use crab_core::models::TorrentDetails;
 use crab_core::trackers::cycle;
 use crab_core::util::magnet_xt_hash;
 use indexmap::IndexMap;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::io::ErrorKind;
 use url::Url;
 
+use super::super::FRESH_INTERVAL;
 use super::feed::Release;
 use super::TRACKER_NAME;
 
@@ -59,6 +61,25 @@ pub(super) fn path(feed: &Url) -> String {
     format!("Data/temp/kinozal_hashQueue-{key}.json")
 }
 
+// Only a new checkpoint (or restoring one on startup) can reserve a turn.
+// Polling archive status must never keep moving the deadline into the future.
+struct Backlog {
+    path: String,
+    until: Option<DateTime<Utc>>,
+}
+
+static BACKLOG: Mutex<Option<Backlog>> = Mutex::new(None);
+
+pub(super) fn archive_retry_at(feed: &Url) -> Option<DateTime<Utc>> {
+    let path = path(feed);
+    let mut backlog = BACKLOG.lock();
+    if backlog.as_ref().is_none_or(|state| state.path != path) {
+        let queue = Queue::load(&path).unwrap_or_default();
+        *backlog = Some(queue.backlog(path, Utc::now()));
+    }
+    backlog.as_ref()?.until.filter(|until| *until > Utc::now())
+}
+
 impl Queue {
     pub fn load(path: &str) -> anyhow::Result<Self> {
         let bytes = match std::fs::read(path) {
@@ -80,7 +101,17 @@ impl Queue {
     }
 
     pub fn save(&self, path: &str) -> anyhow::Result<()> {
-        cycle::write_json_atomic(path, self).context("could not save RSS hash queue")
+        cycle::write_json_atomic(path, self).context("could not save RSS hash queue")?;
+        *BACKLOG.lock() = Some(self.backlog(path.to_owned(), Utc::now()));
+        Ok(())
+    }
+
+    fn backlog(&self, path: String, now: DateTime<Utc>) -> Backlog {
+        let ready = self.pending.values().any(|job| job.next_try <= now);
+        Backlog {
+            path,
+            until: ready.then_some(now + FRESH_INTERVAL),
+        }
     }
 
     pub fn next_try(&self) -> Option<DateTime<Utc>> {
@@ -226,6 +257,20 @@ mod tests {
             failures: 0,
             next_try: published,
         }
+    }
+
+    #[test]
+    fn only_ready_jobs_reserve_another_fresh_turn() {
+        let now = Utc::now();
+        let mut queue = Queue::default();
+        assert!(queue.backlog(String::new(), now).until.is_none());
+        queue.pending.insert(1, job(now));
+        assert_eq!(
+            queue.backlog(String::new(), now).until,
+            Some(now + FRESH_INTERVAL)
+        );
+        queue.pending[&1].defer(now);
+        assert!(queue.backlog(String::new(), now).until.is_none());
     }
 
     #[test]
