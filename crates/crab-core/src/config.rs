@@ -116,7 +116,8 @@ impl TrackerSettings {
         if self.reqMinute <= 0 {
             return 60_000;
         }
-        (60 / self.reqMinute) * 1000
+        // Round up once, in milliseconds, to stay within the configured rate.
+        60_000_u32.div_ceil(self.reqMinute as u32) as i32
     }
 
     /// Request host: alias when set, else host (`rqHost()`).
@@ -682,7 +683,7 @@ impl Default for AppOptions {
             Rutor: t("http://rutor.info", 8),
             Megapeer: t("http://megapeer.vip", 5),
             TorrentBy: t("https://torrent.by", 8),
-            Kinozal: t("https://kinozal.guru", 8),
+            Kinozal: t("https://kinozal.guru", 3),
             NNMClub: t("https://nnmclub.to", 8),
             Bitru: t("https://bitru.org", 8),
             Toloka: t("https://toloka.to", 8),
@@ -1521,6 +1522,39 @@ mod tests {
     }
 
     #[test]
+    fn request_intervals_round_up_to_milliseconds() {
+        for (rate, delay) in [
+            (-2, 60_000),
+            (-1, 10),
+            (0, 60_000),
+            (3, 20_000),
+            (7, 8572),
+            (8, 7500),
+            (30, 2000),
+            (60, 1000),
+            (120, 1000),
+        ] {
+            assert_eq!(TrackerSettings::new("", rate).parse_delay(), delay);
+        }
+        for rate in 1..=60 {
+            let delay = TrackerSettings::new("", rate).parse_delay();
+            assert!(delay * rate >= 60_000);
+            assert!((delay - 1) * rate < 60_000);
+        }
+    }
+
+    #[test]
+    fn kinozal_defaults_to_three_requests_and_honours_explicit_limits() {
+        let config = parse_config_content("Kinozal: {log: false}", "yaml").unwrap();
+        assert_eq!(config.Kinozal.reqMinute, 3);
+        assert_eq!(config.Kinozal.parseDelay, 20_000);
+        let existing =
+            parse_config_content("Kinozal: {reqMinute: 8, parseDelay: 7000}", "yaml").unwrap();
+        assert_eq!(existing.Kinozal.reqMinute, 8);
+        assert_eq!(existing.Kinozal.parseDelay, 7500);
+    }
+
+    #[test]
     fn yaml_populates_over_defaults() {
         let y = "---\nlistenport: \"9200\"\nrutor:\n  log: false\nevercache:\n  enable: false\nlogging:\n  categories:\n    sync: Warning\n";
         let c = parse_config_content(y, "yaml").unwrap();
@@ -1747,6 +1781,10 @@ mod tests {
         assert_eq!(c.waf.rateLimit.perMinute, 300);
         assert_eq!(c.waf.trapPaths.len(), 5);
         let j = parse_config_content(include_str!("../../../Data/example.conf"), "json").unwrap();
+        for tracker in [&c.Kinozal, &j.Kinozal] {
+            assert_eq!(tracker.reqMinute, 3);
+            assert_eq!(tracker.parseDelay, 20_000);
+        }
         assert_eq!(j.admin.path, "/admin");
         assert_eq!(j.waf.trapBanMinutes, 1440);
         assert_eq!(j.waf.historySize, 5000);

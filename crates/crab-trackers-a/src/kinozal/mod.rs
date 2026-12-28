@@ -15,6 +15,7 @@ mod source;
 pub use login::{cookie_from_set_cookies, extract_cookie_value, login_checker};
 pub use quota::last_quota;
 pub use rss::{endpoint as feed_url, hash_queue_status, HashQueueStatus};
+pub use source::last_http_refusal;
 
 use crab_core::trackers::parse_status::ListingAttempt;
 use std::collections::HashMap;
@@ -54,7 +55,17 @@ const FRESH_INTERVAL: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
 const STALE_RECYCLE_AFTER: i32 = 3;
 const STALE_RETRY_DELAY_MS: u64 = 3000;
 const STALE_MAX_RETRIES: i32 = 3;
-const UPDATE_TASKS_MAX_DURATION: Duration = Duration::from_secs(2 * 60 * 60);
+const FIRST_MAP_YEAR: i32 = 1990;
+
+// The map needs one listing per category and year. At three requests per
+// minute, throttling alone takes over five hours. Keep the original two
+// hours for responses, disk I/O and yielding to the fresh parser.
+fn map_time_budget(year: i32, settings: &TrackerSettings) -> Duration {
+    let years = (year - FIRST_MAP_YEAR + 1).max(0) as u32;
+    let listings = years * categories::MAP.len() as u32;
+    let spacing = Duration::from_millis(settings.parse_delay() as u64);
+    Duration::from_secs(2 * 60 * 60) + spacing * listings
+}
 
 static TASK_PARSE: Lazy<Mutex<NestedTaskMap>> = Lazy::new(|| {
     Mutex::new(trackers::read_json_file::<NestedTaskMap>(TASK_PARSE_PATH).unwrap_or_default())
@@ -332,6 +343,7 @@ async fn fetch_hash(
         let html = body.as_deref();
         if status == 200 {
             if let Some(hash) = parser::parse_info_hash(html) {
+                source::hash_received(host);
                 quota::recovered(host);
                 return Ok(hash);
             }
@@ -376,6 +388,7 @@ async fn fetch_hash(
         let control = match page.as_deref() {
             Some(html) if page_status == 200 => match parser::release_hash(html, host, id) {
                 Ok(hash) => {
+                    source::hash_received(host);
                     quota::recovered(host);
                     return Ok(hash);
                 }
@@ -757,7 +770,7 @@ async fn archive_turn(ct: &CancellationToken) -> anyhow::Result<MutexGuard<'stat
 }
 
 /// Build the nested task map: every category × year (current year down to 1990), pages
-/// from the year listing pager. Runs in the background with a 2h wall clock.
+/// from the year listing pager. Runs in the background.
 pub async fn update_tasks_parse() -> String {
     if trackers::is_tracker_disabled(TRACKER_NAME) {
         return trackers::DISABLED_RESULT.into();
@@ -785,16 +798,17 @@ pub async fn update_tasks_parse() -> String {
         }
     }
 
+    let this_year = chrono::Local::now().year();
+    let budget = map_time_budget(this_year, &conf().Kinozal);
     trackers::run_in_background(
         TRACKER_NAME,
         "UpdateTasksParse",
         &CLUSTER,
-        |ct| async move {
+        move |ct| async move {
             let delay_ms = parser::update_tasks_parse_delay_ms(conf().Kinozal.parse_delay());
             let mut pruned = 0;
-            let this_year = chrono::Local::now().year();
             'categories: for cat in categories::ids() {
-                for year in (1990..=this_year).rev() {
+                for year in (FIRST_MAP_YEAR..=this_year).rev() {
                     trackers::check(&ct)?;
                     let turn = match archive_turn(&ct).await {
                         Err(error) if error.is::<ArchivePaused>() => break 'categories,
@@ -854,7 +868,7 @@ pub async fn update_tasks_parse() -> String {
             }
             Ok(())
         },
-        Some(UPDATE_TASKS_MAX_DURATION),
+        Some(budget),
     )
 }
 
@@ -1082,6 +1096,20 @@ pub fn router() -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_time_budget_includes_the_spacing_for_each_year_and_category() {
+        let settings = TrackerSettings::new("", 3);
+        let per_year = Duration::from_secs(20 * categories::ids().count() as u64);
+        assert_eq!(
+            map_time_budget(2026, &settings),
+            Duration::from_secs(7200) + per_year * 37,
+        );
+        assert_eq!(
+            map_time_budget(2027, &settings) - map_time_budget(2026, &settings),
+            per_year,
+        );
+    }
 
     #[test]
     fn only_a_fresh_unfiltered_listing_can_omit_the_query() {

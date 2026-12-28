@@ -13,7 +13,7 @@ Knaben (slug `knaben`) - метапоисковик с публичным JSON A
 | Блок в `init.yaml` | `Knaben` |
 | `host` | `https://api.knaben.org` |
 | `alias` | не используется (запросы всегда идут на `host`) |
-| `reqMinute` | `8` → `parseDelay` 7000 мс; в `Data/example.yaml` - `120` → 1000 мс |
+| `reqMinute` | `8` → `parseDelay` 7500 мс; в `Data/example.yaml` - `120` → 1000 мс |
 | Авторизация | не нужна |
 | Кодировка | JSON, UTF-8 |
 | Магнет-ссылки | из API; если магнета нет, он строится из `.torrent` по ссылке |

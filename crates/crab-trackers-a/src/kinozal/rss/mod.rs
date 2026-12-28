@@ -16,6 +16,7 @@ use crab_core::config::TrackerSettings;
 use crab_core::parsing::parser_log;
 use crab_core::trackers::{self, login_status, parse_status::ListingAttempt};
 use crab_core::{conf, fdb};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -33,11 +34,41 @@ pub(super) fn archive_retry_at(settings: &TrackerSettings) -> Option<DateTime<Ut
     queue::archive_retry_at(&feed)
 }
 
-#[derive(serde::Serialize)]
+// Only aggregate results belong in the checkpoint and the admin response.
+// Detailed errors can contain release IDs or site-specific information.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum HashOutcome {
+    Saved,
+    Missing,
+    RateLimited,
+    DailyLimit,
+    Failed,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct HashRun {
+    at_utc: DateTime<Utc>,
+    attempted: usize,
+    saved: usize,
+    outcome: HashOutcome,
+    last_success_utc: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HashQueueStatus {
     pub pending: usize,
     pub retry_at_utc: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_run: Option<HashRun>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    consecutive_429: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daily_limit: Option<u32>,
 }
 
 /// Report the last durable checkpoint. Reading it never reserves a browser
@@ -47,17 +78,24 @@ pub fn hash_queue_status(settings: &TrackerSettings) -> anyhow::Result<Option<Ha
         return Ok(None);
     };
     let queue = Queue::load(&queue::path(&feed))?;
-    let Some(first) = queue.next_try() else {
+    let pause = source::active_http_pause(&settings.host);
+    let now = Utc::now();
+    let quota = quota::last_quota(&settings.host).filter(|q| q.deadline(false) > now);
+    if queue.pending.is_empty() && queue.last_run.is_none() && pause.is_none() && quota.is_none() {
         return Ok(None);
-    };
-    let quota = quota::last_quota(&settings.host).map(|q| q.deadline(false));
-    let retry_at_utc = Some(first)
+    }
+    let retry_at_utc = queue
+        .next_try()
         .max(super::listing_retry_at(settings))
-        .max(quota)
-        .filter(|until| *until > Utc::now());
+        .max(quota.as_ref().map(|q| q.deadline(false)))
+        .filter(|until| *until > now);
     Ok(Some(HashQueueStatus {
         pending: queue.pending.len(),
         retry_at_utc,
+        last_run: queue.last_run,
+        http_status: pause.as_ref().and_then(|p| p.status),
+        consecutive_429: pause.map(|p| p.consecutive_429).filter(|&n| n > 0),
+        daily_limit: quota.map(|q| q.limit),
     }))
 }
 
@@ -74,7 +112,35 @@ fn check_settings(settings: &TrackerSettings) -> anyhow::Result<()> {
 struct Progress {
     attempted: usize,
     saved: usize,
+    last_saved_utc: Option<DateTime<Utc>>,
     stats: HashStats,
+}
+
+impl Progress {
+    fn report(&self, host: &str, failed: bool, previous: Option<&HashRun>) -> HashRun {
+        let outcome = if failed {
+            if source::active_http_pause(host).is_some_and(|p| p.status == Some(429)) {
+                HashOutcome::RateLimited
+            } else if quota::blocked(host, false).is_some() {
+                HashOutcome::DailyLimit
+            } else {
+                HashOutcome::Failed
+            }
+        } else if self.stats.missing > 0 {
+            HashOutcome::Missing
+        } else {
+            HashOutcome::Saved
+        };
+        HashRun {
+            at_utc: Utc::now(),
+            attempted: self.attempted,
+            saved: self.saved,
+            outcome,
+            last_success_utc: self
+                .last_saved_utc
+                .or_else(|| previous.and_then(|run| run.last_success_utc)),
+        }
+    }
 }
 
 fn auth_source(settings: &TrackerSettings) -> &'static str {
@@ -140,6 +206,7 @@ async fn resolve(
                 );
                 queue.pending.shift_remove(&id);
                 progress.saved += 1;
+                progress.last_saved_utc = Some(Utc::now());
                 if login_status::get(TRACKER_NAME).is_none_or(|s| !s.ok) {
                     login_status::report(TRACKER_NAME, Ok(()));
                 }
@@ -255,14 +322,23 @@ async fn run(
     .unwrap_or_else(|_| Err(anyhow::anyhow!("hash time budget exhausted")));
 
     // Commit partial progress even if a later request was refused or cancelled.
-    let stats = progress.stats;
+    let stats = &progress.stats;
     if progress.saved + stats.cached > 0 {
         // The master index can contain hundreds of thousands of keys.
         tokio::task::spawn_blocking(fdb::try_save_changes_if_dirty)
             .await?
             .context("could not save FileDB index")?;
     }
-    if progress.saved + stats.cached + stats.missing > 0 {
+    // Keep the last actual attempt across empty RSS reads and paused runs.
+    // In particular a 429 changes no jobs, but is useful even after restart.
+    let report = (progress.attempted > 0 || result.is_err())
+        && !ct.is_cancelled()
+        && check_settings(settings).is_ok();
+    if report {
+        queue.last_run =
+            Some(progress.report(&settings.host, result.is_err(), queue.last_run.as_ref()));
+    }
+    if report || progress.saved + stats.cached + stats.missing > 0 {
         queue.save(&path)?;
     }
     summary.push_str(&format!(
@@ -276,7 +352,7 @@ async fn run(
     if let Err(error) = result {
         status = StatusCode::SERVICE_UNAVAILABLE;
         summary.push_str(&format!(" / {error}"));
-    } else if let Some(reason) = stats.first_error {
+    } else if let Some(reason) = &stats.first_error {
         if status.is_success() {
             status = StatusCode::BAD_GATEWAY;
         }

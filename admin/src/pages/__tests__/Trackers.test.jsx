@@ -45,6 +45,66 @@ async function checkLogin(status) {
 }
 
 describe('Kinozal RSS hash queue', () => {
+  it('keeps an authenticated session separate from a rate-limited hash request', async () => {
+    const data = overview({ ok: true })
+    const atUtc = '2026-12-27T19:38:21Z'
+    const lastSuccessUtc = '2026-12-27T05:04:30Z'
+    const retryAtUtc = '2026-12-27T20:38:21Z'
+    data.trackers[0].hashQueue = {
+      pending: 169,
+      httpStatus: 429,
+      consecutive429: 3,
+      retryAtUtc,
+      lastRun: { outcome: 'rateLimited', attempted: 1, saved: 0, atUtc, lastSuccessUtc },
+    }
+    vi.spyOn(api, 'getOverview').mockResolvedValue(data)
+    renderTrackers()
+
+    const queue = (await screen.findByText('Очередь хешей RSS · 169')).closest('td')
+    expect(queue).not.toContainElement(screen.getByText('выполнен'))
+    expect(queue).toHaveTextContent('HTTP 429 · 3 подряд')
+    expect(queue).toHaveTextContent('Сохранено хешей · 0 из 1')
+    expect(queue).toHaveTextContent(`Попытка · ${formatDate(atUtc)}`)
+    expect(queue).toHaveTextContent(`Последний успех · ${formatDate(lastSuccessUtc)}`)
+    expect(queue).toHaveTextContent(`пауза до ${formatDate(retryAtUtc)}`)
+    expect(screen.queryByText(/суточный лимит/i)).not.toBeInTheDocument()
+  })
+
+  it('shows the last refusal after the pause and replaces it when the queue drains', async () => {
+    const before = overview({ ok: true })
+    before.trackers[0].hashQueue = {
+      pending: 2,
+      lastRun: { outcome: 'rateLimited', attempted: 1, saved: 0 },
+    }
+    const after = overview({ ok: true })
+    after.trackers[0].hashQueue = {
+      pending: 0,
+      lastRun: { outcome: 'saved', attempted: 2, saved: 2 },
+    }
+    vi.spyOn(api, 'getOverview').mockResolvedValueOnce(before).mockResolvedValue(after)
+    renderTrackers()
+    expect(await screen.findByText('Последний отказ · HTTP 429')).toBeInTheDocument()
+    expect(screen.queryByText(/пауза до/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    expect(await screen.findByText('Очередь хешей RSS · 0')).toBeInTheDocument()
+    expect(screen.getByText('Сохранено хешей · 2 из 2')).toHaveClass('text-ok')
+    expect(screen.queryByText(/HTTP 429/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    [{ dailyLimit: 100 }, 'Суточный лимит · 100 раздач'],
+    [{ httpStatus: 503 }, 'Пауза после HTTP 503'],
+    [{ lastRun: { outcome: 'missing' } }, 'Не все хеши найдены'],
+    [{ lastRun: { outcome: 'failed', attempted: 0 } }, 'Ошибка получения хешей'],
+  ])('distinguishes hash and source problems for %o', async (state, message) => {
+    const data = overview({ ok: true })
+    data.trackers[0].hashQueue = { pending: 3, ...state }
+    vi.spyOn(api, 'getOverview').mockResolvedValue(data)
+    renderTrackers()
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.queryByText(/HTTP 429|из 0/)).not.toBeInTheDocument()
+  })
+
   it('shows the durable backlog and local pause deadline separately from login', async () => {
     const retryAtUtc = '2026-12-26T18:55:05Z'
     const data = overview({ ok: false, verificationPending: true })

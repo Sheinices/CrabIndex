@@ -184,6 +184,9 @@ export function HealthCard({ issues, notifyConfigured, onChange }) {
     if (typeof params.minutes === "number") params.minutes = formatNumber(params.minutes);
     if (typeof params.remaining === "number") params.remaining = formatNumber(params.remaining);
     if (i.id === "fs_backoff") params.until = formatDate(params.until);
+    if (i.id === "parser_source_refused" && params.untilUtc) {
+      params.until = formatDate(params.untilUtc);
+    }
     const textKey = i.id === "fs_backoff" && params.timeoutStreak > 0
       ? "issue_fs_backoff_timeouts_text"
       : `issue_${i.id}_text`;

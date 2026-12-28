@@ -17,18 +17,58 @@ use serde::{Deserialize, Serialize};
 use super::{FRESH_INTERVAL, TRACKER_NAME};
 
 const PATH: &str = "Data/temp/kinozal-site-pause.json";
+const RATE_LIMIT_MINUTES: [i64; 5] = [15, 30, 60, 120, 240];
 
-#[derive(Deserialize, Serialize)]
-struct SitePause {
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SitePause {
     origin: String,
-    until: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+    // Older checkpoints contain only the origin and the deadline.
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub consecutive_429: u32,
+    #[serde(default)]
+    fresh_done: bool,
 }
 
 impl SitePause {
+    fn next(
+        previous: Option<&Self>,
+        origin: String,
+        status: u16,
+        retry: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let previous = previous.filter(|p| p.origin == origin);
+        let consecutive_429 = if status == 429 {
+            previous.map_or(1, |p| p.consecutive_429.saturating_add(1))
+        } else {
+            0
+        };
+        let minutes = if consecutive_429 > 0 {
+            let index = (consecutive_429 as usize - 1).min(RATE_LIMIT_MINUTES.len() - 1);
+            RATE_LIMIT_MINUTES[index]
+        } else {
+            5
+        };
+        let minimum = now + TimeDelta::minutes(minutes);
+        Self {
+            origin,
+            until: retry.unwrap_or(minimum).max(minimum),
+            status: Some(status),
+            consecutive_429,
+            fresh_done: false,
+        }
+    }
+
     fn fresh_until(&self, host: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let end = self.until.checked_add_signed(FRESH_INTERVAL)?;
-        (self.until <= now && now < end && origin(host).as_ref() == Some(&self.origin))
-            .then_some(end)
+        (!self.fresh_done
+            && self.until <= now
+            && now < end
+            && origin(host).as_ref() == Some(&self.origin))
+        .then_some(end)
     }
 }
 
@@ -64,13 +104,50 @@ pub(super) fn fresh_until(host: &str) -> Option<DateTime<Utc>> {
 
 pub(super) fn fresh_finished(host: &str) {
     let mut current = SITE_PAUSE.lock();
-    // A concurrent site check might already have recorded a newer refusal.
-    if current
-        .as_ref()
-        .is_some_and(|p| p.fresh_until(host, Utc::now()).is_some())
-    {
+    let Some(pause) = current.as_ref().filter(|p| {
+        !p.fresh_done && p.until <= Utc::now() && origin(host).as_ref() == Some(&p.origin)
+    }) else {
+        return;
+    };
+    // A public feed or an all-cached batch releases the archive turn, but
+    // cannot prove that the site is serving authenticated hashes again.
+    let next = (pause.consecutive_429 > 0).then(|| SitePause {
+        fresh_done: true,
+        ..pause.clone()
+    });
+    save(&mut current, next);
+}
+
+pub(super) fn hash_received(host: &str) {
+    let mut current = SITE_PAUSE.lock();
+    // Never clear a newer refusal installed concurrently by a panel check.
+    if current.as_ref().is_some_and(|p| {
+        p.consecutive_429 > 0 && p.until <= Utc::now() && origin(host).as_ref() == Some(&p.origin)
+    }) {
         save(&mut current, None);
     }
+}
+
+fn last_pause(host: &str) -> Option<SitePause> {
+    let origin = origin(host)?;
+    SITE_PAUSE
+        .lock()
+        .as_ref()
+        .filter(|p| p.origin == origin)
+        .cloned()
+}
+
+pub(super) fn active_http_pause(host: &str) -> Option<SitePause> {
+    last_pause(host).filter(|p| p.until > Utc::now())
+}
+
+/// The end of a 429 deadline permits a retry. Keep the overview warning
+/// open between that deadline and the result of the next scheduled run.
+pub fn last_http_refusal(host: &str) -> Option<(u16, DateTime<Utc>)> {
+    let pause = last_pause(host)?;
+    let status = pause.status?;
+    (pause.until > Utc::now() || (status == 429 && !pause.fresh_done))
+        .then_some((status, pause.until))
 }
 
 pub(super) fn retry_at(url: &str) -> Option<DateTime<Utc>> {
@@ -109,11 +186,17 @@ pub(super) fn note_limit(url: &str, status: u16, headers: &HeaderMap) -> Option<
 
 pub(super) fn pause(url: &str, status: u16, retry: Option<DateTime<Utc>>) -> String {
     let mut current = SITE_PAUSE.lock();
-    let fallback = Utc::now() + TimeDelta::minutes(5);
-    let until = cf::defer_site(url, retry.unwrap_or(fallback).max(fallback));
-    let active = origin(&crab_core::conf().Kinozal.host);
-    if let Some(origin) = origin(url).filter(|site| Some(site) == active.as_ref()) {
-        save(&mut current, Some(SitePause { origin, until }));
+    let mut pause = SitePause::next(
+        current.as_ref(),
+        origin(url).unwrap_or_default(),
+        status,
+        retry,
+        Utc::now(),
+    );
+    let until = cf::defer_site(url, pause.until);
+    if origin(&crab_core::conf().Kinozal.host).as_ref() == Some(&pause.origin) {
+        pause.until = until;
+        save(&mut current, Some(pause));
     }
     format!("HTTP {status}, source paused until {until}")
 }
@@ -121,6 +204,42 @@ pub(super) fn pause(url: &str, status: u16, retry: Option<DateTime<Utc>>) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_429s_survive_restarts_and_never_shorten_retry_after() {
+        let mut now = Utc::now();
+        let mut previous = None;
+        let site = "https://limited.test";
+        for (index, minutes) in [15, 30, 60, 120, 240, 240].into_iter().enumerate() {
+            let pause = SitePause::next(
+                previous.as_ref(),
+                site.into(),
+                429,
+                Some(now + TimeDelta::seconds(10)),
+                now,
+            );
+            assert_eq!(pause.until, now + TimeDelta::minutes(minutes));
+            assert_eq!(pause.consecutive_429, index as u32 + 1);
+            now = pause.until;
+            let saved = serde_json::to_vec(&pause).unwrap();
+            previous = Some(serde_json::from_slice(&saved).unwrap());
+        }
+        let explicit = now + TimeDelta::hours(9);
+        let limited = SitePause::next(previous.as_ref(), site.into(), 429, Some(explicit), now);
+        assert_eq!(limited.until, explicit);
+        let other = SitePause::next(
+            previous.as_ref(),
+            "https://elsewhere.test".into(),
+            429,
+            None,
+            now,
+        );
+        assert_eq!(other.until, now + TimeDelta::minutes(15));
+        assert_eq!(other.consecutive_429, 1);
+        let busy = SitePause::next(previous.as_ref(), site.into(), 503, None, now);
+        assert_eq!(busy.until, now + TimeDelta::minutes(5));
+        assert_eq!(busy.consecutive_429, 0);
+    }
 
     #[test]
     fn retry_after_supports_seconds_and_dates_and_is_scoped_to_the_origin() {
@@ -147,10 +266,13 @@ mod tests {
     fn fresh_turn_is_bounded_by_the_original_http_deadline_and_origin() {
         let host = "https://example.test";
         let until = Utc::now();
-        let pause = SitePause {
-            origin: host.into(),
-            until,
-        };
+        let pause: SitePause = serde_json::from_value(serde_json::json!({
+            "origin": host,
+            "until": until
+        }))
+        .unwrap();
+        assert_eq!(pause.status, None);
+        assert_eq!(pause.consecutive_429, 0);
         assert_eq!(pause.fresh_until(host, until - TimeDelta::seconds(1)), None);
         assert_eq!(pause.fresh_until(host, until), Some(until + FRESH_INTERVAL));
         assert_eq!(pause.fresh_until("https://other.test", until), None);

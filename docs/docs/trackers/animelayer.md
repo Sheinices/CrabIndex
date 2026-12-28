@@ -11,7 +11,7 @@ AnimeLayer (slug `animelayer`, около 6 тысяч раздач) - аним�
 | Блок в `init.yaml` | `Animelayer` |
 | `host` | `https://animelayer.ru` (схема всегда приводится к `https://`) |
 | `alias` | не используется |
-| `reqMinute` | `8` (задержка `parseDelay` = 7000 мс) |
+| `reqMinute` | `8` (задержка `parseDelay` = 7500 мс) |
 | Авторизация | обязательна: `cookie` и/или `login.u` / `login.p` |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | из скачанного `.torrent` |

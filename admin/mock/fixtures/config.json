@@ -71,7 +71,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Megapeer": {
   "host": "http://megapeer.vip",
@@ -99,7 +99,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Kinozal": {
   "host": "https://kinozal.guru",
@@ -107,13 +107,13 @@
   "cookie": null,
   "log": true,
   "useproxy": false,
-  "reqMinute": 8,
+  "reqMinute": 3,
   "topicFetchAttempts": 5,
   "login": {
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 20000
  },
  "NNMClub": {
   "host": "https://nnmclub.to",
@@ -127,7 +127,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Bitru": {
   "host": "https://bitru.org",
@@ -141,7 +141,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Toloka": {
   "host": "https://toloka.to",
@@ -155,7 +155,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Mazepa": {
   "host": "https://mazepa.to",
@@ -169,7 +169,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Rutracker": {
   "host": "https://rutracker.org",
@@ -183,7 +183,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Selezen": {
   "host": "https://use.selezen.club",
@@ -197,7 +197,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Lostfilm": {
   "host": "https://www.lostfilm.tv",
@@ -211,7 +211,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Animelayer": {
   "host": "https://animelayer.ru",
@@ -225,7 +225,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Anidub": {
   "host": "https://tr.anidub.com",
@@ -239,7 +239,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Anistar": {
   "host": "https://anistar.org",
@@ -253,7 +253,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Anibelka": {
   "host": "https://anibelka.com",
@@ -267,7 +267,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Aniliberty": {
   "host": "https://aniliberty.top",
@@ -281,7 +281,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Anifilm": {
   "host": "https://anifilm.pro",
@@ -295,7 +295,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Leproduction": {
   "host": "https://www.le-production.online",
@@ -309,7 +309,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Viruseproject": {
   "host": "https://viruseproject.tv",
@@ -323,7 +323,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Korsars": {
   "host": "https://korsars.pro",
@@ -337,7 +337,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Ultradox": {
   "host": "https://ultradox.vip",
@@ -351,7 +351,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Knaben": {
   "host": "https://api.knaben.org",
@@ -365,7 +365,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Baibako": {
   "host": "http://baibako.tv",
@@ -379,7 +379,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "Rudub": {
   "host": "https://r4.rudub.world",
@@ -393,7 +393,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "SubsPlease": {
   "host": "https://subsplease.org",
@@ -407,7 +407,7 @@
    "u": null,
    "p": null
   },
-  "parseDelay": 7000
+  "parseDelay": 7500
  },
  "flaresolverr": {
   "enable": false,

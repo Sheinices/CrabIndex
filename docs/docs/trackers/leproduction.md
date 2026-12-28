@@ -11,7 +11,7 @@ LE-Production (slug `leproduction`) - релиз-группа с аниме, д�
 | Блок в `init.yaml` | `Leproduction` |
 | `host` | `https://www.le-production.online` |
 | `alias` | не задан. Если задан, запросы идут на `alias` |
-| `reqMinute` | `8` → задержка `parseDelay` 7000 мс между страницами листинга |
+| `reqMinute` | `8` → задержка `parseDelay` 7500 мс между страницами листинга |
 | Авторизация | нет |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | со страницы релиза, иначе со страницы `index.php?do=download&id=…` |

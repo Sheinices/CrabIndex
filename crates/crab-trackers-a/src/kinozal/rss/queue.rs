@@ -19,7 +19,7 @@ use url::Url;
 
 use super::super::FRESH_INTERVAL;
 use super::feed::Release;
-use super::TRACKER_NAME;
+use super::{HashRun, TRACKER_NAME};
 
 const MAX_PENDING: usize = 4096;
 const PER_RUN: usize = 12;
@@ -43,8 +43,11 @@ impl Job {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Queue {
     pub pending: IndexMap<i32, Job>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<HashRun>,
 }
 
 #[derive(Default)]

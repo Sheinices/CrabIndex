@@ -29,7 +29,7 @@ curl -H "X-Dev-Key: YOUR_DEV_KEY" "https://crabindex.example.com/cron/rutor/pars
 | Маршрут | Как выполняется | Ответ |
 | --- | --- | --- |
 | `/cron/{tracker}/parse` | Синхронно, пока идёт обход. Один запуск на трекер: повторный вызов получает `work` | Текстовый лог (`{cat} - {page} / True`...), `ok` или `work`. Если трекер в `disable_trackers`, ответ `disabled` |
-| `/cron/{tracker}/UpdateTasksParse` | В фоне. Перестраивает карту страниц (`Data/temp/{tracker}_taskParse.json`) по живому пейджеру, лишние хвосты удаляет. Лимит 30 минут (у kinozal 2 часа) | Сразу `ok`, `work`, `paused` или `disabled` |
+| `/cron/{tracker}/UpdateTasksParse` | В фоне. Перестраивает карту страниц (`Data/temp/{tracker}_taskParse.json`) по живому пейджеру, лишние хвосты удаляет. Лимит 30 минут. Для Kinozal отводится два часа плюс время на интервалы между запросами | Сразу `ok`, `work`, `paused` или `disabled` |
 | `/cron/{tracker}/ParseAllTask` | В фоне. Обходит все страницы карты, которые ещё не пройдены в текущем цикле. Новый цикл начинается, только когда в старом не осталось страниц (pending = 0). Если прогресса нет 45 минут, задача прерывается | Сразу `ok`, `work`, `paused` или `disabled` |
 | `/cron/{tracker}/ParseLatest?pages=5` | Синхронно. Первые `pages` страниц каждого раздела карты. Не запускается одновременно с `ParseAllTask` и `UpdateTasksParse` | Список `{cat} - {page}`, `ok`, `work` или `paused` |
 

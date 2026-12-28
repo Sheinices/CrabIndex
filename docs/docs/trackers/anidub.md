@@ -11,7 +11,7 @@ AniDub (slug `anidub`, около 4 тысяч раздач) - трекер ан
 | Блок в `init.yaml` | `Anidub` |
 | `host` | `https://tr.anidub.com` |
 | `alias` | не используется |
-| `reqMinute` | `8` (задержка `parseDelay` = 7000 мс) |
+| `reqMinute` | `8` (задержка `parseDelay` = 7500 мс) |
 | Авторизация | не нужна |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | из `.torrent` (ссылка из листинга) или со страницы релиза |

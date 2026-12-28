@@ -13,7 +13,7 @@ AniStar (slug `anistar`) - аниме-трекер на движке DLE, кот
 | Блок в `init.yaml` | `Anistar` |
 | `host` | `https://anistar.org` |
 | `alias` | не задан (в `Data/example.yaml` - `https://v30.astar.bz`) |
-| `reqMinute` | `8` (задержка `parseDelay` = 7000 мс, пауза после каждого релиза) |
+| `reqMinute` | `8` (задержка `parseDelay` = 7500 мс, пауза после каждого релиза) |
 | Авторизация | не нужна, `cookie` необязателен |
 | Кодировка | Windows-1251 (перекодируется автоматически) |
 | Магнет-ссылки | из `.torrent` (`engine/gettorrent.php?id=…`) |

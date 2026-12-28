@@ -15,7 +15,7 @@ BaibaKo (slug `baibako`, около 5 тысяч раздач) - трекер с
 | Блок в `init.yaml` | `Baibako` |
 | `host` | `http://baibako.tv` |
 | `alias` | не используется |
-| `reqMinute` | `8` (задержка `parseDelay` = 7000 мс) |
+| `reqMinute` | `8` (задержка `parseDelay` = 7500 мс) |
 | Авторизация | обязательна: `cookie` или `login.u` / `login.p` |
 | Кодировка | Windows-1251 (перекодируется автоматически) |
 | Магнет-ссылки | из скачанного `.torrent` |

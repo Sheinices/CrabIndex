@@ -13,7 +13,7 @@ Toloka использует полный набор задач: частый `pa
 | Блок в `init.yaml` | `Toloka` |
 | `host` | `https://toloka.to` |
 | `alias` | не используется |
-| `reqMinute` | `8` → `parseDelay` 7000 мс (пауза между страницами `ParseAllTask` / `ParseLatest`) |
+| `reqMinute` | `8` → `parseDelay` 7500 мс (пауза между страницами `ParseAllTask` / `ParseLatest`) |
 | `useproxy` | не используется |
 | Авторизация | обязательна, пара `login.u` и `login.p` или действующий `cookie` |
 | Кодировка | UTF-8 |

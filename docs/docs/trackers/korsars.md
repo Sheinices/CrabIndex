@@ -13,7 +13,7 @@ Korsars (slug `korsars`) - трекер на движке phpBB с фильма�
 | Блок в `init.yaml` | `Korsars` |
 | `host` | `https://korsars.pro` |
 | `alias` | не задан. Запросы идут на `alias`, а ссылки в FileDB остаются на `host` |
-| `reqMinute` | `8` → задержка `parseDelay` 7000 мс |
+| `reqMinute` | `8` → задержка `parseDelay` 7500 мс |
 | Авторизация | `cookie` (`bb_data=…`) или `login.u` / `login.p` |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | из листинга раздела |

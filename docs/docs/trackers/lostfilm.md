@@ -13,7 +13,7 @@ LostFilm (slug `lostfilm`, около 18 тысяч раздач) - студия
 | Блок в `init.yaml` | `Lostfilm` |
 | `host` | `https://www.lostfilm.tv` |
 | `alias` | не используется |
-| `reqMinute` | `8` (задержка `parseDelay` = 7000 мс) |
+| `reqMinute` | `8` (задержка `parseDelay` = 7500 мс) |
 | Авторизация | обязательна, только `cookie` (логин/пароль не поддерживаются) |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | строятся из скачанных `.torrent` (1080p и 2160p) |

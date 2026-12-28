@@ -13,7 +13,7 @@ SubsPlease (slug `subsplease`) - релиз-группа аниме с публ�
 | Блок в `init.yaml` | `SubsPlease` |
 | `host` | `https://subsplease.org` |
 | `alias` | не задан |
-| `reqMinute` | `8` → `parseDelay` 7000 мс; в `Data/example.yaml` - `30` → 2000 мс |
+| `reqMinute` | `8` → `parseDelay` 7500 мс; в `Data/example.yaml` - `30` → 2000 мс |
 | Авторизация | не нужна |
 | Кодировка | JSON, UTF-8 |
 | Магнет-ссылки | прямо из API (только 1080p) |

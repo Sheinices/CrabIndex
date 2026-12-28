@@ -13,7 +13,7 @@ Ultradox (slug `ultradox`) - открытый трекер фильмов, се�
 | Блок в `init.yaml` | `Ultradox` |
 | `host` | `https://ultradox.vip` |
 | `alias` | не задан |
-| `reqMinute` | `8` → пауза `parseDelay` 7000 мс |
+| `reqMinute` | `8` → пауза `parseDelay` 7500 мс |
 | Авторизация | не нужна |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | со страницы раздачи (отдельный GET на каждую строку листинга) |

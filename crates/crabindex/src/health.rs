@@ -242,18 +242,22 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
         }
     }
 
+    let kinozal_quota = crab_trackers_a::kinozal::last_quota(&c.Kinozal.host)
+        .filter(|quota| quota.until > now)
+        .map(|quota| {
+            (
+                format!("суточный лимит в {} раздач", quota.limit),
+                quota.until,
+            )
+        });
+    let kinozal_http = crab_trackers_a::kinozal::last_http_refusal(&c.Kinozal.host)
+        .map(|(status, until)| (format!("HTTP {status}"), until));
+    let kinozal_refusal = kinozal_quota
+        .into_iter()
+        .chain(kinozal_http)
+        .max_by_key(|(_, until)| *until);
     let source_refusals = [
-        (
-            "kinozal",
-            crab_trackers_a::kinozal::last_quota(&c.Kinozal.host)
-                .filter(|quota| quota.until > now)
-                .map(|quota| {
-                    (
-                        format!("суточный лимит в {} раздач", quota.limit),
-                        quota.until,
-                    )
-                }),
-        ),
+        ("kinozal", kinozal_refusal),
         (
             "megapeer",
             crab_trackers_a::megapeer::last_refusal(&c.Megapeer.rq_host())
@@ -281,6 +285,7 @@ pub fn issues(c: &AppOptions) -> Vec<Issue> {
                 "tracker": slug,
                 "reason": reason,
                 "until": until.format("%Y-%m-%d %H:%M UTC").to_string(),
+                "untilUtc": until,
             }),
         ));
     }

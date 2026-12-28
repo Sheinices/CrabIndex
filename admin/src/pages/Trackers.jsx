@@ -113,15 +113,53 @@ function FillSparkline({ days, values, t }) {
   )
 }
 
+function hashWarning(queue, t) {
+  if (queue.httpStatus === 429 && queue.consecutive429 > 1) {
+    return t('tr_hash_rate', { count: formatNumber(queue.consecutive429) })
+  }
+  if (queue.httpStatus) return t('tr_hash_http', { code: queue.httpStatus })
+  if (queue.dailyLimit) return t('tr_hash_daily', { count: formatNumber(queue.dailyLimit) })
+  switch (queue.lastRun?.outcome) {
+    case 'rateLimited':
+      return t('tr_hash_last_rate')
+    case 'dailyLimit':
+      return t('tr_hash_last_daily')
+    case 'missing':
+      return t('tr_hash_missing')
+    case 'failed':
+      return t('tr_hash_failed')
+    default:
+      return null
+  }
+}
+
 function HashQueue({ queue }) {
   const t = useT()
   if (queue?.error) {
-    return <p className="mt-1 text-xs text-danger">{t('tr_hash_unreadable')}</p>
+    return <p className="mt-1 max-w-56 text-xs whitespace-normal text-danger">{t('tr_hash_unreadable')}</p>
   }
-  if (!(queue?.pending > 0)) return null
+  const run = queue.lastRun
+  const warning = hashWarning(queue, t)
+  if (!queue.pending && !run && !warning) return null
   return (
-    <div className="mt-1 space-y-0.5 text-xs text-muted tabular-nums">
-      <p>{t('tr_hash_pending', { count: formatNumber(queue.pending) })}</p>
+    <div className="mt-1.5 min-w-52 space-y-0.5 border-t border-border pt-1.5 text-xs text-muted tabular-nums">
+      <p className="font-medium text-fg">{t('tr_hash_pending', { count: formatNumber(queue.pending) })}</p>
+      {warning ? <p className="font-medium text-warn">{warning}</p> : null}
+      {run?.attempted > 0 ? (
+        <p className={run.outcome === 'saved' && !warning ? 'text-ok' : undefined}>
+          {t('tr_hash_saved', { saved: formatNumber(run.saved), attempted: formatNumber(run.attempted) })}
+        </p>
+      ) : null}
+      {run?.atUtc ? (
+        <time className="block" dateTime={run.atUtc}>
+          {t('tr_hash_attempt', { time: formatDate(run.atUtc) })}
+        </time>
+      ) : null}
+      {run?.lastSuccessUtc && run.outcome !== 'saved' ? (
+        <time className="block" dateTime={run.lastSuccessUtc}>
+          {t('tr_hash_success', { time: formatDate(run.lastSuccessUtc) })}
+        </time>
+      ) : null}
       {queue.retryAtUtc ? (
         <time className="block text-warn" dateTime={queue.retryAtUtc}>
           {t('job_paused_until', { time: formatDate(queue.retryAtUtc) })}
@@ -305,10 +343,10 @@ export function TrackersPage() {
                     </td>
                     <td className="text-sm whitespace-nowrap">
                       <StatusDot tone={tr.enabled === false ? 'muted' : 'ok'} label={tr.enabled === false ? t('tr_off') : t('tr_on')} />
+                      {tr.enabled !== false && tr.hashQueue ? <HashQueue queue={tr.hashQueue} /> : null}
                     </td>
                     <td className="text-sm">
                       <LoginCell tracker={tr} busy={busy === `${tr.slug}:login`} onCheck={() => checkLogin(tr)} />
-                      {tr.enabled !== false && tr.hashQueue ? <HashQueue queue={tr.hashQueue} /> : null}
                     </td>
                     <td>
                       {hasParseAll(tr.slug) && pa ? (

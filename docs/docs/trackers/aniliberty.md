@@ -11,7 +11,7 @@ AniLiberty (slug `aniliberty`) - аниме-релизы, около 5 тыся�
 | Блок в `init.yaml` | `Aniliberty` |
 | `host` | `https://aniliberty.top` |
 | `alias` | не используется: запросы всегда идут на `host` |
-| `reqMinute` | `8` → задержка `parseDelay` 7000 мс между страницами API |
+| `reqMinute` | `8` → задержка `parseDelay` 7500 мс между страницами API |
 | Авторизация | нет |
 | Кодировка | UTF-8 (JSON) |
 | Магнет-ссылки | из ответа API |

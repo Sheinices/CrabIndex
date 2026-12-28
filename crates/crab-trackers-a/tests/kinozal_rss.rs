@@ -28,6 +28,7 @@ const SECRET: &str = "uid=1; pass=private-cookie;";
 const LOGIN_FORM: &str = r#"<form action="/takelogin.php">
     <input name="username"><input name="password" type="password"></form>"#;
 const CHILD_PORT: &str = "CRABINDEX_TEST_KINOZAL_RSS_PORT";
+const PAUSE_FILE: &str = "Data/temp/kinozal-site-pause.json";
 
 #[derive(Default)]
 struct Site {
@@ -208,6 +209,66 @@ fn queue_status() -> Option<kinozal::HashQueueStatus> {
     kinozal::hash_queue_status(&crab_core::conf().Kinozal).unwrap()
 }
 
+async fn run_hash_attempt(host: &str, phase: &str) {
+    let before = Utc::now();
+    if phase == "hash-idle" {
+        let (code, until) = kinozal::last_http_refusal(host).unwrap();
+        assert_eq!(code, 429);
+        assert!(until < before);
+        let previous = serde_json::to_value(queue_status()).unwrap();
+        assert!(kinozal::parse(0).await.contains("attempted=0"));
+        assert_eq!(serde_json::to_value(queue_status()).unwrap(), previous);
+        assert!(kinozal::Starter.archive_retry_at().is_none());
+        return;
+    }
+    let response = kinozal::parse(0).await;
+    let status = serde_json::to_value(queue_status()).unwrap();
+    let run = &status["lastRun"];
+    let public = status.to_string();
+    for private in ["private-", "http://", "Movie", "details.php", "magnet:"] {
+        assert!(!public.contains(private), "{public}");
+    }
+    assert_eq!(parse_status::snapshot()["kinozal"].consecutive_failures, 0);
+    if phase == "hash-recovered" {
+        assert!(response.contains("saved=1"), "{response}");
+        assert_eq!(run["outcome"], "saved");
+        assert_eq!(status["pending"], 0);
+        assert!(status["retryAtUtc"].is_null());
+        assert!(kinozal::last_http_refusal(host).is_none());
+        assert!(kinozal::Starter.archive_retry_at().is_none());
+        return;
+    }
+    let (streak, minutes, saved) = match phase {
+        "hash-first" => (1, 15, 0),
+        "hash-repeat" => (2, 30, 0),
+        // The newest release succeeds before an older request gets 429.
+        "hash-partial" => (1, 15, 1),
+        _ => panic!("invalid phase"),
+    };
+    assert!(
+        response.contains("details unavailable: HTTP 429"),
+        "{response}"
+    );
+    assert_eq!(status["pending"], 1);
+    assert_eq!(status["httpStatus"], 429);
+    assert_eq!(status["consecutive429"], streak);
+    assert_eq!(run["outcome"], "rateLimited");
+    assert_eq!(run["attempted"], 1 + saved);
+    assert_eq!(run["saved"], saved);
+    assert_eq!(run["lastSuccessUtc"].is_string(), saved > 0);
+    let (code, until) = kinozal::last_http_refusal(host).unwrap();
+    assert_eq!(code, 429);
+    assert!(until >= before + TimeDelta::minutes(minutes));
+    assert!(until <= Utc::now() + TimeDelta::minutes(minutes));
+    assert_eq!(queue_status().unwrap().retry_at_utc, Some(until));
+    assert_eq!(cf::retry_at(host), Some(until));
+    assert_eq!(pending()["2001"]["failures"], 0);
+    assert!(kinozal::parse(0).await.starts_with("paused"));
+    assert_eq!(kinozal::parse_all_task(), "paused");
+    assert_eq!(serde_json::to_value(queue_status()).unwrap(), status);
+    assert!(kinozal::last_http_refusal("https://another.test").is_none());
+}
+
 fn saved(id: i32) -> TorrentDetails {
     let key = fdb::id_index::lookup("kinozal", id).unwrap();
     fdb::read_shard(&fdb::path_db(&key))
@@ -221,6 +282,11 @@ async fn child_process(port: u16) {
     let host = format!("http://127.0.0.1:{port}");
     let mut config = options(&host);
     let phase = std::env::var("CRABINDEX_TEST_KINOZAL_PHASE").unwrap();
+    if phase.starts_with("hash-") {
+        set_current(config);
+        run_hash_attempt(&host, &phase).await;
+        return;
+    }
     if phase == "ready-backlog" {
         set_current(config.clone());
         let deadline = kinozal::Starter.archive_retry_at().unwrap();
@@ -246,6 +312,10 @@ async fn child_process(port: u16) {
         let status = queue_status().unwrap();
         assert_eq!(status.pending, 3);
         assert_eq!(status.retry_at_utc, cf::retry_at(&host));
+        let public = serde_json::to_value(status).unwrap();
+        assert_eq!(public["httpStatus"], 429);
+        assert_eq!(public["consecutive429"], 1);
+        assert_eq!(public["lastRun"]["outcome"], "dailyLimit");
         return;
     }
     config.flaresolverr.enable = true;
@@ -511,9 +581,17 @@ async fn check_missing_and_refusals(site: &Site, host: &str) {
     let status = queue_status().unwrap();
     assert_eq!(status.pending, 1);
     assert!(status.retry_at_utc.unwrap() > Utc::now() + TimeDelta::minutes(14));
+    let run = serde_json::to_value(status).unwrap()["lastRun"].clone();
+    assert_eq!(run["outcome"], "missing");
+    assert_eq!(run["attempted"], 2);
+    assert_eq!(run["saved"], 1);
     assert!(kinozal::Starter.archive_retry_at().is_none());
     kinozal::parse(0).await;
     site.took(&["rss"]);
+    assert_eq!(
+        serde_json::to_value(queue_status()).unwrap()["lastRun"],
+        run
+    );
 
     site.publish(host, &[105, 106], 13);
     site.replies
@@ -595,6 +673,9 @@ async fn check_limits(site: &Site, host: &str) {
         status.retry_at_utc,
         Some(kinozal::last_quota(host).unwrap().until)
     );
+    let status = serde_json::to_value(status).unwrap();
+    assert_eq!(status["dailyLimit"], 100);
+    assert_eq!(status["lastRun"]["outcome"], "dailyLimit");
     site.publish(host, &[109], 15);
     let response = kinozal::parse(0).await;
     assert!(response.starts_with("paused"), "{response}");
@@ -609,6 +690,51 @@ async fn check_limits(site: &Site, host: &str) {
     assert!(kinozal::parse(1).await.starts_with("paused"));
     site.took(&[]);
     assert_eq!(pending().as_object().unwrap().len(), 3);
+}
+
+async fn check_hash_backoff(site: &Site, host: &str, port: u16) {
+    // Use a clean queue. Only the clock in the loopback fixture advances.
+    let previous = std::env::current_dir().unwrap();
+    fs::create_dir("backoff").unwrap();
+    std::env::set_current_dir("backoff").unwrap();
+    *site.status.lock() = StatusCode::OK;
+    site.publish(host, &[2001], 14);
+    site.replies.lock().insert(
+        2001,
+        (StatusCode::TOO_MANY_REQUESTS, "private-response".into()),
+    );
+    launch_parser(port, "hash-first").await;
+    site.took(&["rss", "2001"]);
+    for phase in ["hash-repeat", "hash-partial", "hash-recovered"] {
+        let mut pause: Value = serde_json::from_slice(&fs::read(PAUSE_FILE).unwrap()).unwrap();
+        pause["until"] = (Utc::now() - TimeDelta::minutes(1)).to_rfc3339().into();
+        fs::write(PAUSE_FILE, serde_json::to_vec(&pause).unwrap()).unwrap();
+        if phase == "hash-repeat" {
+            // A successful public feed with only deferred jobs must not
+            // reset the authenticated rate limit or overwrite the last run.
+            let path = queue_path();
+            let ready = fs::read(&path).unwrap();
+            let mut deferred: Value = serde_json::from_slice(&ready).unwrap();
+            deferred["pending"]["2001"]["nextTry"] =
+                (Utc::now() + TimeDelta::hours(1)).to_rfc3339().into();
+            fs::write(&path, serde_json::to_vec(&deferred).unwrap()).unwrap();
+            launch_parser(port, "hash-idle").await;
+            site.took(&["rss"]);
+            fs::write(path, ready).unwrap();
+        } else if phase == "hash-partial" {
+            site.publish(host, &[2002], 15);
+        } else if phase == "hash-recovered" {
+            site.replies.lock().clear();
+            site.publish(host, &[2001], 14);
+        }
+        launch_parser(port, phase).await;
+        if phase == "hash-partial" {
+            site.took(&["rss", "2002", "2001"]);
+        } else {
+            site.took(&["rss", "2001"]);
+        }
+    }
+    std::env::set_current_dir(previous).unwrap();
 }
 
 #[tokio::test]
@@ -650,7 +776,11 @@ async fn rss_queue_recovers_after_restart() {
     assert!(login_status::get("kinozal").unwrap().ok);
     site.took(&["rss", "103", "102", "101"]);
     assert!(pending().as_object().unwrap().is_empty());
-    assert!(queue_status().is_none());
+    let status = serde_json::to_value(queue_status()).unwrap();
+    assert_eq!(status["pending"], 0);
+    assert_eq!(status["lastRun"]["outcome"], "saved");
+    assert_eq!(status["lastRun"]["saved"], 3);
+    assert!(status["lastRun"]["lastSuccessUtc"].is_string());
     assert!(fs::metadata("Data/masterDb.bz").unwrap().len() > 0);
     check_revisions(&site, &host).await;
     check_storage_recovery(&site, &host).await;
@@ -670,10 +800,11 @@ async fn rss_queue_recovers_after_restart() {
     site.took(&["html", "html", "rss", "html"]);
     *site.status.lock() = StatusCode::OK;
     check_limits(&site, &host).await;
-    let pause = fs::read_to_string("Data/temp/kinozal-site-pause.json").unwrap();
+    let pause = fs::read_to_string(PAUSE_FILE).unwrap();
     assert!(!pause.contains(SECRET) && !pause.contains("private-feed"));
     launch_parser(address.port(), "site-pause").await;
     site.took(&[]);
+    check_hash_backoff(&site, &host, address.port()).await;
 
     server.abort();
     std::env::set_current_dir(original).unwrap();

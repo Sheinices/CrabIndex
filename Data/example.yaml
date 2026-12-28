@@ -198,7 +198,7 @@ Rutor:
   alias: "" # e.g. http://rutor....onion
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 Megapeer:
@@ -214,7 +214,7 @@ TorrentBy:
   alias: "" # e.g. https://torrentby.workers.dev
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 Kinozal:
@@ -222,8 +222,8 @@ Kinozal:
   host: https://kinozal.guru
   # Both sites use /rss.xml automatically. Set feedUrl: "" for HTML.
   useproxy: false
-  reqMinute: 8
-  parseDelay: 7000
+  reqMinute: 3
+  parseDelay: 20000
   log: true
   # Static session cookie (optional). If set, login.u/p are not required.
   # cookie: "uid=12345678; pass=XXXXXXXX;"
@@ -236,7 +236,7 @@ NNMClub:
   alias: "" # e.g. http://nnmclub....onion
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 # BitRu official API.
@@ -253,7 +253,7 @@ Toloka:
   host: https://toloka.to
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   login:
     u: ""
@@ -263,7 +263,7 @@ Mazepa:
   host: https://mazepa.to
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   login:
     u: ""
@@ -284,7 +284,7 @@ Selezen:
   cookie: null
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   login:
     u: ""
@@ -294,7 +294,7 @@ Animelayer:
   host: https://animelayer.ru
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   cookie: "" # Статический cookie (если указан, используется вместо логина)
   login: # Альтернатива cookie: логин и пароль (предпочтительно)
@@ -305,7 +305,7 @@ Anidub:
   host: https://tr.anidub.com
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 Anistar:
@@ -313,7 +313,7 @@ Anistar:
   alias: https://v30.astar.bz
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   # alias = live mirror for fetch; host = canonical FDB urls. Cookie optional on v30.
   cookie: ""
@@ -323,21 +323,21 @@ Anibelka:
   host: https://anibelka.com
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 Aniliberty:
   host: https://aniliberty.top
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 Anifilm:
   host: https://anifilm.pro
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   # Static session cookie (optional). If set, login.u/p are not required.
   cookie: "" # пример: "XSRF-TOKEN=example_xsrf; anifilm_session=example_session"
@@ -348,14 +348,14 @@ Leproduction:
   host: https://www.le-production.online
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 Viruseproject:
   host: https://viruseproject.tv
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 # Referer must look like google/yandex search (own origin → 503).
@@ -363,7 +363,7 @@ Ultradox:
   host: https://ultradox.vip
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 Korsars:
@@ -371,7 +371,7 @@ Korsars:
   alias: "" # optional mirror; FDB urls stay on host, requests use rqHost
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   # Static bb_data cookie (optional). If set, login.u/p are not required.
   cookie: "" # пример: "bb_data=1-exampleUserId-exampleHash-exampleIp-exampleUaHash"
@@ -388,7 +388,7 @@ Baibako:
   host: http://baibako.tv
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   cookie: "" # пример: "PHPSESSID=your_session_id; uid=your_user_id; pass=your_pass_hash"
   login:
@@ -401,7 +401,7 @@ Rudub:
   alias: ""
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
   cookie: "" # пример: "PHPSESSID=your_session_id; uid=your_user_id; pass=your_pass_hash"
   login:
@@ -412,7 +412,7 @@ SubsPlease:
   host: https://subsplease.org
   useproxy: false
   reqMinute: 30
-  parseDelay: 1000
+  parseDelay: 2000
   log: true
 
 Lostfilm:
@@ -420,7 +420,7 @@ Lostfilm:
   cookie: "" # пример: "lf_loyal_person=0; lf_session=test_session_value; lf_udv=test_udv_value; PHPSESSID=test_phpsessid_value"
   useproxy: false
   reqMinute: 8
-  parseDelay: 7000
+  parseDelay: 7500
   log: true
 
 proxy:

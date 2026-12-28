@@ -11,7 +11,7 @@ Selezen (slug `selezen`) - релиз-группа с сайтом на DLE, о�
 | Блок в `init.yaml` | `Selezen` |
 | `host` | `https://use.selezen.club` (по умолчанию в коде); в `Data/example.yaml` указан `https://open.selezen.org` |
 | `alias` | не используется |
-| `reqMinute` | `8` → `parseDelay` 7000 мс (пауза между страницами списка) |
+| `reqMinute` | `8` → `parseDelay` 7500 мс (пауза между страницами списка) |
 | `useproxy` | `false` (поддерживается) |
 | Авторизация | обязательна: `login.u` / `login.p` или `cookie` (с `cookie` `login.u` всё равно нужен, см. ниже) |
 | Кодировка | UTF-8 |

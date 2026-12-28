@@ -8,6 +8,25 @@ import { formatDate } from "../../lib/format.js";
 import { HealthCard, SyncCheckRow } from "../Overview.jsx";
 
 describe("HealthCard", () => {
+  it("shows the local end of a Kinozal HTTP pause and links to the tracker queue", () => {
+    const untilUtc = "2026-12-27T19:53:21Z";
+    const issue = {
+      id: "parser_source_refused",
+      key: "kinozal",
+      severity: "warn",
+      link: "/trackers",
+      params: { tracker: "kinozal", reason: "HTTP 429", untilUtc },
+    };
+    render(
+      <MemoryRouter>
+        <HealthCard issues={[issue]} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("kinozal вернул HTTP 429")).toBeInTheDocument();
+    expect(screen.getByText(/Очередь сохранена/)).toHaveTextContent(formatDate(untilUtc));
+    expect(screen.getByRole("link", { name: "Открыть" })).toHaveAttribute("href", "/trackers");
+  });
+
   it("links a pending Kinozal login to the Cloudflare panel", () => {
     const issue = {
       id: "login_verification",

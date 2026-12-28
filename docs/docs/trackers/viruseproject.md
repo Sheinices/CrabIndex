@@ -11,7 +11,7 @@ ViruseProject (slug `viruseproject`) - релиз-группа с озвучко
 | Блок в `init.yaml` | `Viruseproject` |
 | `host` | `https://viruseproject.tv` |
 | `alias` | не задан. Если задан, запросы идут на `alias` |
-| `reqMinute` | `8` → задержка `parseDelay` 7000 мс между страницами листинга |
+| `reqMinute` | `8` → задержка `parseDelay` 7500 мс между страницами листинга |
 | Авторизация | нет |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | из `.torrent` со страницы релиза |

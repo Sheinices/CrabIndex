@@ -13,7 +13,7 @@ AniFilm (slug `anifilm`) - аниме-трекер. CrabIndex обходит в�
 | Блок в `init.yaml` | `Anifilm` |
 | `host` | `https://anifilm.pro` |
 | `alias` | не задан. Если задан, запросы и ссылки в FileDB строятся от `alias` |
-| `reqMinute` | `8` → задержка `parseDelay` 7000 мс между страницами листинга |
+| `reqMinute` | `8` → задержка `parseDelay` 7500 мс между страницами листинга |
 | Авторизация | `cookie` или `login.u` / `login.p` |
 | Кодировка | UTF-8 |
 | Магнет-ссылки | из `.torrent` со страницы релиза |

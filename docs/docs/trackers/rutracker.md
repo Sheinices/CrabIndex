@@ -14,7 +14,7 @@
 | `host` | `https://rutracker.org` |
 | `feedUrl` | Для `rutracker.org` автоматически используется `https://feed.rutracker.cc/atom/f`. Для другого хоста можно задать каталог совместимых лент. Явное значение `""` включает HTML для часового парсинга |
 | `alias` | не задан (запросы идут на `host`) |
-| `reqMinute` | `8` → задержка `parseDelay` 7000 мс; в `example.yaml` - `30` (2000 мс) |
+| `reqMinute` | `8` → задержка `parseDelay` 7500 мс; в `example.yaml` - `30` (2000 мс) |
 | `topicFetchAttempts` | До `5` попыток на тему в HTML-режиме `parse` и в `ParseLatest` (`<= 0` → 1). Для `ParseAllTask` одна попытка за проход страницы |
 | `useproxy` | `false` |
 | Авторизация | не нужна |
