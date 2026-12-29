@@ -47,6 +47,22 @@ fn load(id: i32) -> TorrentDetails {
     fdb::read_shard(&fdb::path_db(&key(id))).unwrap()[&topic(id)].clone()
 }
 
+fn other_bucket(id: i32, hash: i32, size: i64) -> String {
+    let url = format!("https://example.test/torrent/{id}/another-name");
+    let mut row = TorrentDetails::new("rutor", &["movie"], &url, "Another title");
+    row.magnet = format!("magnet:?xt=urn:btih:{hash:040X}");
+    row.size = size as f64;
+    row.sizeName = format!("{size} B");
+    row.sid = 100;
+    row.pir = 200;
+    let mut shard = fdb::ShardMap::new();
+    shard.insert(url, row);
+    let key = format!("another{id}:another{id}");
+    fdb::write_gz_json(&fdb::path_db(&key), &shard);
+    fdb::set_shard(&key, Utc::now());
+    key
+}
+
 fn tickets() -> Vec<i32> {
     let q: serde_json::Value = serde_json::from_slice(&fs::read(QUEUE).unwrap()).unwrap();
     let mut ids: Vec<_> = q["items"]
@@ -146,6 +162,40 @@ async fn local_recovery_works_during_outages_and_requires_a_durable_exact_revisi
         (recovered.size, recovered.sizeName.as_str()),
         (2345.0, "2345 B")
     );
+
+    // The ordinary ID scan can also find copies with unrelated titles.
+    // An ambiguous match, or a source revised after the scan, must not win.
+    other_bucket(111, 11, 8096);
+    other_bucket(112, 12, 256);
+    let revised = other_bucket(114, 14, 2048);
+    other_bucket(116, 16, 8000);
+    other_bucket(216, 16, 9000);
+    let settings = &crab_core::conf().Rutracker;
+    assert_eq!(rutracker::sizes_pending(settings), 6);
+    let mut changed = settings.clone();
+    changed.alias = Some("https://different.test".into());
+    assert_eq!(rutracker::sizes_pending(&changed), 0);
+    let mut backfill = SizeBackfill::for_queue(settings);
+    let (_, duplicates) = fdb::id_index::build_with(|id, row| backfill.observe(id, row));
+    backfill.publish(&duplicates);
+    fdb::open_write(&revised).unwrap().modify(|rows| {
+        rows.values_mut().next().unwrap().magnet = magnet(9999);
+        true
+    });
+    let blocked = format!("{}.tmp", fdb::path_db(&key(11)));
+    fs::create_dir(&blocked).unwrap();
+    assert!(rutracker::parse(0, None, 0).await.contains("False"));
+    assert_eq!(load(11).size, 0.0);
+    fs::remove_dir(&blocked).unwrap();
+    assert!(rutracker::parse(0, None, 0).await.contains("False"));
+    let row = load(11);
+    assert_eq!((row.size, row.sizeName.as_str()), (8096.0, "8096 B"));
+    assert_eq!((row.sid, row.pir), (3, 2));
+    assert_eq!(row.url, topic(11));
+    for id in [12, 14, 15, 16, 17] {
+        assert_eq!(load(id).size, 0.0);
+    }
+    assert_eq!(tickets(), [12, 14, 15, 16, 17]);
     server.abort();
     std::env::set_current_dir(original).unwrap();
     fs::remove_dir_all(dir).unwrap();

@@ -165,20 +165,36 @@ pub fn parse_episode_label(info: &str) -> (String, String) {
     ("Серия 1".into(), "1".into())
 }
 
-/// Keep the request on the configured host. Preserve any extra query parameters
-/// the source requires, but never borrow the following episode's download link.
+/// Stop at the matching closing div. The next episode is already an upper
+/// bound if the site returned a truncated block.
+fn episode_body(contents: &str) -> &str {
+    let mut depth = 1;
+    for tag in rx::re(r"(?i)</?div\b[^>]*>").find_iter(contents).flatten() {
+        if tag.as_str().starts_with("</") {
+            depth -= 1;
+            if depth == 0 {
+                return &contents[..tag.start()];
+            }
+        } else if !tag.as_str().ends_with("/>") {
+            depth += 1;
+        }
+    }
+    contents
+}
+
+/// Keep the request on the configured host. Preserve query parameters only
+/// for a link with exactly one matching episode ID.
 fn download_path(block: &str, id: &str) -> String {
-    let href = rx::group_i(
-        block,
-        r#"\bhref\s*=\s*["']([^"']*?gettorrent\.php\?[^"']+)["']"#,
-        1,
-    );
-    let href = html_decode(&href);
-    if let Ok(url) = url::Url::parse("https://anistar.org/").and_then(|base| base.join(&href)) {
+    let links = rx::re_i(r#"\bhref\s*=\s*["']([^"']*?gettorrent\.php\?[^"']+)["']"#);
+    let base = url::Url::parse("https://anistar.org/").expect("valid base URL");
+    for link in links.captures_iter(block).flatten() {
+        let Ok(url) = base.join(&html_decode(&link[1])) else {
+            continue;
+        };
+        let mut ids = url.query_pairs().filter(|(key, _)| key == "id");
         if url.path() == "/engine/gettorrent.php"
-            && url
-                .query_pairs()
-                .any(|(key, value)| key == "id" && value == id)
+            && ids.next().is_some_and(|(_, value)| value == id)
+            && ids.next().is_none()
         {
             return url[url::Position::BeforePath..url::Position::AfterQuery].to_owned();
         }
@@ -222,18 +238,17 @@ pub fn parse_detail_torrents(
             .peek()
             .and_then(|next| next.get(0))
             .map_or(post_html.len(), |next| next.start());
-        let block = &post_html[whole.start()..end];
-        let around: String = block.chars().take(4000).collect();
+        let block = episode_body(&post_html[whole.end()..end]);
 
         let mut ep = ("Серия 1".to_string(), "1".to_string());
-        let info = rx::groups(&around, INFO_D1_RE);
+        let info = rx::groups(block, INFO_D1_RE);
         if !info[0].is_empty() {
             ep = parse_episode_label(&html_decode(&info[1]));
         }
 
         let mut create_time = time::now();
         let mut relased = create_time.year();
-        let d = rx::groups(&around, DATE_RE);
+        let d = rx::groups(block, DATE_RE);
         if !d[0].is_empty() {
             if let (Ok(day), Ok(month), Ok(year)) = (
                 d[1].parse::<u32>(),
@@ -251,13 +266,13 @@ pub fn parse_detail_torrents(
             }
         }
 
-        let sid = rx::group(&around, SID_RE, 1).parse().unwrap_or(0);
-        let pir = rx::group(&around, PIR_RE, 1).parse().unwrap_or(0);
+        let sid = rx::group(block, SID_RE, 1).parse().unwrap_or(0);
+        let pir = rx::group(block, PIR_RE, 1).parse().unwrap_or(0);
 
         torrents.push(AnistarDetails {
             t: TorrentDetails {
                 trackerName: TRACKER.into(),
-                magnet: crab_core::util::embedded_magnet(&around).unwrap_or_default(),
+                magnet: crab_core::util::embedded_magnet(block).unwrap_or_default(),
                 types: types.iter().map(|s| s.to_string()).collect(),
                 url: format!("{post_url}?e={}&id={tid}", ep.1),
                 title: format!("{title_base} — {}", ep.0),
@@ -273,7 +288,7 @@ pub fn parse_detail_torrents(
                 relased,
                 ..Default::default()
             },
-            download_path: download_path(&around, &tid),
+            download_path: download_path(block, &tid),
             download_id: tid,
         });
     }

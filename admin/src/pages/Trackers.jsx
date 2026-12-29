@@ -133,6 +133,36 @@ function hashWarning(queue, t) {
   }
 }
 
+function PauseUntil({ date }) {
+  const t = useT()
+  if (!date) return null
+  return (
+    <time className="block text-xs text-warn tabular-nums" dateTime={date}>
+      {t('job_paused_until', { time: formatDate(date) })}
+    </time>
+  )
+}
+
+function SourceRefusal({ refusal }) {
+  const t = useT()
+  const labels = {
+    listing: 'tr_refusal_listing',
+    detail: 'tr_refusal_detail',
+    download: 'tr_refusal_download',
+  }
+  const label = labels[refusal.stage]
+  if (!label) return null
+  return (
+    <div className="mt-1.5 space-y-0.5 text-xs text-muted tabular-nums">
+      <p className="font-medium text-warn">{t(label, { code: refusal.httpStatus })}</p>
+      <time className="block" dateTime={refusal.atUtc}>
+        {t('tr_refusal_time', { time: formatDate(refusal.atUtc) })}
+      </time>
+      <PauseUntil date={refusal.retryAtUtc} />
+    </div>
+  )
+}
+
 function HashQueue({ queue }) {
   const t = useT()
   if (queue?.error) {
@@ -140,10 +170,11 @@ function HashQueue({ queue }) {
   }
   const run = queue.lastRun
   const warning = hashWarning(queue, t)
+  const label = queue.source === 'html' ? 'tr_hash_pending_html' : 'tr_hash_pending'
   if (!queue.pending && !run && !warning) return null
   return (
     <div className="mt-1.5 min-w-52 space-y-0.5 border-t border-border pt-1.5 text-xs text-muted tabular-nums">
-      <p className="font-medium text-fg">{t('tr_hash_pending', { count: formatNumber(queue.pending) })}</p>
+      <p className="font-medium text-fg">{t(label, { count: formatNumber(queue.pending) })}</p>
       {warning ? <p className="font-medium text-warn">{warning}</p> : null}
       {run?.attempted > 0 ? (
         <p className={run.outcome === 'saved' && !warning ? 'text-ok' : undefined}>
@@ -160,11 +191,7 @@ function HashQueue({ queue }) {
           {t('tr_hash_success', { time: formatDate(run.lastSuccessUtc) })}
         </time>
       ) : null}
-      {queue.retryAtUtc ? (
-        <time className="block text-warn" dateTime={queue.retryAtUtc}>
-          {t('job_paused_until', { time: formatDate(queue.retryAtUtc) })}
-        </time>
-      ) : null}
+      <PauseUntil date={queue.retryAtUtc} />
     </div>
   )
 }
@@ -344,6 +371,12 @@ export function TrackersPage() {
                     <td className="text-sm whitespace-nowrap">
                       <StatusDot tone={tr.enabled === false ? 'muted' : 'ok'} label={tr.enabled === false ? t('tr_off') : t('tr_on')} />
                       {tr.enabled !== false && tr.hashQueue ? <HashQueue queue={tr.hashQueue} /> : null}
+                      {tr.enabled !== false && tr.sourceRefusal ? <SourceRefusal refusal={tr.sourceRefusal} /> : null}
+                      {tr.enabled !== false && tr.sizesPending > 0 ? (
+                        <p className="mt-1 text-xs text-muted tabular-nums">
+                          {t('tr_sizes_pending', { count: formatNumber(tr.sizesPending) })}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="text-sm">
                       <LoginCell tracker={tr} busy={busy === `${tr.slug}:login`} onCheck={() => checkLogin(tr)} />
@@ -356,6 +389,9 @@ export function TrackersPage() {
                             {pa.running ? t('tr_running_prefix') : ''}
                             {t('tr_remaining', { pending: formatNumber(pa.pending), total: formatNumber(pa.mapCount) })}
                           </p>
+                          {tr.enabled !== false && !pa.running && pa.retryAtUtc !== tr.hashQueue?.retryAtUtc ? (
+                            <PauseUntil date={pa.retryAtUtc} />
+                          ) : null}
                         </div>
                       ) : (
                         <span className="text-xs text-muted">-</span>

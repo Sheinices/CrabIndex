@@ -2,7 +2,7 @@
 // Copyright (c) 2026 CrabIndex contributors
 
 //! The fresh parse lock is the single writer. Reload the checkpoint on each
-//! run so an interrupted request cannot lose a release that has left the feed.
+//! run so an interrupted request cannot lose a release that has left page zero.
 
 use anyhow::{ensure, Context};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -17,24 +17,76 @@ use std::cmp::Reverse;
 use std::io::ErrorKind;
 use url::Url;
 
-use super::super::FRESH_INTERVAL;
+use super::super::{parser, ALL_CATEGORIES, FRESH_INTERVAL};
 use super::feed::Release;
 use super::{HashRun, TRACKER_NAME};
 
 const MAX_PENDING: usize = 4096;
 const PER_RUN: usize = 12;
 
+/// Only fields supplied by the listing. Rebuild URLs from the active origin.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HtmlFields {
+    size_name: String,
+    sid: i32,
+    pir: i32,
+    mixed: bool,
+}
+
+impl HtmlFields {
+    fn valid(&self) -> bool {
+        !self.size_name.is_empty() && self.size_name.len() <= 128 && self.sid >= 0 && self.pir >= 0
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Job {
     #[serde(flatten)]
     pub release: Release,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    html: Option<HtmlFields>,
     revision: bool,
     failures: u8,
     next_try: DateTime<Utc>,
 }
 
 impl Job {
+    pub fn row(&self, host: &str, id: i32) -> Option<TorrentDetails> {
+        let mut row = self.release.row(host, id)?;
+        if let Some(html) = &self.html {
+            row.sizeName.clone_from(&html.size_name);
+            row.sid = html.sid;
+            row.pir = html.pir;
+        }
+        Some(row)
+    }
+
+    pub fn listing_category(&self) -> &str {
+        if self.html.as_ref().is_some_and(|html| html.mixed) {
+            ALL_CATEGORIES
+        } else {
+            &self.release.category
+        }
+    }
+
+    pub fn current(&self, id: i32, row: &TorrentDetails) -> bool {
+        lookup(id, &self.release, row) == Cached::Current
+    }
+
+    pub fn save(&self, row: TorrentDetails) -> bool {
+        if self.html.is_none() {
+            return fdb::upsert_partial(row, merge);
+        }
+        fdb::upsert_partial(row, |row, old| {
+            // A complete HTML listing has fresh size and peer counts.
+            if old.ffprobe.is_some() && magnet_xt_hash(&row.magnet) == magnet_xt_hash(&old.magnet) {
+                row.ffprobe.clone_from(&old.ffprobe);
+            }
+        })
+    }
+
     pub fn defer(&mut self, now: DateTime<Utc>) {
         let minutes = (15 << self.failures.min(7)).min(1440);
         self.next_try = now + TimeDelta::minutes(minutes);
@@ -58,9 +110,9 @@ pub(super) struct Added {
     pub invalid: usize,
 }
 
-pub(super) fn path(feed: &Url) -> String {
+pub(super) fn path(site: &Url) -> String {
     // IDs belong to the site, not a particular account or feed query.
-    let key = cycle::compute_fingerprint(&[feed.origin().ascii_serialization()]);
+    let key = cycle::compute_fingerprint(&[site.origin().ascii_serialization()]);
     format!("Data/temp/kinozal_hashQueue-{key}.json")
 }
 
@@ -73,8 +125,8 @@ struct Backlog {
 
 static BACKLOG: Mutex<Option<Backlog>> = Mutex::new(None);
 
-pub(super) fn archive_retry_at(feed: &Url) -> Option<DateTime<Utc>> {
-    let path = path(feed);
+pub(super) fn archive_retry_at(site: &Url) -> Option<DateTime<Utc>> {
+    let path = path(site);
     let mut backlog = BACKLOG.lock();
     if backlog.as_ref().is_none_or(|state| state.path != path) {
         let queue = Queue::load(&path).unwrap_or_default();
@@ -88,23 +140,22 @@ impl Queue {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error).context("could not read RSS hash queue"),
+            Err(error) => return Err(error).context("could not read Kinozal hash queue"),
         };
         let queue: Self = serde_json::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("invalid RSS hash queue"))?;
+            .map_err(|_| anyhow::anyhow!("invalid Kinozal hash queue"))?;
         ensure!(
             queue.pending.len() <= MAX_PENDING
-                && queue
-                    .pending
-                    .iter()
-                    .all(|(&id, job)| id > 0 && job.release.valid()),
-            "invalid RSS hash queue entries"
+                && queue.pending.iter().all(|(&id, job)| {
+                    id > 0 && job.release.valid() && job.html.as_ref().is_none_or(HtmlFields::valid)
+                }),
+            "invalid Kinozal hash queue entries"
         );
         Ok(queue)
     }
 
     pub fn save(&self, path: &str) -> anyhow::Result<()> {
-        cycle::write_json_atomic(path, self).context("could not save RSS hash queue")?;
+        cycle::write_json_atomic(path, self).context("could not save Kinozal hash queue")?;
         *BACKLOG.lock() = Some(self.backlog(path.to_owned(), Utc::now()));
         Ok(())
     }
@@ -154,6 +205,7 @@ impl Queue {
                 id,
                 Job {
                     release,
+                    html: None,
                     revision: existing == Cached::Revision,
                     failures: 0,
                     next_try: now,
@@ -162,6 +214,64 @@ impl Queue {
             added.queued += 1;
         }
         added
+    }
+
+    pub fn add_html(
+        &mut self,
+        id: i32,
+        item: parser::ListingRow,
+        mixed: bool,
+        revision: bool,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let row = item.row;
+        let release = Release {
+            category: item.category.to_owned(),
+            title: row.title,
+            published: row.createTime,
+        };
+        ensure!(id > 0 && release.valid(), "invalid HTML hash job");
+        let html = HtmlFields {
+            size_name: row.sizeName,
+            sid: row.sid,
+            pir: row.pir,
+            mixed,
+        };
+        ensure!(html.valid(), "invalid HTML listing metadata");
+        if let Some(job) = self.pending.get_mut(&id) {
+            let old = &job.release;
+            if old.published - release.published >= TimeDelta::minutes(1) {
+                return Ok(());
+            }
+            if covers(&release, &old.title, old.published)
+                && old.title == release.title
+                && job
+                    .html
+                    .as_ref()
+                    .is_none_or(|prev| prev.size_name == html.size_name)
+            {
+                // Refresh peers without turning a repeated listing into an
+                // immediate retry. A size change is a real revision.
+                job.release.category = release.category;
+                job.html = Some(html);
+                return Ok(());
+            }
+        }
+        ensure!(
+            self.pending.len() < MAX_PENDING || self.pending.contains_key(&id),
+            "HTML hash queue full"
+        );
+        self.pending.insert(
+            id,
+            Job {
+                release,
+                html: Some(html),
+                revision,
+                failures: 0,
+                next_try: now,
+            },
+        );
+        Ok(())
     }
 
     pub fn due(&self, now: DateTime<Utc>) -> Vec<i32> {
@@ -193,8 +303,15 @@ fn covers(release: &Release, title: &str, published: DateTime<Utc>) -> bool {
         || (title == release.title && release.published - published < TimeDelta::minutes(1))
 }
 
+fn covers_html(old: &TorrentDetails, row: &TorrentDetails) -> bool {
+    // HTML rounds to minutes. An RSS timestamp with seconds from the
+    // same minute must not hide an actual change in size or title.
+    old.createTime - row.createTime >= TimeDelta::minutes(1)
+        || parser::should_skip_hash_fetch(old, row)
+}
+
 #[derive(PartialEq, Eq)]
-pub(super) enum Cached {
+enum Cached {
     New,
     Revision,
     Current,
@@ -202,7 +319,7 @@ pub(super) enum Cached {
 
 // A dirty in-memory shard can contain a row whose last write failed. Only
 // a persisted magnet for this exact topic can acknowledge a queued release.
-pub(super) fn lookup(id: i32, release: &Release, row: &TorrentDetails) -> Cached {
+fn lookup(id: i32, release: &Release, row: &TorrentDetails) -> Cached {
     let key = fdb::id_index::lookup(TRACKER_NAME, id)
         .unwrap_or_else(|| fdb::key_db(&row.name, &row.originalname).into());
     if !fdb::master_db().contains_key(key.as_ref()) {
@@ -217,7 +334,12 @@ pub(super) fn lookup(id: i32, release: &Release, row: &TorrentDetails) -> Cached
     if magnet_xt_hash(&old.magnet).is_none() {
         return Cached::New;
     }
-    if covers(release, &old.title, old.createTime) {
+    let current = if row.sizeName.is_empty() {
+        covers(release, &old.title, old.createTime)
+    } else {
+        covers_html(&old, row)
+    };
+    if current {
         Cached::Current
     } else {
         Cached::Revision
@@ -225,7 +347,7 @@ pub(super) fn lookup(id: i32, release: &Release, row: &TorrentDetails) -> Cached
 }
 
 /// Only carry metadata across a rename when the hash really is the same.
-pub(super) fn merge(row: &mut TorrentDetails, old: &TorrentDetails) {
+fn merge(row: &mut TorrentDetails, old: &TorrentDetails) {
     if magnet_xt_hash(&row.magnet) != magnet_xt_hash(&old.magnet) {
         return;
     }
@@ -256,6 +378,7 @@ mod tests {
                 title: "Тест".into(),
                 published,
             },
+            html: None,
             revision: false,
             failures: 0,
             next_try: published,
@@ -294,6 +417,45 @@ mod tests {
         assert!(!covers(release, "Другое название", now));
         assert!(!covers(release, "Тест", now - TimeDelta::hours(1)));
         assert!(covers(release, "Новее", now + TimeDelta::days(1)));
+    }
+
+    #[test]
+    fn html_peers_preserve_backoff_but_a_new_size_requires_a_fresh_hash() {
+        let now = Utc::now();
+        let host = "https://example.test";
+        let mut queue = Queue::default();
+        let mut rss = job(now + TimeDelta::seconds(23));
+        rss.defer(now);
+        queue.pending.insert(42, rss);
+        let listing = |size: &str, sid: i32| {
+            let mut row = job(now).release.row(host, 42).unwrap();
+            row.sizeName = size.into();
+            row.sid = sid;
+            parser::ListingRow { category: "8", row }
+        };
+        for sid in [1, 7] {
+            queue
+                .add_html(42, listing("1 ГБ", sid), true, false, now)
+                .unwrap();
+        }
+        assert!(queue.due(now).is_empty());
+        assert_eq!(queue.pending[&42].failures, 1);
+        assert_eq!(queue.next_try(), Some(now + TimeDelta::minutes(15)));
+        let mut old = queue.pending[&42].row(host, 42).unwrap();
+        assert_eq!(old.sid, 7);
+        old.magnet = format!("magnet:?xt=urn:btih:{:040X}", 42);
+        assert!(covers_html(&old, &listing("1 ГБ", 8).row));
+
+        let changed = listing("2 ГБ", 8);
+        assert!(!covers_html(&old, &changed.row));
+        queue.add_html(42, changed, true, true, now).unwrap();
+        assert_eq!(queue.due(now), [42]);
+        assert_eq!(queue.pending[&42].failures, 0);
+        let mut stale = listing("1 ГБ", 1);
+        stale.row.createTime -= TimeDelta::hours(1);
+        assert!(covers_html(&old, &stale.row));
+        queue.add_html(42, stale, true, true, now).unwrap();
+        assert_eq!(queue.pending[&42].row(host, 42).unwrap().sizeName, "2 ГБ");
     }
 
     #[test]

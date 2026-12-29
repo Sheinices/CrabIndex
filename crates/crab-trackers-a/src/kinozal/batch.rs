@@ -7,25 +7,30 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::future::ready;
 
+use crab_core::config::TrackerSettings;
 use crab_core::fdb;
 use crab_core::models::TorrentDetails;
 use crab_core::parsing::parser_log;
 use crab_core::trackers;
 use tokio_util::sync::CancellationToken;
 
-use super::{archive_turn, fetch_hash, parser, HashError, HashStats, TRACKER_NAME};
+use super::{
+    archive_turn, fetch_hash, parser, rss::FreshQueue, HashError, HashStats, ALL_CATEGORIES,
+    TRACKER_NAME,
+};
 
 struct Pending {
     page: usize,
     id: i32,
     known: bool,
-    row: TorrentDetails,
+    item: parser::ListingRow,
 }
 
 struct Page {
     cat: String,
     parsed: usize,
     saved: usize,
+    queued: usize,
     stats: HashStats,
 }
 
@@ -36,16 +41,17 @@ pub(super) struct Batch {
 }
 
 impl Batch {
-    pub async fn add(&mut self, cat: &str, rows: Vec<TorrentDetails>, ct: &CancellationToken) {
+    pub async fn add(&mut self, cat: &str, rows: Vec<parser::ListingRow>, ct: &CancellationToken) {
         let page = self.pages.len();
         let parsed = rows.len();
         let mut stats = HashStats::default();
-        let saved = fdb::upsert_counted(rows, fdb::by_url_or_id, |mut row, cached| {
+        let saved = fdb::upsert_counted(rows, fdb::by_url_or_id, |mut item, cached| {
             if ct.is_cancelled() {
                 return ready(None);
             }
+            let row = &mut item.row;
             if !row.magnet.is_empty() {
-                return ready(Some(row));
+                return ready(Some(item));
             }
             let Some(id) = parser::try_get_details_id(&row.url) else {
                 return ready(None);
@@ -55,20 +61,20 @@ impl Batch {
             let cached = cached.or_else(|| {
                 let key = fdb::id_index::lookup(TRACKER_NAME, id)?;
                 let shard = fdb::open_read(&key, false, false);
-                fdb::by_url_or_id(&shard, &row)
+                fdb::by_url_or_id(&shard, row)
             });
             if let Some(old) = &cached {
-                if parser::should_skip_hash_fetch(old, &row) {
+                if parser::should_skip_hash_fetch(old, row) {
                     row.magnet.clone_from(&old.magnet);
                     stats.cached += 1;
-                    return ready(Some(row));
+                    return ready(Some(item));
                 }
             }
             self.pending.push(Pending {
                 page,
                 id,
                 known: cached.is_some(),
-                row,
+                item,
             });
             ready(None)
         })
@@ -77,8 +83,30 @@ impl Batch {
             cat: cat.to_owned(),
             parsed,
             saved,
+            queued: 0,
             stats,
         });
+    }
+
+    /// Only page zero has a persistent queue. A listing is accepted after
+    /// both its immediate saves and its outstanding jobs are on disk.
+    pub fn checkpoint(
+        &mut self,
+        settings: &TrackerSettings,
+        fresh: &mut FreshQueue,
+    ) -> anyhow::Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let page = &mut self.pages[self.pending[0].page];
+        let count = self.pending.len();
+        let jobs = self
+            .pending
+            .drain(..)
+            .map(|job| (job.id, job.item, job.known));
+        fresh.checkpoint(settings, jobs, page.cat == ALL_CATEGORIES)?;
+        page.queued = count;
+        Ok(())
     }
 
     pub async fn resolve(
@@ -91,7 +119,7 @@ impl Batch {
         let config = crab_core::conf();
         if !archive {
             self.pending
-                .sort_by_key(|item| (item.known, Reverse(item.row.createTime), Reverse(item.id)));
+                .sort_by_key(|job| (job.known, Reverse(job.item.row.createTime), Reverse(job.id)));
             let new = self.pending.iter().filter(|item| !item.known).count();
             parser_log::write(
                 TRACKER_NAME,
@@ -105,12 +133,12 @@ impl Batch {
         let mut resolved = HashMap::<i32, TorrentDetails>::new();
         let mut new_saved = 0;
         let mut pause = None;
-        for item in self.pending.drain(..) {
+        for job in self.pending.drain(..) {
             trackers::check(ct)?;
-            let current = &mut self.pages[item.page];
-            let id = item.id;
+            let current = &mut self.pages[job.page];
+            let id = job.id;
             if let Some(stored) = resolved.get(&id) {
-                if parser::should_skip_hash_fetch(stored, &item.row) {
+                if parser::should_skip_hash_fetch(stored, &job.item.row) {
                     current.saved += 1;
                     current.stats.cached += 1;
                 } else {
@@ -131,14 +159,14 @@ impl Batch {
             match result {
                 Ok(hash) => {
                     current.stats.repeated = None;
-                    let mut row = item.row;
+                    let mut row = job.item.row;
                     row.magnet = format!("magnet:?xt=urn:btih:{}", hash.to_ascii_uppercase());
                     let saved =
                         fdb::upsert_counted(vec![row.clone()], fdb::by_url, |t, _| ready(Some(t)))
                             .await;
                     if saved == 1 {
                         current.saved += 1;
-                        new_saved += usize::from(!item.known);
+                        new_saved += usize::from(!job.known);
                         resolved.insert(id, row);
                     }
                 }
@@ -199,6 +227,6 @@ impl Batch {
         // read_listing rejects parser misses before a page can enter the batch.
         self.pages
             .iter()
-            .map(|p| (p.cat.as_str(), p.saved == p.parsed))
+            .map(|p| (p.cat.as_str(), p.saved + p.queued == p.parsed))
     }
 }

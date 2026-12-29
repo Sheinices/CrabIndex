@@ -16,6 +16,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use crab_core::config::{set_current, AppOptions, TRACKER_SLUGS};
 use crab_core::models::{TaskMap, TaskParse};
+use crab_core::parsing::release::{last_refusal, Stage};
 use crab_core::trackers::{self, cycle, login_status, parse_status};
 use tokio::sync::{Mutex, Notify};
 use tower::ServiceExt;
@@ -644,17 +645,150 @@ async fn anistar_uses_the_right_episode_link_and_stops_on_a_refused_download() {
             }),
         );
     let mut config = AppOptions::default();
-    config.Anistar.alias = Some(serve(source).await);
+    let host = serve(source).await;
+    config.Anistar.alias = Some(host.clone());
     config.Anistar.reqMinute = -1;
     set_current(config);
     let api = crab_trackers_c::anistar::router();
     let path = "anistar/parse?limit_page=1";
     assert_eq!(cron(&api, path).await, (503, "partial".into()));
     assert_eq!(downloads.load(SeqCst), 1);
+    let refusal = last_refusal("anistar", &host).unwrap();
+    assert!(matches!(refusal.stage, Stage::Download));
+    assert_eq!(refusal.http_status, 403);
+    assert!(refusal.retry_at_utc.is_none());
+    assert!(last_refusal("anistar", "https://other.test").is_none());
     assert!(parse_status::snapshot()["anistar"].consecutive_failures > 0);
     assert_eq!(cron(&api, path).await, (200, "ok".into()));
     assert_eq!(downloads.load(SeqCst), 2);
+    assert!(last_refusal("anistar", &host).is_none());
     assert_eq!(parse_status::snapshot()["anistar"].consecutive_failures, 0);
+}
+
+#[tokio::test]
+async fn every_release_request_is_spaced_and_a_download_deadline_survives_the_run() {
+    let _dir = TestDir::enter().await;
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let source = Router::new()
+        .route(
+            "/:category/",
+            get(|| async { r#"<a href="/101-anime.html">Show</a>"# }),
+        )
+        .route(
+            "/101-anime.html",
+            get(|| async {
+                r#"<h1>Show</h1><div id="torrent_42_info">
+                <a href="/engine/gettorrent.php?id=42&amp;token=private-query">one</a>
+                </div><div id="torrent_43_info"></div>"#
+            }),
+        )
+        .route(
+            "/engine/gettorrent.php",
+            get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "3600")]) }),
+        )
+        .layer(axum::middleware::from_fn({
+            let times = times.clone();
+            move |req: Request<Body>, next: axum::middleware::Next| {
+                let times = times.clone();
+                async move {
+                    times.lock().await.push(std::time::Instant::now());
+                    next.run(req).await
+                }
+            }
+        }));
+    let host = serve(source).await;
+    let mut config = AppOptions::default();
+    config.Anistar.alias = Some(host.clone());
+    config.Anistar.cookie = Some("session=private-cookie".into());
+    config.Anistar.reqMinute = 60;
+    set_current(config);
+
+    let api = crab_trackers_c::anistar::router();
+    let path = "anistar/parse?limit_page=1";
+    assert_eq!(cron(&api, path).await, (503, "unavailable".into()));
+    let before = parse_status::snapshot()["anistar"].consecutive_failures;
+    let status = last_refusal("anistar", &host).unwrap();
+    assert!(matches!(status.stage, Stage::Download));
+    assert_eq!(status.http_status, 429);
+    assert!(status.retry_at_utc.unwrap() > chrono::Utc::now() + chrono::TimeDelta::minutes(59));
+    let checkpoint = std::fs::read_to_string("Data/temp/anistar-release-refusal.json").unwrap();
+    for secret in ["private-", "http://", "gettorrent", "101-anime"] {
+        assert!(!checkpoint.contains(secret));
+    }
+    let (code, response) = cron(&api, path).await;
+    assert_eq!(code, 200);
+    assert!(response.starts_with("paused"), "{response}");
+    assert_eq!(
+        parse_status::snapshot()["anistar"].consecutive_failures,
+        before
+    );
+    let calls = times.lock().await;
+    assert_eq!(calls.len(), 3);
+    for pair in calls.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_millis(900));
+    }
+}
+
+#[tokio::test]
+async fn a_slow_release_crawl_resumes_at_the_interrupted_section_page_and_post() {
+    let _dir = TestDir::enter().await;
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let source = Router::new().fallback({
+        let records = records.clone();
+        move |uri: axum::http::Uri| async move {
+            let path = uri.path().trim_matches('/');
+            if let Some(id) = path.strip_suffix("-test.html") {
+                let id = id.parse::<usize>().unwrap();
+                records.lock().await.push(id);
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(10)).await;
+                tokio::time::resume();
+                return format!(
+                    r#"<h1>Release {id}</h1><div id="torrent_{id}_info">
+                    <a href="magnet:?xt=urn:btih:{id:040X}">file</a></div>"#
+                );
+            }
+            let section = path.split('/').next().unwrap();
+            let index = crab_trackers_c::anistar::categories::ids()
+                .position(|slug| slug == section)
+                .unwrap();
+            let page = usize::from(path.ends_with("page/2"));
+            let first = 1000 + (index * 2 + page) * 26;
+            // The resumed page now starts with a newly published release.
+            let mut ids: Vec<_> = (first..first + 26).collect();
+            if first == 1078 && records.lock().await.len() > 78 {
+                ids.insert(0, 2000);
+            }
+            ids.into_iter()
+                .map(|id| format!(r#"<a href="/{id}-test.html">Release</a>"#))
+                .collect()
+        }
+    });
+    let mut config = AppOptions::default();
+    config.Anistar.alias = Some(serve(source).await);
+    config.Anistar.reqMinute = -1;
+    set_current(config);
+    let api = crab_trackers_c::anistar::router();
+    let path = "anistar/parse?limit_page=2";
+
+    let start = tokio::time::Instant::now();
+    assert_eq!(cron(&api, path).await, (200, "paused".into()));
+    assert!(start.elapsed() < Duration::from_secs(900));
+    assert_eq!(parse_status::snapshot()["anistar"].consecutive_failures, 0);
+    let checkpoint = "Data/temp/anistar-release-position.json";
+    let data = std::fs::read_to_string(checkpoint).unwrap();
+    assert!(!data.contains("http") && !data.contains("test.html"));
+    let saved: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(saved["section"], "hentai");
+    assert_eq!(saved["page"], 2);
+    let first_run = records.lock().await.len();
+    assert!(first_run > 78);
+    assert_eq!(saved["completed"].as_array().unwrap().len(), first_run - 78);
+    assert_eq!(cron(&api, path).await, (200, "ok".into()));
+    let mut expected = (1000..1156).collect::<Vec<_>>();
+    expected.insert(first_run, 2000);
+    assert_eq!(*records.lock().await, expected);
+    assert_eq!(std::fs::read_to_string(checkpoint).unwrap(), "null");
 }
 
 #[tokio::test]
@@ -680,18 +814,34 @@ async fn viruseproject_reports_denial_empty_partial_and_recovery() {
                 }
             }
         }))
-        .route("/releases/serials/test", get(|| async {
-            r#"<h2 class='itemTitle'>Сериал / Series / 2026</h2>
-            <a href='/releases/serials/download/7_abcd' title='one.720p.torrent'>720p (1 GB)</a>"#
+        .route("/releases/serials/test", get({
+            let mode = mode.clone();
+            move || {
+                let current = mode.load(SeqCst);
+                async move {
+                    if current == 4 {
+                        return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "120")])
+                            .into_response();
+                    }
+                    r#"<h2 class='itemTitle'>Сериал / Series / 2026</h2>
+                    <a href='/releases/serials/download/7_abcd' title='one.720p.torrent'>720p (1 GB)</a>"#
+                        .into_response()
+                }
+            }
         }))
         .route("/releases/serials/download/7_abcd", get(|| async { TORRENT }));
     let mut config = AppOptions::default();
-    config.Viruseproject.alias = Some(serve(source).await);
+    let host = serve(source).await;
+    config.Viruseproject.alias = Some(host.clone());
+    config.Viruseproject.reqMinute = -1;
     set_current(config);
     let api = crab_trackers_d::viruseproject::router();
     let path = "viruseproject/parse?limit_page=1";
     assert_eq!(cron(&api, path).await, (503, "unavailable".into()));
     assert_eq!(reads.load(SeqCst), 1);
+    let refusal = last_refusal("viruseproject", &host).unwrap();
+    assert!(matches!(refusal.stage, Stage::Listing));
+    assert_eq!(refusal.http_status, 403);
     mode.store(1, SeqCst);
     assert_eq!(cron(&api, path).await, (502, "empty".into()));
     assert!(parse_status::snapshot()["viruseproject"].consecutive_failures >= 5);
@@ -699,10 +849,22 @@ async fn viruseproject_reports_denial_empty_partial_and_recovery() {
     assert_eq!(cron(&api, path).await, (502, "partial".into()));
     mode.store(3, SeqCst);
     assert_eq!(cron(&api, path).await, (200, "ok".into()));
+    assert!(last_refusal("viruseproject", &host).is_none());
     assert_eq!(
         parse_status::snapshot()["viruseproject"].consecutive_failures,
         0
     );
+    mode.store(4, SeqCst);
+    assert_eq!(cron(&api, path).await, (503, "unavailable".into()));
+    let refusal = last_refusal("viruseproject", &host).unwrap();
+    assert!(matches!(refusal.stage, Stage::Detail));
+    assert_eq!(refusal.http_status, 503);
+    assert!(refusal.retry_at_utc.unwrap() > chrono::Utc::now() + chrono::TimeDelta::seconds(115));
+    let before = reads.load(SeqCst);
+    let (code, message) = cron(&api, path).await;
+    assert_eq!(code, 200);
+    assert!(message.starts_with("paused"));
+    assert_eq!(reads.load(SeqCst), before);
 }
 
 #[tokio::test]

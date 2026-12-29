@@ -10,7 +10,7 @@ pub mod categories;
 pub mod parser;
 
 use crab_core::trackers::parse_status::ListingAttempt;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::Query;
 use axum::http::StatusCode;
@@ -61,27 +61,31 @@ async fn run_parse(limit_page: i32) -> (StatusCode, String) {
             "cookieSet" => b(cookie.is_some())
         ),
     );
-    let mut run = Run::default();
+    let mut run = match Run::start(TRACKER, settings, limit_page) {
+        Ok(run) => run,
+        Err(paused) => return paused,
+    };
+    let ct = run.cancel.clone();
     let req = Req::new()
         .cp1251()
         .cookie_opt(cookie)
-        .useproxy(settings.useproxy);
+        .useproxy(settings.useproxy)
+        .cancel(&ct);
     let list_req = req.clone().referer(format!("{rq_host}/"));
-    'categories: for cat in categories::MAP {
+    'categories: for cat in run.sections(categories::MAP, |cat| cat.id) {
         let category = cat.id;
-        let mut last_page = limit_page.max(1);
-        let mut page = 1;
+        let (mut page, mut last_page) = run.page_range(cat.id, limit_page);
         while page <= last_page {
+            run.begin_page(cat.id, page, last_page);
             let list_url = if page == 1 {
                 format!("{rq_host}/{category}/")
             } else {
                 format!("{rq_host}/{category}/page/{page}/")
             };
-            let attempt = ListingAttempt::new(TRACKER, None);
+            let attempt = ListingAttempt::new(TRACKER, Some(&ct));
             let before = run.failed;
-            let html = run.read(TRACKER, &list_url, &list_req).await;
+            let html = run.read_listing(&list_url, &list_req).await;
             let Some(html) = html else {
-                run.empty_pages += 1;
                 if run.unavailable {
                     break 'categories;
                 }
@@ -90,7 +94,7 @@ async fn run_parse(limit_page: i32) -> (StatusCode, String) {
             if page == 1 && limit_page <= 0 {
                 last_page = parser::detect_last_page(&html, Some(category));
             }
-            let posts = parser::extract_post_urls(&html, canon_host);
+            let mut posts = parser::extract_post_urls(&html, canon_host);
             if posts.is_empty() {
                 run.empty_pages += 1;
                 parser_log::write(
@@ -99,10 +103,11 @@ async fn run_parse(limit_page: i32) -> (StatusCode, String) {
                 );
                 break;
             }
+            run.resume_posts(&mut posts, last_page);
             let detail_req = req.clone().referer(&list_url);
             for post in posts {
                 let url = post.replacen(canon_host, &rq_host, 1);
-                run.process_post(TRACKER, &url, &detail_req, |detail| {
+                run.process_post(&url, &detail_req, |detail| {
                     parser::parse_detail_torrents(detail, &post, cat.types)
                         .into_iter()
                         .map(|t| Release {
@@ -115,13 +120,12 @@ async fn run_parse(limit_page: i32) -> (StatusCode, String) {
                 if run.unavailable {
                     break 'categories;
                 }
-                tokio::time::sleep(Duration::from_millis(settings.parse_delay() as u64)).await;
             }
             attempt.finish(run.failed == before);
             page += 1;
         }
     }
-    run.finish(TRACKER, &secs(sw))
+    run.finish(&secs(sw))
 }
 
 // ---------------------------------------------------------------------------

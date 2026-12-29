@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use super::super::{feed, forum, parser, TRACKER_NAME};
@@ -27,18 +28,40 @@ const MAX_PENDING: usize = 2048;
 const TOPIC_BUDGET: usize = 8;
 const MAX_BACKFILL: usize = 256;
 
-static BACKFILL: Mutex<Vec<(i32, String)>> = Mutex::new(Vec::new());
+struct Backfill {
+    recent: Vec<(i32, String)>,
+    candidates: Arc<local::Candidates>,
+}
+
+static BACKFILL: Mutex<Option<Backfill>> = Mutex::new(None);
+
+/// Read only the persisted queue for the configured forum and feed.
+pub fn sizes_pending(settings: &TrackerSettings) -> usize {
+    Queue::load(settings, true).len()
+}
 
 /// Carry recent incomplete rows from the startup/daily ID scan into the next
 /// scheduled run, even if they have already disappeared from Atom.
 #[derive(Default)]
 pub struct SizeBackfill {
     recent: BinaryHeap<Reverse<(DateTime<Utc>, i32, String)>>,
+    candidates: local::Candidates,
 }
 
 impl SizeBackfill {
+    pub fn for_queue(settings: &TrackerSettings) -> Self {
+        Self {
+            candidates: local::Candidates::new(Queue::load(settings, true)),
+            ..Self::default()
+        }
+    }
+
     pub fn observe(&mut self, id: i32, row: &TorrentDetails) {
-        if row.size > 0.0 || row.trackerName != TRACKER_NAME || id <= 0 {
+        if row.size > 0.0 {
+            self.candidates.observe(id, row);
+            return;
+        }
+        if row.trackerName != TRACKER_NAME || id <= 0 {
             return;
         }
         if let Some(hash) = parser::infohash(&row.magnet) {
@@ -78,7 +101,10 @@ impl SizeBackfill {
                 pending.shift_remove(&id);
             }
         }
-        *BACKFILL.lock() = pending.into_iter().collect();
+        *BACKFILL.lock() = Some(Backfill {
+            recent: pending.into_iter().collect(),
+            candidates: Arc::new(self.candidates),
+        });
     }
 }
 
@@ -129,9 +155,16 @@ impl Queue {
         self.items.len()
     }
 
-    pub fn include_backfill(&mut self) {
+    pub fn include_backfill(&mut self) -> Arc<local::Candidates> {
+        let mut current = BACKFILL.lock();
+        let Some(backfill) = current
+            .as_mut()
+            .filter(|b| b.candidates.matches_source(&self.source))
+        else {
+            return Arc::default();
+        };
         let now = Utc::now();
-        for (id, hash) in std::mem::take(&mut *BACKFILL.lock()) {
+        for (id, hash) in backfill.recent.drain(..) {
             if self.len() >= MAX_PENDING {
                 break;
             }
@@ -141,6 +174,8 @@ impl Queue {
                 attempts: 0,
             });
         }
+        // Retain conflicts and retry failed saves until the next ID scan.
+        backfill.candidates.clone()
     }
 
     pub fn observe(&mut self, forum: &Forum) {

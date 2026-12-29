@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 CrabIndex contributors
 
-//! Kinozal: public RSS for fresh releases, authenticated HTML for the archive,
+//! Kinozal: public RSS or HTML for fresh releases, authenticated HTML for the archive,
 //! info hashes from `get_srv_details.php`. Task map: category → year arg → pages.
 
 mod batch;
@@ -36,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 use crab_core::conf;
 use crab_core::config::TrackerSettings;
-use crab_core::models::{NestedTaskMap, TaskParse, TorrentDetails};
+use crab_core::models::{NestedTaskMap, TaskParse};
 use crab_core::net::{self, cf, Req};
 use crab_core::parsing::parser_log;
 use crab_core::trackers::{self, cycle, LatestLock, ParseLock, WorkFlag};
@@ -418,7 +418,7 @@ async fn read_listing(
     page: i32,
     arg: Option<&str>,
     ct: &CancellationToken,
-) -> anyhow::Result<Option<Vec<TorrentDetails>>> {
+) -> anyhow::Result<Option<Vec<parser::ListingRow>>> {
     trackers::check(ct)?;
     login_for_job(ct).await?;
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
@@ -554,11 +554,8 @@ async fn read_listing(
     }
 
     let html = html.unwrap_or_default();
-    let (torrents, skipped_links) = if recent_listing(cat, page, arg) {
-        parser::parse_recent(&html)
-    } else {
-        (parser::parse_torrents_from_page(&html, cat), 0)
-    };
+    let category = (!recent_listing(cat, page, arg)).then_some(cat);
+    let (torrents, skipped_links) = parser::parse_rows(&html, category);
     let listing_href_count = parser::count_torrent_listing_links(Some(&html));
     if listing_href_count > skipped_links && torrents.is_empty() {
         parser_log::write(
@@ -607,6 +604,7 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
             status = StatusCode::SERVICE_UNAVAILABLE;
             return trackers::Cancelled.to_string();
         };
+        let start = Instant::now();
         let config = conf();
         let settings = &config.Kinozal;
         if page == 0 && !source::site_paused(&settings.host) {
@@ -626,82 +624,107 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
                 return reason;
             }
         }
-        // After a prolonged outage, use the first permitted request for
-        // fresh releases across categories. Resume all sections next time.
-        let recent = page == 0
-            && (source::fresh_until(&settings.host).is_some()
-                || cf::awaiting_probe_since(&settings.host).is_some());
-        let cats: Vec<_> = if recent {
-            vec![ALL_CATEGORIES]
-        } else {
-            categories::ids().collect()
-        };
-        let start = Instant::now();
-        let mut batch = Batch::default();
-        let mut results = HashMap::new();
-        let mut log = String::new();
-        parser_log::write(
-            TRACKER_NAME,
-            format!("Starting parse page={page}, recent={recent}"),
-        );
-
-        for &cat in &cats {
-            let listing = read_listing(cat, page, None, &ct).await;
-            match listing {
-                Ok(Some(rows)) => batch.add(cat, rows, &ct).await,
-                Ok(None) => {
-                    results.insert(cat, false);
-                }
-                Err(error) => {
-                    status = StatusCode::SERVICE_UNAVAILABLE;
-                    let line = format!("{cat} - {page} / {error}");
-                    parser_log::write(TRACKER_NAME, &line);
-                    log.push_str(&format!("{line}\n"));
-                    break;
-                }
-            }
-        }
-
-        // Do not start a second request stream after a listing refusal.
-        if status != StatusCode::SERVICE_UNAVAILABLE {
-            if let Err(error) = batch.resolve(page, None, &ct).await {
-                status = StatusCode::SERVICE_UNAVAILABLE;
-                parser_log::write(TRACKER_NAME, error.to_string());
-                log.push_str(&format!("error: {error}\n"));
-            }
-        }
-        results.extend(batch.results());
-        let mut succeeded = 0;
-        for &cat in &cats {
-            match results.get(cat) {
-                Some(true) => {
-                    succeeded += 1;
-                    log.push_str(&format!("{cat} - {page}\n"));
-                }
-                Some(false) => {
-                    if status == StatusCode::OK {
-                        status = StatusCode::BAD_GATEWAY;
-                    }
-                    log.push_str(&format!("{cat} - {page} / False\n"));
-                }
-                None => {}
-            }
-        }
-        parser_log::write(
-            TRACKER_NAME,
-            format!(
-                "Parse finished: {succeeded}/{} categories processed in {}s",
-                cats.len(),
-                common::took(start)
-            ),
-        );
-        if page == 0 && status.is_success() {
-            source::fresh_finished(&settings.host);
-        }
-        log
+        let (code, message) = parse_html(settings, page, &ct, start).await;
+        status = code;
+        message
     })
     .await;
     (status, body)
+}
+
+fn html_error(error: anyhow::Error) -> (StatusCode, String) {
+    parser_log::write(TRACKER_NAME, error.to_string());
+    (StatusCode::SERVICE_UNAVAILABLE, format!("error: {error}"))
+}
+
+async fn parse_html(
+    settings: &TrackerSettings,
+    page: i32,
+    ct: &CancellationToken,
+    start: Instant,
+) -> (StatusCode, String) {
+    let mut fresh = if page == 0 {
+        match rss::FreshQueue::load(settings) {
+            Ok(queue) => Some(queue),
+            Err(error) => return html_error(error),
+        }
+    } else {
+        None
+    };
+    // During recovery read one mixed listing before the ready backlog.
+    // Spending 25 requests on sections first can exhaust the whole turn.
+    let recent = page == 0
+        && (fresh.as_ref().is_some_and(rss::FreshQueue::ready)
+            || source::needs_fresh(&settings.host)
+            || cf::awaiting_probe_since(&settings.host).is_some());
+    let cats: Vec<_> = if recent {
+        vec![ALL_CATEGORIES]
+    } else {
+        categories::ids().collect()
+    };
+    let mut batch = Batch::default();
+    let mut results = HashMap::new();
+    parser_log::write(
+        TRACKER_NAME,
+        format!("Starting parse page={page}, recent={recent}"),
+    );
+
+    // A refusal stops requests immediately. Always report the sections
+    // already committed, even when a subsequent listing or hash failed.
+    let outcome = async {
+        for &cat in &cats {
+            let listing = read_listing(cat, page, None, ct)
+                .await
+                .map_err(|error| anyhow::anyhow!("{cat} - {page} / {error}"))?;
+            let Some(rows) = listing else {
+                results.insert(cat, false);
+                continue;
+            };
+            batch.add(cat, rows, ct).await;
+            if let Some(queue) = &mut fresh {
+                batch.checkpoint(settings, queue)?;
+            }
+        }
+        if let Some(queue) = &mut fresh {
+            return queue.finish_html(settings, ct, start).await;
+        }
+        batch.resolve(page, None, ct).await?;
+        Ok((StatusCode::OK, String::new()))
+    }
+    .await;
+    let (mut status, mut log) = outcome.unwrap_or_else(html_error);
+    if !log.is_empty() {
+        log.push('\n');
+    }
+    results.extend(batch.results());
+    let mut succeeded = 0;
+    for &cat in &cats {
+        match results.get(cat) {
+            Some(true) => {
+                succeeded += 1;
+                log.push_str(&format!("{cat} - {page}\n"));
+            }
+            Some(false) => {
+                if status == StatusCode::OK {
+                    status = StatusCode::BAD_GATEWAY;
+                }
+                log.push_str(&format!("{cat} - {page} / False\n"));
+            }
+            None => {}
+        }
+    }
+    parser_log::write(
+        TRACKER_NAME,
+        format!(
+            "Parse finished: {succeeded}/{} categories processed in {}s",
+            cats.len(),
+            common::took(start)
+        ),
+    );
+    if page == 0 && status.is_success() {
+        source::fresh_finished(&settings.host);
+    }
+    (status, log)
 }
 
 fn listing_retry_at(settings: &TrackerSettings) -> Option<DateTime<Utc>> {

@@ -102,6 +102,12 @@ pub(super) fn fresh_until(host: &str) -> Option<DateTime<Utc>> {
     SITE_PAUSE.lock().as_ref()?.fresh_until(host, Utc::now())
 }
 
+/// The first scheduled parse might run after the archive reservation ended.
+/// It still needs the mixed listing, without extending the reservation.
+pub(super) fn needs_fresh(host: &str) -> bool {
+    last_pause(host).is_some_and(|pause| !pause.fresh_done && pause.until <= Utc::now())
+}
+
 pub(super) fn fresh_finished(host: &str) {
     let mut current = SITE_PAUSE.lock();
     let Some(pause) = current.as_ref().filter(|p| {

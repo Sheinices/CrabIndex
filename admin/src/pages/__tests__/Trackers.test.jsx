@@ -44,7 +44,52 @@ async function checkLogin(status) {
   return within(screen.getByRole('table'))
 }
 
-describe('Kinozal RSS hash queue', () => {
+describe('Tracker status', () => {
+  it('shows the size backlog and archive pause separately from Atom updates', async () => {
+    const retryAtUtc = '2026-12-30T01:45:00Z'
+    const tracker = {
+      slug: 'rutracker',
+      sizesPending: 58,
+      parseAll: { running: false, pending: 42, mapCount: 72, retryAtUtc },
+    }
+    vi.spyOn(api, 'getOverview').mockResolvedValue({ trackers: [tracker] })
+    renderTrackers()
+
+    expect(await screen.findByText('Ожидают размера · 58')).toBeInTheDocument()
+    const archive = screen.getByText('осталось 42 из 72').closest('td')
+    expect(archive).toHaveTextContent(`пауза до ${formatDate(retryAtUtc)}`)
+    expect(archive).not.toHaveTextContent('идёт')
+  })
+
+  it.each([
+    ['anistar', 'download', 'Загрузка .torrent'],
+    ['anistar', 'detail', 'Карточка раздачи'],
+    ['viruseproject', 'listing', 'Список раздач'],
+  ])('shows the failed %s request at the %s stage', async (slug, stage, label) => {
+    const atUtc = '2026-12-29T21:30:00Z'
+    const sourceRefusal = { httpStatus: 403, stage, atUtc }
+    vi.spyOn(api, 'getOverview').mockResolvedValue({ trackers: [{ slug, sourceRefusal }] })
+    renderTrackers()
+
+    expect(await screen.findByText(`${label} · HTTP 403`)).toBeInTheDocument()
+    expect(screen.getByText(`Последний отказ · ${formatDate(atUtc)}`)).toBeInTheDocument()
+    expect(screen.queryByText(/пауза до/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Kinozal hash queue', () => {
+  it('labels an HTML backlog and displays a shared deadline once', async () => {
+    const data = overview({ ok: true })
+    const retryAtUtc = '2026-12-29T21:38:00Z'
+    data.trackers[0].hashQueue = { source: 'html', pending: 13, retryAtUtc }
+    data.trackers[0].parseAll = { running: false, pending: 40, mapCount: 56, retryAtUtc }
+    vi.spyOn(api, 'getOverview').mockResolvedValue(data)
+    renderTrackers()
+
+    expect(await screen.findByText('Очередь хешей HTML · 13')).toBeInTheDocument()
+    expect(screen.getAllByText(/пауза до/)).toHaveLength(1)
+  })
+
   it('keeps an authenticated session separate from a rate-limited hash request', async () => {
     const data = overview({ ok: true })
     const atUtc = '2026-12-27T19:38:21Z'
@@ -127,7 +172,7 @@ describe('Kinozal RSS hash queue', () => {
     data.trackers[0].hashQueue = { error: true }
     vi.spyOn(api, 'getOverview').mockResolvedValue(data)
     renderTrackers()
-    expect(await screen.findByText('Не удалось прочитать очередь хешей RSS')).toBeInTheDocument()
+    expect(await screen.findByText('Не удалось прочитать очередь хешей')).toBeInTheDocument()
     expect(screen.queryByText(/пауза до/)).not.toBeInTheDocument()
   })
 })

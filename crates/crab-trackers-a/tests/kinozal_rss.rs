@@ -298,9 +298,13 @@ async fn child_process(port: u16) {
 
         config.Kinozal.feedUrl = Some(String::new());
         set_current(config);
-        assert!(kinozal::Starter.archive_retry_at().is_none());
+        // Switching the discovery method does not discard already discovered
+        // IDs or extend the existing reservation on this site.
+        assert_eq!(kinozal::Starter.archive_retry_at(), Some(deadline));
+        assert_eq!(queue_status().unwrap().source, "html");
         set_current(options("https://another.test"));
         assert!(kinozal::Starter.archive_retry_at().is_none());
+        assert!(queue_status().is_none());
         return;
     }
     if phase == "site-pause" {
@@ -356,7 +360,8 @@ async fn child_process(port: u16) {
     assert_eq!(status.pending, 2);
     assert!(status.retry_at_utc.unwrap() > Utc::now() + TimeDelta::minutes(19));
     let public = serde_json::to_value(status).unwrap();
-    assert_eq!(public.as_object().unwrap().len(), 2);
+    assert_eq!(public.as_object().unwrap().len(), 3);
+    assert_eq!(public["source"], "rss");
     assert_eq!(public["pending"], 2);
     assert!(public["retryAtUtc"].is_string());
     assert!(login_status::get("kinozal").unwrap().verification_pending);
@@ -620,7 +625,9 @@ async fn check_missing_and_refusals(site: &Site, host: &str) {
     let checkpoint = fs::read(&path).unwrap();
     fs::write(&path, "broken").unwrap();
     assert!(kinozal::hash_queue_status(&crab_core::conf().Kinozal).is_err());
-    assert!(kinozal::parse(0).await.contains("invalid RSS hash queue"));
+    assert!(kinozal::parse(0)
+        .await
+        .contains("invalid Kinozal hash queue"));
     assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
     site.took(&[]);
     fs::write(path, checkpoint).unwrap();

@@ -5,7 +5,7 @@
 
 mod sizes;
 
-pub use sizes::SizeBackfill;
+pub use sizes::{sizes_pending, SizeBackfill};
 
 use chrono::{DateTime, Utc};
 use crab_core::config::TrackerSettings;
@@ -114,10 +114,12 @@ impl Batch {
             queue.observe(forum);
         }
         if scheduled {
-            queue.include_backfill();
+            let candidates = queue.include_backfill();
             queue.save();
             let before = queue.len();
-            let Ok(filled) = tokio::time::timeout_at(deadline, queue.fill_local(ct)).await else {
+            let Ok(filled) =
+                tokio::time::timeout_at(deadline, queue.fill_local(ct, candidates)).await
+            else {
                 parser_log::write(
                     TRACKER_NAME,
                     "Atom local sizes: metadata time budget reached",

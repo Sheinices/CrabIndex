@@ -31,7 +31,12 @@ pub fn spawn_fastdb_refresh(ct: CancellationToken) {
 
 fn rebuild_id_index() {
     let started = std::time::Instant::now();
-    let mut sizes = crab_trackers_b::rutracker::SizeBackfill::default();
+    let config = crab_core::conf();
+    let mut sizes = if crate::health::parsed_here(&config, "rutracker") {
+        crab_trackers_b::rutracker::SizeBackfill::for_queue(&config.Rutracker)
+    } else {
+        crab_trackers_b::rutracker::SizeBackfill::default()
+    };
     let (n, duplicates) = crab_core::fdb::id_index::build_with(|id, row| sizes.observe(id, row));
     log::info(
         cat::FDB,

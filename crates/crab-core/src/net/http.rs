@@ -472,6 +472,19 @@ async fn fetch_guarded(
 
 /// GET returning body + response meta.
 pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
+    get_response(url, o, false).await
+}
+
+/// A refusal ends a release crawl, including the remaining proxy attempts.
+pub(crate) async fn release_page(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
+    get_response(url, o, true).await
+}
+
+pub(crate) fn release_refused(status: u16) -> bool {
+    matches!(status, 401 | 403 | 429 | 451 | 503)
+}
+
+async fn get_response(url: &str, o: &Req, stop_on_refusal: bool) -> (Option<String>, BaseResponse) {
     let host = host_of(url);
 
     if cf::is_guarded(&host) {
@@ -505,6 +518,7 @@ pub async fn base_get(url: &str, o: &Req) -> (Option<String>, BaseResponse) {
         // A server-directed pause applies to the whole request. Leave the
         // original status and deadline intact for the tracker's retry queue.
         if status == StatusCode::TOO_MANY_REQUESTS
+            || (stop_on_refusal && release_refused(meta.status))
             || (!status.is_success() && meta.headers.contains_key(reqwest::header::RETRY_AFTER))
         {
             return (None, meta);
@@ -647,18 +661,29 @@ pub async fn post_json<T: DeserializeOwned>(url: &str, body: &PostBody, o: &Req)
 
 /// Download bytes. Downloads usually want `Req::timeout(30)`.
 pub async fn download(url: &str, o: &Req) -> Option<Vec<u8>> {
-    download_with_status(url, o).await.ok()
+    download_response(url, o, false).await.ok()
 }
 
 #[derive(Debug)]
 pub(crate) enum DownloadError {
     Request,
-    Status(u16),
+    Status {
+        code: u16,
+        retry_at: Option<DateTime<Utc>>,
+    },
     InvalidBody,
 }
 
 /// Keep HTTP refusals distinct from network errors and empty downloads.
 pub(crate) async fn download_with_status(url: &str, o: &Req) -> Result<Vec<u8>, DownloadError> {
+    download_response(url, o, true).await
+}
+
+async fn download_response(
+    url: &str,
+    o: &Req,
+    stop_on_refusal: bool,
+) -> Result<Vec<u8>, DownloadError> {
     let mut error = DownloadError::Request;
     for px in resolve_proxies(url, o.useproxy, o.proxy.as_deref()) {
         if o.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
@@ -675,7 +700,15 @@ pub(crate) async fn download_with_status(url: &str, o: &Req) -> Result<Vec<u8>, 
             continue;
         };
         if resp.status() != StatusCode::OK {
-            error = DownloadError::Status(resp.status().as_u16());
+            let code = resp.status().as_u16();
+            let retry = resp.headers().get(reqwest::header::RETRY_AFTER);
+            let retry_at = retry
+                .and_then(|header| header.to_str().ok())
+                .and_then(|value| retry_deadline(value, Utc::now()));
+            error = DownloadError::Status { code, retry_at };
+            if code == 429 || retry.is_some() || (stop_on_refusal && release_refused(code)) {
+                return Err(error);
+            }
             continue;
         }
         error = DownloadError::InvalidBody;

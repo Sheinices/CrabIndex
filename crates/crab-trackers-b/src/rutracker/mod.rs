@@ -9,7 +9,7 @@ mod forum;
 mod metadata;
 pub mod parser;
 
-pub use metadata::SizeBackfill;
+pub use metadata::{sizes_pending, SizeBackfill};
 
 use async_trait::async_trait;
 use axum::extract::Query;
@@ -30,6 +30,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -330,13 +331,18 @@ struct ArchivePage {
     retried: bool,
 }
 
-async fn wait_for_forum(ct: &CancellationToken) -> Result<(), Cancelled> {
+/// Keep short throttles in the current run. Longer pauses belong to
+/// ResumeParseAll, which checks the same deadline before starting a worker.
+async fn wait_for_forum(ct: &CancellationToken) -> Result<bool, Cancelled> {
+    let deadline = Instant::now() + Duration::from_secs(30);
     while let Some(until) = forum::retry_at(&conf().Rutracker.rq_host()) {
-        trackers::note_job_activity(TRACKER_NAME, "ParseAllTask");
-        let wait_ms = (until - Utc::now()).num_milliseconds().clamp(1, 30_000);
-        trackers::sleep(wait_ms as u64, ct).await?;
+        let wait = (until - Utc::now()).to_std().unwrap_or_default();
+        if wait > deadline.saturating_duration_since(Instant::now()) {
+            return Ok(false);
+        }
+        trackers::sleep(wait.as_millis().max(1) as u64, ct).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn parse_all_inner(
@@ -404,7 +410,10 @@ async fn parse_all_inner(
 
     while let Some(mut item) = pending.pop_front() {
         trackers::check(ct)?;
-        wait_for_forum(ct).await?;
+        if !wait_for_forum(ct).await? {
+            deferred += pending.len() + 1;
+            break;
+        }
         let c = &item.category;
         let page = item.page;
         trackers::yield_to_hourly_parse_and_throttle(

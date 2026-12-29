@@ -75,19 +75,33 @@ pub fn parse_listing_update_time(raw: Option<&str>) -> Option<DateTime<Utc>> {
 }
 
 pub fn parse_torrents_from_page(html: &str, cat: &str) -> Vec<TorrentDetails> {
-    let Some(meta) = MAP.get(cat) else {
-        return Vec::new();
-    };
-    parse_rows(html, Some(meta)).0
+    parse_rows(html, Some(cat))
+        .0
+        .into_iter()
+        .map(|item| item.row)
+        .collect()
+}
+
+/// Keep the actual section for deferred jobs. Several sections share a
+/// media type but use different title parsers.
+pub(super) struct ListingRow {
+    pub category: &'static str,
+    pub row: TorrentDetails,
+}
+
+impl AsRef<TorrentDetails> for ListingRow {
+    fn as_ref(&self) -> &TorrentDetails {
+        &self.row
+    }
 }
 
 /// The unfiltered browse page mixes movies, series and unsupported sections.
 /// Count deliberately skipped links separately from missing category icons.
-pub(super) fn parse_recent(html: &str) -> (Vec<TorrentDetails>, usize) {
-    parse_rows(html, None)
-}
-
-fn parse_rows(html: &str, category: Option<&KinozalCategory>) -> (Vec<TorrentDetails>, usize) {
+pub(super) fn parse_rows(html: &str, category: Option<&str>) -> (Vec<ListingRow>, usize) {
+    let section = category.and_then(|id| MAP.get_key_value(id));
+    if category.is_some() && section.is_none() {
+        return (Vec::new(), 0);
+    }
     let mut torrents = Vec::new();
     let mut skipped_links = 0;
     let html = tparse::replace_bad_names(html);
@@ -99,21 +113,21 @@ fn parse_rows(html: &str, category: Option<&KinozalCategory>) -> (Vec<TorrentDet
         if row.trim().is_empty() {
             continue;
         }
-        let meta = match category {
-            Some(meta) => meta,
+        let (&category, meta) = match section {
+            Some(entry) => entry,
             None => {
                 let id = m(
                     row,
                     r#"(?i)<img\b[^>]*\bsrc\s*=\s*["']?/pic/cat/(\d+)\.gif\b"#,
                     1,
                 );
-                let Some(meta) = MAP.get(id.as_str()) else {
+                let Some(entry) = MAP.get_key_value(id.as_str()) else {
                     if !id.is_empty() {
                         skipped_links += count_torrent_listing_links(Some(row));
                     }
                     continue;
                 };
-                meta
+                entry
             }
         };
 
@@ -153,7 +167,7 @@ fn parse_rows(html: &str, category: Option<&KinozalCategory>) -> (Vec<TorrentDet
         t.sid = parse_int(&sid);
         t.pir = parse_int(&pir);
         t.sizeName = size_name;
-        torrents.push(t);
+        torrents.push(ListingRow { category, row: t });
     }
     (torrents, skipped_links)
 }
@@ -793,11 +807,12 @@ mod tests {
         for (cat, meta) in MAP.iter() {
             let html =
                 std::fs::read_to_string(fixtures.join(format!("browse_c{cat}.html"))).unwrap();
-            let (rows, skipped) = parse_recent(&html);
+            let (rows, skipped) = parse_rows(&html, None);
             assert_eq!(skipped, 0, "cat={cat}");
             assert!(rows.len() >= 40, "cat={cat}, parsed={}", rows.len());
-            for row in rows {
-                assert_eq!(row.types, meta.types, "cat={cat}");
+            for item in rows {
+                assert_eq!(item.category, *cat);
+                assert_eq!(item.row.types, meta.types, "cat={cat}");
             }
         }
     }
@@ -807,11 +822,11 @@ mod tests {
         let unsupported =
             r#"<tr class="bg"><img src="/pic/cat/999.gif"><a href="/details.php?id=1"></a></tr>"#;
         let missing = r#"<tr class="bg"><a href="/details.php?id=2"></a></tr>"#;
-        let (rows, skipped) = parse_recent(unsupported);
+        let (rows, skipped) = parse_rows(unsupported, None);
         assert!(rows.is_empty());
         assert_eq!(skipped, count_torrent_listing_links(Some(unsupported)));
         let mixed = format!("{unsupported}{missing}");
-        let (rows, skipped) = parse_recent(&mixed);
+        let (rows, skipped) = parse_rows(&mixed, None);
         assert!(rows.is_empty());
         assert_eq!(skipped, 1);
         assert_eq!(count_torrent_listing_links(Some(&mixed)), 2);

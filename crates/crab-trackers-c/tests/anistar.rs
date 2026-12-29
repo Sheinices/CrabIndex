@@ -144,3 +144,37 @@ fn parse_detail_torrents_empty_html_returns_empty() {
             .is_empty()
     );
 }
+
+#[test]
+fn long_episode_uses_its_own_link_and_excludes_footer_magnets() {
+    let html = format!(
+        r#"<h1>Сериал / Series</h1>
+        <div id="torrent_10_info">
+            <div><div>Текст {}</div></div>
+            <a href="/engine/gettorrent.php?id=11">Другая серия</a>
+            <a href="/engine/gettorrent.php?id=10&amp;id=11">Неоднозначный ID</a>
+            <a href="/engine/gettorrent.php?type=file&amp;id=10">Текущая серия</a>
+            <div class="info_d1">Серия 10</div>
+        </div>
+        <div id="torrent_11_info"><div><a href="magnet:?xt=urn:btih:{}">Серия 11</a></div></div>
+        <div id="torrent_12_info"><div class="info_d1">Серия 12</div></div>
+        <footer><a href="magnet:?xt=urn:btih:{}">Другой фильм</a></footer>"#,
+        "я".repeat(5000),
+        "A".repeat(40),
+        "B".repeat(40),
+    );
+    let items = parse_detail_torrents(&html, "https://anistar.org/12-show.html", &["anime"]);
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        items[0].download_path,
+        "/engine/gettorrent.php?type=file&id=10"
+    );
+    assert!(items[0].t.title.ends_with("Серия 10"));
+    assert!(items[0].t.magnet.is_empty());
+    assert_eq!(
+        items[1].t.magnet,
+        format!("magnet:?xt=urn:btih:{}", "a".repeat(40))
+    );
+    assert!(items[2].t.magnet.is_empty());
+    assert_eq!(items[2].download_path, "/engine/gettorrent.php?id=12");
+}

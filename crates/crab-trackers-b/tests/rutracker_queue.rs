@@ -33,6 +33,7 @@ const FEED: &str = r#"<feed xmlns="http://www.w3.org/2005/Atom"><id>tag:rto.feed
 #[derive(Default)]
 struct Source {
     paused: AtomicBool,
+    long_pause: AtomicBool,
     pause_next_listing: AtomicBool,
     listings: Mutex<Vec<String>>,
     topics_ready: AtomicBool,
@@ -46,9 +47,13 @@ struct Source {
 #[async_trait::async_trait]
 impl cf::ChallengeSolver for Source {
     fn retry_at(&self, _: &str) -> Option<DateTime<Utc>> {
-        self.paused
-            .load(SeqCst)
-            .then(|| Utc::now() + chrono::Duration::milliseconds(100))
+        self.paused.load(SeqCst).then(|| {
+            if self.long_pause.load(SeqCst) {
+                Utc::now() + chrono::Duration::hours(2)
+            } else {
+                Utc::now() + chrono::Duration::milliseconds(100)
+            }
+        })
     }
 
     async fn fetch(
@@ -338,6 +343,37 @@ async fn archive_retries_unconfirmed_pages_and_hourly_feed_runs_during_a_host_pa
     }
     assert!(slots()[&first][0].parseAllDeferredAt.is_none());
     assert_eq!(cycle::read_cycle_progress(TRACKER).1, 0);
+
+    // A long pause releases the worker. Resume the same cycle with the
+    // deferred page at the tail, without retrying the source while paused.
+    let start = source.listings.lock().unwrap().len();
+    source.long_pause.store(true, SeqCst);
+    source.pause_next_listing.store(true, SeqCst);
+    assert_eq!(rutracker::parse_all_task(None, 0), "ok");
+    wait_for_archive().await;
+    let (cycle, pending, _) = cycle::read_cycle_progress(TRACKER);
+    let cycle_id = cycle.unwrap().CycleId;
+    assert_eq!(pending, 2);
+    assert!(source.paused.load(SeqCst));
+    assert_eq!(rutracker::parse_all_task(None, 0), "paused");
+    assert_eq!(source.listings.lock().unwrap().len(), start + 1);
+    let first = source.listings.lock().unwrap()[start].clone();
+    assert!(slots()[&first][0].parseAllDeferredAt.is_some());
+    assert_eq!(slots()[&first][0].parseAllFailCount, 0);
+
+    source.paused.store(false, SeqCst);
+    source.long_pause.store(false, SeqCst);
+    assert_eq!(rutracker::parse_all_task(None, 0), "ok");
+    wait_for_archive().await;
+    let (cycle, pending, _) = cycle::read_cycle_progress(TRACKER);
+    assert_eq!(cycle.unwrap().CycleId, cycle_id);
+    assert_eq!(pending, 0);
+    {
+        let listings = source.listings.lock().unwrap();
+        assert_eq!(listings.len(), start + 3);
+        assert_ne!(listings[start + 1], first);
+        assert_eq!(listings[start + 2], first);
+    }
 
     // A changed topic that returns 429 twice cannot trap the entire worker.
     // The failed revision must not replace the stored magnet or size.

@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use crab_core::config::{self, AppOptions, TRACKER_SLUGS};
 use once_cell::sync::Lazy;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -120,16 +119,18 @@ pub fn overview(c: &AppOptions) -> Value {
         .iter()
         .map(|j| job_json(j, now))
         .collect();
-    let with_parse_all: HashSet<&'static str> = crab_core::trackers::parse_all_starters()
-        .iter()
-        .map(|s| s.tracker_name())
-        .collect();
+    let archives = crab_ops::maintenance::resume::status();
     let trackers: Vec<Value> = TRACKER_SLUGS
         .iter()
         .map(|slug| {
-            let parse_all = if with_parse_all.contains(slug) {
-                let s = crab_ops::maintenance::resume::describe(slug);
-                json!({ "running": s.running, "pending": s.pending, "mapCount": s.mapCount })
+            let local = crate::health::parsed_here(c, slug);
+            let parse_all = if let Some(s) = archives.iter().find(|s| s.tracker == *slug) {
+                json!({
+                    "running": s.running,
+                    "pending": s.pending,
+                    "mapCount": s.mapCount,
+                    "retryAtUtc": s.retryAtUtc.filter(|_| local),
+                })
             } else {
                 Value::Null
             };
@@ -153,12 +154,27 @@ pub fn overview(c: &AppOptions) -> Value {
                 "parseAll": parse_all,
                 "login": login,
             });
-            if *slug == "kinozal" && crate::health::parsed_here(c, slug) {
-                match crab_trackers_a::kinozal::hash_queue_status(&c.Kinozal) {
+            if !local {
+                return tracker;
+            }
+            match *slug {
+                "kinozal" => match crab_trackers_a::kinozal::hash_queue_status(&c.Kinozal) {
                     Ok(Some(status)) => tracker["hashQueue"] = json!(status),
                     Ok(None) => {}
                     Err(_) => tracker["hashQueue"] = json!({ "error": true }),
+                },
+                "rutracker" => {
+                    tracker["sizesPending"] = json!(crab_trackers_b::rutracker::sizes_pending(&c.Rutracker));
                 }
+                "anistar" | "viruseproject" => {
+                    if let Some(mut refusal) = c.tracker(slug).and_then(|settings| {
+                        crab_core::parsing::release::last_refusal(slug, &settings.rq_host())
+                    }) {
+                        refusal.retry_at_utc = refusal.retry_at_utc.filter(|until| *until > now);
+                        tracker["sourceRefusal"] = json!(refusal);
+                    }
+                }
+                _ => {}
             }
             tracker
         })
