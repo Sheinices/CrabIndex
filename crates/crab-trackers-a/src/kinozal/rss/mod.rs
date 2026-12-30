@@ -118,9 +118,21 @@ struct Progress {
     saved: usize,
     last_saved_utc: Option<DateTime<Utc>>,
     stats: HashStats,
+    may_login: bool,
 }
 
 impl Progress {
+    fn used(&self) -> usize {
+        self.attempted + self.stats.cached
+    }
+
+    fn append_summary(&self, summary: &mut String, remaining: usize) {
+        summary.push_str(&format!(
+            " attempted={} saved={} cached={} missingHash={} remaining={remaining}",
+            self.attempted, self.saved, self.stats.cached, self.stats.missing
+        ));
+    }
+
     fn report(&self, host: &str, failed: bool, previous: Option<&HashRun>) -> HashRun {
         let outcome = if failed {
             if source::active_http_pause(host).is_some_and(|p| p.status == Some(429)) {
@@ -159,15 +171,24 @@ fn auth_source(settings: &TrackerSettings) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HashPhase {
+    BeforeListing,
+    AfterListing,
+}
+
 async fn resolve(
     settings: &TrackerSettings,
     queue: &mut Queue,
     progress: &mut Progress,
+    phase: HashPhase,
     ct: &CancellationToken,
 ) -> anyhow::Result<()> {
-    // At most one password login per run. A static cookie is never replaced.
-    let mut may_login = settings.cookie_opt().is_none();
-    for id in queue.due(Utc::now()) {
+    let mut jobs = queue.due(Utc::now(), progress.used());
+    if phase == HashPhase::BeforeListing {
+        jobs.truncate(1);
+    }
+    for id in jobs {
         trackers::check(ct)?;
         check_settings(settings)?;
         let job = &mut queue.pending[&id];
@@ -181,8 +202,8 @@ async fn resolve(
             continue;
         }
         if login::cookie_header(settings).is_none() {
-            ensure!(may_login, "id={id} login required");
-            may_login = false;
+            ensure!(progress.may_login, "id={id} login required");
+            progress.may_login = false;
             login_for_job(ct).await?;
             check_settings(settings)?;
         }
@@ -192,10 +213,10 @@ async fn resolve(
             let result = fetch_hash(settings, id, job.listing_category(), 0, None, ct).await;
             trackers::check(ct)?;
             check_settings(settings)?;
-            if !may_login || !matches!(result, Err(HashError::SessionExpired)) {
+            if !progress.may_login || !matches!(result, Err(HashError::SessionExpired)) {
                 break result;
             }
-            may_login = false;
+            progress.may_login = false;
             login_for_job(ct).await?;
             check_settings(settings)?;
         };
@@ -232,16 +253,24 @@ async fn resolve(
     Ok(())
 }
 
-pub(super) async fn parse(
+/// Page zero shares one queue and one hash budget across recovery, RSS and
+/// HTML. Returning None hands that same queue to the HTML listing.
+pub(super) async fn start_fresh(
     settings: &TrackerSettings,
+    fresh: &mut FreshQueue,
     ct: &CancellationToken,
 ) -> Option<(StatusCode, String)> {
-    let (status, message) = match run(settings, ct).await {
+    let (status, message) = match run(settings, fresh, ct).await {
         Ok(result) => result?,
-        Err(error) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("RSS error: {error:#}"),
-        ),
+        Err(error) => {
+            let mut message = format!("fresh parse error: {error:#}");
+            if fresh.progress.used() > 0 {
+                fresh
+                    .progress
+                    .append_summary(&mut message, fresh.queue.pending.len());
+            }
+            (StatusCode::SERVICE_UNAVAILABLE, message)
+        }
     };
     parser_log::write(TRACKER_NAME, &message);
     Some((status, message))
@@ -249,12 +278,16 @@ pub(super) async fn parse(
 
 async fn run(
     settings: &TrackerSettings,
+    fresh: &mut FreshQueue,
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<(StatusCode, String)>> {
-    let Some(feed) = endpoint(settings)? else {
+    let feed = endpoint(settings)?;
+    if let Some(response) = fresh.recover(settings, ct).await? {
+        return Ok(Some(response));
+    }
+    let Some(feed) = feed else {
         return Ok(None);
     };
-    let mut fresh = FreshQueue::load(settings)?;
     let queue = &mut fresh.queue;
     let attempt = ListingAttempt::new(TRACKER_NAME, Some(ct));
     let response = ct
@@ -265,7 +298,7 @@ async fn run(
     let now = Utc::now();
     let (listing, issue) = match response {
         feed::Response::Ready(listing) => (listing, None),
-        feed::Response::Missing if queue.due(now).is_empty() => {
+        feed::Response::Missing if queue.next_try().is_none_or(|when| when > now) => {
             parser_log::write(TRACKER_NAME, "RSS unavailable, using HTML");
             return Ok(None);
         }
@@ -314,7 +347,7 @@ async fn run(
         );
     }
     let (status, summary) = fresh
-        .process(settings, ct, HASH_BUDGET, status, summary)
+        .process(settings, ct, HashPhase::AfterListing, status, summary)
         .await?;
     if status.is_success() {
         source::fresh_finished(&settings.host);
@@ -326,17 +359,83 @@ async fn run(
 pub(super) struct FreshQueue {
     path: String,
     queue: Queue,
+    progress: Progress,
+    remaining: Duration,
 }
 
 impl FreshQueue {
     pub fn load(settings: &TrackerSettings) -> anyhow::Result<Self> {
         let path = queue::path(&Url::parse(&settings.host)?);
         let queue = Queue::load(&path)?;
-        Ok(Self { path, queue })
+        Ok(Self {
+            path,
+            queue,
+            progress: Progress {
+                // At most one password login across both phases. Never
+                // replace a configured cookie.
+                may_login: settings.cookie_opt().is_none(),
+                ..Progress::default()
+            },
+            remaining: HASH_BUDGET,
+        })
     }
 
-    pub fn ready(&self) -> bool {
-        self.queue.next_try().is_some_and(|when| when <= Utc::now())
+    pub fn needs_mixed_listing(&self) -> bool {
+        self.progress.used() > 0 || self.queue.next_try().is_some_and(|when| when <= Utc::now())
+    }
+
+    async fn recover(
+        &mut self,
+        settings: &TrackerSettings,
+        ct: &CancellationToken,
+    ) -> anyhow::Result<Option<(StatusCode, String)>> {
+        let host = &settings.host;
+        let Some((429, until)) = source::last_http_refusal(host) else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        if until > now
+            || self.queue.next_try().is_none_or(|when| when > now)
+            || listing_blocked(settings).is_some()
+            || quota::blocked(host, false).is_some()
+            || auth_source(settings) == "missing"
+        {
+            return Ok(None);
+        }
+
+        trackers::check(ct)?;
+        check_settings(settings)?;
+        // Record the next turn before either network operation. A refusal
+        // on the listing can otherwise exit without saving any queue data.
+        let hash_first = !self.queue.listing_first_after_429;
+        self.queue.listing_first_after_429 = hash_first;
+        self.queue.save(&self.path)?;
+        let first = if hash_first { "hash" } else { "listing" };
+        let message = format!(
+            "429 recovery first={first} pending={}",
+            self.queue.pending.len()
+        );
+        parser_log::write(TRACKER_NAME, &message);
+        if !hash_first {
+            return Ok(None);
+        }
+
+        let (status, summary) = self
+            .process(
+                settings,
+                ct,
+                HashPhase::BeforeListing,
+                StatusCode::OK,
+                message,
+            )
+            .await?;
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            return Ok(Some((status, summary)));
+        }
+        // The first job is durable even if reading the listing fails.
+        // An individual missing file does not prevent discovering new IDs.
+        parser_log::write(TRACKER_NAME, &summary);
+        Ok(None)
     }
 
     pub fn checkpoint(
@@ -365,7 +464,7 @@ impl FreshQueue {
         start: Instant,
     ) -> anyhow::Result<(StatusCode, String)> {
         let pending = self.queue.pending.len();
-        if pending == 0 {
+        if pending == 0 && !self.queue.listing_first_after_429 {
             return Ok((StatusCode::OK, String::new()));
         }
         let message = format!("HTML hash queue pending={pending}");
@@ -387,9 +486,15 @@ impl FreshQueue {
                 format!("paused ({message}, time budget exhausted)"),
             ));
         }
-        let budget = HASH_BUDGET.min(remaining);
+        self.remaining = self.remaining.min(remaining);
         let (status, summary) = self
-            .process(settings, ct, budget, StatusCode::OK, message)
+            .process(
+                settings,
+                ct,
+                HashPhase::AfterListing,
+                StatusCode::OK,
+                message,
+            )
             .await?;
         parser_log::write(TRACKER_NAME, &summary);
         if status.is_success() && self.queue.pending.is_empty() {
@@ -402,19 +507,25 @@ impl FreshQueue {
         &mut self,
         settings: &TrackerSettings,
         ct: &CancellationToken,
-        budget: Duration,
+        phase: HashPhase,
         mut status: StatusCode,
         mut summary: String,
     ) -> anyhow::Result<(StatusCode, String)> {
         let queue = &mut self.queue;
-        let mut progress = Progress::default();
-        let result = tokio::time::timeout(budget, resolve(settings, queue, &mut progress, ct))
+        let progress = &mut self.progress;
+        let attempted_before = progress.attempted;
+        let completed_before = progress.saved + progress.stats.cached;
+        let start = Instant::now();
+        let work = resolve(settings, queue, progress, phase, ct);
+        let result = tokio::time::timeout(self.remaining, work)
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("hash time budget exhausted")));
+        self.remaining = self.remaining.saturating_sub(start.elapsed());
 
         // Commit partial progress even if a later request was refused or cancelled.
         let stats = &progress.stats;
-        if progress.saved + stats.cached > 0 {
+        let completed = progress.saved + stats.cached > completed_before;
+        if completed {
             // The master index can contain hundreds of thousands of keys.
             tokio::task::spawn_blocking(fdb::try_save_changes_if_dirty)
                 .await?
@@ -422,24 +533,22 @@ impl FreshQueue {
         }
         // Keep the last actual attempt across empty RSS reads and paused runs.
         // In particular a 429 changes no jobs, but is useful even after restart.
-        let report = (progress.attempted > 0 || result.is_err())
+        let report = (progress.attempted > attempted_before || result.is_err())
             && !ct.is_cancelled()
             && check_settings(settings).is_ok();
         if report {
             queue.last_run =
                 Some(progress.report(&settings.host, result.is_err(), queue.last_run.as_ref()));
         }
-        if report || progress.saved + stats.cached + stats.missing > 0 {
+        let recovered =
+            phase == HashPhase::AfterListing && queue.listing_first_after_429 && result.is_ok();
+        if recovered {
+            queue.listing_first_after_429 = false;
+        }
+        if report || recovered || completed || stats.missing > 0 {
             queue.save(&self.path)?;
         }
-        summary.push_str(&format!(
-            " attempted={} saved={} cached={} missingHash={} remaining={}",
-            progress.attempted,
-            progress.saved,
-            stats.cached,
-            stats.missing,
-            queue.pending.len()
-        ));
+        progress.append_summary(&mut summary, queue.pending.len());
         if let Err(error) = result {
             status = StatusCode::SERVICE_UNAVAILABLE;
             summary.push_str(&format!(" / {error}"));

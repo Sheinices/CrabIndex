@@ -100,6 +100,10 @@ pub(super) struct Queue {
     pub pending: IndexMap<i32, Job>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<HashRun>,
+    // Alternate only eligible recovery turns. The HTTP streak is reset by a
+    // successful hash, even if the very next listing receives another 429.
+    #[serde(default)]
+    pub listing_first_after_429: bool,
 }
 
 #[derive(Default)]
@@ -274,7 +278,7 @@ impl Queue {
         Ok(())
     }
 
-    pub fn due(&self, now: DateTime<Utc>) -> Vec<i32> {
+    pub fn due(&self, now: DateTime<Utc>, used: usize) -> Vec<i32> {
         let mut jobs: Vec<_> = self
             .pending
             .iter()
@@ -290,9 +294,14 @@ impl Queue {
                 Reverse(id),
             )
         });
-        let split = jobs.len().min(PER_RUN * 2 / 3);
+        // A job taken before the listing spends a fresh slot. Keep all four
+        // places for older releases when selecting the rest of the batch.
+        let split = jobs.len().min((PER_RUN * 2 / 3).saturating_sub(used));
         jobs[split..].sort_by_key(|(_, job)| (job.next_try, job.release.published));
-        jobs.into_iter().take(PER_RUN).map(|(&id, _)| id).collect()
+        jobs.into_iter()
+            .take(PER_RUN.saturating_sub(used))
+            .map(|(&id, _)| id)
+            .collect()
     }
 }
 
@@ -411,8 +420,8 @@ mod tests {
         queue.add(releases, "https://example.test", now);
         let bytes = serde_json::to_vec(&queue).unwrap();
         let queue: Queue = serde_json::from_slice(&bytes).unwrap();
-        assert!(queue.due(now).is_empty());
-        assert_eq!(queue.due(now + TimeDelta::minutes(15)), [42]);
+        assert!(queue.due(now, 0).is_empty());
+        assert_eq!(queue.due(now + TimeDelta::minutes(15), 0), [42]);
         let release = &queue.pending[&42].release;
         assert!(!covers(release, "Другое название", now));
         assert!(!covers(release, "Тест", now - TimeDelta::hours(1)));
@@ -438,7 +447,7 @@ mod tests {
                 .add_html(42, listing("1 ГБ", sid), true, false, now)
                 .unwrap();
         }
-        assert!(queue.due(now).is_empty());
+        assert!(queue.due(now, 0).is_empty());
         assert_eq!(queue.pending[&42].failures, 1);
         assert_eq!(queue.next_try(), Some(now + TimeDelta::minutes(15)));
         let mut old = queue.pending[&42].row(host, 42).unwrap();
@@ -449,7 +458,7 @@ mod tests {
         let changed = listing("2 ГБ", 8);
         assert!(!covers_html(&old, &changed.row));
         queue.add_html(42, changed, true, true, now).unwrap();
-        assert_eq!(queue.due(now), [42]);
+        assert_eq!(queue.due(now, 0), [42]);
         assert_eq!(queue.pending[&42].failures, 0);
         let mut stale = listing("1 ГБ", 1);
         stale.row.createTime -= TimeDelta::hours(1);
@@ -470,11 +479,15 @@ mod tests {
         queue.pending[&1].failures = 5;
         queue.pending[&2].defer(now);
         queue.pending[&100].revision = true;
-        let due = queue.due(now);
+        let due = queue.due(now, 0);
         assert_eq!(due.len(), PER_RUN);
         assert_eq!(due[0], 99);
         assert!(due.contains(&1));
         assert!(!due.contains(&2));
+        queue.pending.shift_remove(&due[0]);
+        assert_eq!(queue.due(now, 1), due[1..]);
+        assert!(queue.due(now, PER_RUN).is_empty());
+
         let mut retry = job(now);
         for _ in 0..300 {
             retry.defer(now);

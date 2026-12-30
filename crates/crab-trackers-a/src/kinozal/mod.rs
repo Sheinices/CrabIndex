@@ -607,11 +607,27 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
         let start = Instant::now();
         let config = conf();
         let settings = &config.Kinozal;
-        if page == 0 && !source::site_paused(&settings.host) {
-            if let Some((code, message)) = rss::parse(settings, &ct).await {
+        let mut fresh = None;
+        if page == 0 {
+            if source::site_paused(&settings.host) {
+                let reason =
+                    listing_blocked(settings).unwrap_or_else(|| trackers::PAUSED_RESULT.to_owned());
+                trackers::log_parse_skipped(TRACKER_NAME, &reason);
+                return reason;
+            }
+            let mut queue = match rss::FreshQueue::load(settings) {
+                Ok(queue) => queue,
+                Err(error) => {
+                    let (code, message) = html_error(error);
+                    status = code;
+                    return message;
+                }
+            };
+            if let Some((code, message)) = rss::start_fresh(settings, &mut queue, &ct).await {
                 status = code;
                 return message;
             }
+            fresh = Some(queue);
         }
         if let Some(reason) = listing_blocked(settings) {
             trackers::log_parse_skipped(TRACKER_NAME, &reason);
@@ -624,7 +640,7 @@ async fn parse_response(page: i32) -> (StatusCode, String) {
                 return reason;
             }
         }
-        let (code, message) = parse_html(settings, page, &ct, start).await;
+        let (code, message) = parse_html(settings, page, fresh, &ct, start).await;
         status = code;
         message
     })
@@ -640,21 +656,16 @@ fn html_error(error: anyhow::Error) -> (StatusCode, String) {
 async fn parse_html(
     settings: &TrackerSettings,
     page: i32,
+    mut fresh: Option<rss::FreshQueue>,
     ct: &CancellationToken,
     start: Instant,
 ) -> (StatusCode, String) {
-    let mut fresh = if page == 0 {
-        match rss::FreshQueue::load(settings) {
-            Ok(queue) => Some(queue),
-            Err(error) => return html_error(error),
-        }
-    } else {
-        None
-    };
-    // During recovery read one mixed listing before the ready backlog.
-    // Spending 25 requests on sections first can exhaust the whole turn.
+    // Keep the mixed listing even if the opening hash emptied the queue
+    // and cleared the HTTP pause. Never spend the recovery turn on 25 sections.
     let recent = page == 0
-        && (fresh.as_ref().is_some_and(rss::FreshQueue::ready)
+        && (fresh
+            .as_ref()
+            .is_some_and(rss::FreshQueue::needs_mixed_listing)
             || source::needs_fresh(&settings.host)
             || cf::awaiting_probe_since(&settings.host).is_some());
     let cats: Vec<_> = if recent {

@@ -228,7 +228,14 @@ async fn run_hash_attempt(host: &str, phase: &str) {
     for private in ["private-", "http://", "Movie", "details.php", "magnet:"] {
         assert!(!public.contains(private), "{public}");
     }
-    assert_eq!(parse_status::snapshot()["kinozal"].consecutive_failures, 0);
+    let listings = parse_status::snapshot();
+    if phase == "hash-opening-limited" {
+        // The opening hash was refused before we could read the feed.
+        // Do not invent a successful listing or count a listing failure.
+        assert!(!listings.contains_key("kinozal"));
+    } else {
+        assert_eq!(listings["kinozal"].consecutive_failures, 0);
+    }
     if phase == "hash-recovered" {
         assert!(response.contains("saved=1"), "{response}");
         assert_eq!(run["outcome"], "saved");
@@ -241,6 +248,7 @@ async fn run_hash_attempt(host: &str, phase: &str) {
     let (streak, minutes, saved) = match phase {
         "hash-first" => (1, 15, 0),
         "hash-repeat" => (2, 30, 0),
+        "hash-opening-limited" => (3, 60, 0),
         // The newest release succeeds before an older request gets 429.
         "hash-partial" => (1, 15, 1),
         _ => panic!("invalid phase"),
@@ -285,6 +293,11 @@ async fn child_process(port: u16) {
     if phase.starts_with("hash-") {
         set_current(config);
         run_hash_attempt(&host, &phase).await;
+        return;
+    }
+    if phase.starts_with("opening-") {
+        set_current(config);
+        check_opening_result(&phase).await;
         return;
     }
     if phase == "ready-backlog" {
@@ -699,6 +712,13 @@ async fn check_limits(site: &Site, host: &str) {
     assert_eq!(pending().as_object().unwrap().len(), 3);
 }
 
+fn expire_site_pause() {
+    let mut pause: Value = serde_json::from_slice(&fs::read(PAUSE_FILE).unwrap()).unwrap();
+    assert_eq!(pause["status"], 429);
+    pause["until"] = (Utc::now() - TimeDelta::minutes(1)).to_rfc3339().into();
+    fs::write(PAUSE_FILE, serde_json::to_vec(&pause).unwrap()).unwrap();
+}
+
 async fn check_hash_backoff(site: &Site, host: &str, port: u16) {
     // Use a clean queue. Only the clock in the loopback fixture advances.
     let previous = std::env::current_dir().unwrap();
@@ -712,10 +732,13 @@ async fn check_hash_backoff(site: &Site, host: &str, port: u16) {
     );
     launch_parser(port, "hash-first").await;
     site.took(&["rss", "2001"]);
-    for phase in ["hash-repeat", "hash-partial", "hash-recovered"] {
-        let mut pause: Value = serde_json::from_slice(&fs::read(PAUSE_FILE).unwrap()).unwrap();
-        pause["until"] = (Utc::now() - TimeDelta::minutes(1)).to_rfc3339().into();
-        fs::write(PAUSE_FILE, serde_json::to_vec(&pause).unwrap()).unwrap();
+    for phase in [
+        "hash-repeat",
+        "hash-opening-limited",
+        "hash-partial",
+        "hash-recovered",
+    ] {
+        expire_site_pause();
         if phase == "hash-repeat" {
             // A successful public feed with only deferred jobs must not
             // reset the authenticated rate limit or overwrite the last run.
@@ -735,12 +758,77 @@ async fn check_hash_backoff(site: &Site, host: &str, port: u16) {
             site.publish(host, &[2001], 14);
         }
         launch_parser(port, phase).await;
-        if phase == "hash-partial" {
-            site.took(&["rss", "2002", "2001"]);
-        } else {
-            site.took(&["rss", "2001"]);
+        match phase {
+            "hash-opening-limited" => site.took(&["2001"]),
+            "hash-partial" => site.took(&["rss", "2002", "2001"]),
+            "hash-recovered" => site.took(&["2001", "rss"]),
+            _ => site.took(&["rss", "2001"]),
         }
     }
+    std::env::set_current_dir(previous).unwrap();
+}
+
+async fn check_opening_result(phase: &str) {
+    let response = kinozal::parse(0).await;
+    let status = serde_json::to_value(queue_status()).unwrap();
+    let run = &status["lastRun"];
+    match phase {
+        "opening-seed" => {
+            assert!(response.contains("HTTP 429"), "{response}");
+            assert_eq!(status["pending"], 2);
+            assert_eq!(run["saved"], 0);
+        }
+        "opening-feed-limited" => {
+            assert!(response.contains("HTTP 429"), "{response}");
+            assert!(response.contains("attempted=1 saved=1"), "{response}");
+            assert_eq!(status["httpStatus"], 429);
+            assert_eq!(status["consecutive429"], 1);
+            assert_eq!(status["pending"], 1);
+            assert_eq!(run["attempted"], 1);
+            assert_eq!(run["saved"], 1);
+            assert_eq!(run["outcome"], "saved");
+            assert!(run["lastSuccessUtc"].is_string());
+            assert_eq!(
+                saved(3012).magnet,
+                format!("magnet:?xt=urn:btih:{:040X}", 3012)
+            );
+            assert!(pending()["3012"].is_null());
+            assert!(pending()["3011"].is_object());
+            assert!(kinozal::parse(0).await.starts_with("paused"));
+        }
+        "opening-resume" => {
+            assert!(response.contains("saved=2"), "{response}");
+            assert_eq!(status["pending"], 0);
+            assert_eq!(run["attempted"], 2);
+        }
+        _ => panic!("invalid opening phase"),
+    }
+}
+
+async fn check_opening_checkpoint(site: &Site, host: &str, port: u16) {
+    let previous = std::env::current_dir().unwrap();
+    fs::create_dir("opening").unwrap();
+    std::env::set_current_dir("opening").unwrap();
+    site.publish(host, &[3011, 3012], 14);
+    site.replies
+        .lock()
+        .insert(3012, (StatusCode::TOO_MANY_REQUESTS, String::new()));
+    launch_parser(port, "opening-seed").await;
+    site.took(&["rss", "3012"]);
+
+    expire_site_pause();
+    site.replies.lock().clear();
+    *site.status.lock() = StatusCode::TOO_MANY_REQUESTS;
+    launch_parser(port, "opening-feed-limited").await;
+    site.took(&["3012", "rss"]);
+
+    // A confirmed hash reset the HTTP streak. The next turn must still
+    // read the feed first, even after restarting the process.
+    expire_site_pause();
+    *site.status.lock() = StatusCode::OK;
+    site.publish(host, &[3013], 15);
+    launch_parser(port, "opening-resume").await;
+    site.took(&["rss", "3013", "3011"]);
     std::env::set_current_dir(previous).unwrap();
 }
 
@@ -812,6 +900,7 @@ async fn rss_queue_recovers_after_restart() {
     launch_parser(address.port(), "site-pause").await;
     site.took(&[]);
     check_hash_backoff(&site, &host, address.port()).await;
+    check_opening_checkpoint(&site, &host, address.port()).await;
 
     server.abort();
     std::env::set_current_dir(original).unwrap();

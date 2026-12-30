@@ -107,6 +107,8 @@ async fn parse(host: String) {
         "resumed" => {
             assert!(response.contains("saved=12"), "{response}");
             assert_eq!(public["pending"], 2);
+            assert_eq!(public["lastRun"]["attempted"], 12);
+            assert_eq!(public["lastRun"]["saved"], 12);
             assert_eq!(kinozal::parse_all_task(), "paused");
         }
         "finished" => {
@@ -199,9 +201,15 @@ async fn html_queue_recovers_after_restart() {
     assert_eq!(queue["pending"]["1013"]["failures"], 0);
     assert!(queue["pending"]["1014"].is_null());
 
-    fs::write(dir.join(PAUSE), expired.to_string()).unwrap();
+    let mut pause: Value = serde_json::from_slice(&fs::read(dir.join(PAUSE)).unwrap()).unwrap();
+    assert_eq!(pause["status"], 429);
+    pause["until"] = expired["until"].clone();
+    fs::write(dir.join(PAUSE), pause.to_string()).unwrap();
     launch(&host, &dir, "resumed").await;
-    assert_eq!(site.hashes.lock()[3], 2000);
+    // The first job uses one of the twelve slots. Then the mixed listing
+    // introduces 2000, which takes precedence over the existing backlog.
+    assert_eq!(site.hashes.lock()[3..5], [1013, 2000]);
+    assert_eq!(site.hashes.lock().len(), 15);
     launch(&host, &dir, "finished").await;
     launch(&host, &dir, "partial").await;
     assert_eq!(
