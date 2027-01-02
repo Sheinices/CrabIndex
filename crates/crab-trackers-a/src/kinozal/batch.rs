@@ -95,17 +95,14 @@ impl Batch {
         settings: &TrackerSettings,
         fresh: &mut FreshQueue,
     ) -> anyhow::Result<()> {
-        if self.pending.is_empty() {
+        let Some(page) = self.pages.last_mut() else {
             return Ok(());
-        }
-        let page = &mut self.pages[self.pending[0].page];
-        let count = self.pending.len();
+        };
         let jobs = self
             .pending
             .drain(..)
             .map(|job| (job.id, job.item, job.known));
-        fresh.checkpoint(settings, jobs, page.cat == ALL_CATEGORIES)?;
-        page.queued = count;
+        page.queued = fresh.checkpoint(settings, jobs, page.cat == ALL_CATEGORIES)?;
         Ok(())
     }
 

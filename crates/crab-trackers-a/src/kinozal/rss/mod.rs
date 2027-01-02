@@ -89,6 +89,7 @@ pub fn hash_queue_status(settings: &TrackerSettings) -> anyhow::Result<Option<Ha
     }
     let retry_at_utc = queue
         .next_try()
+        .max(queue.next_turn())
         .max(super::listing_retry_at(settings))
         .max(quota.as_ref().map(|q| q.deadline(false)))
         .filter(|until| *until > now);
@@ -116,6 +117,7 @@ fn check_settings(settings: &TrackerSettings) -> anyhow::Result<()> {
 struct Progress {
     attempted: usize,
     saved: usize,
+    saved_new: usize,
     last_saved_utc: Option<DateTime<Utc>>,
     stats: HashStats,
     may_login: bool,
@@ -128,8 +130,8 @@ impl Progress {
 
     fn append_summary(&self, summary: &mut String, remaining: usize) {
         summary.push_str(&format!(
-            " attempted={} saved={} cached={} missingHash={} remaining={remaining}",
-            self.attempted, self.saved, self.stats.cached, self.stats.missing
+            " attempted={} saved={} cached={} missingHash={} remaining={remaining} new={}",
+            self.attempted, self.saved, self.stats.cached, self.stats.missing, self.saved_new
         ));
     }
 
@@ -171,6 +173,12 @@ fn auth_source(settings: &TrackerSettings) -> &'static str {
     }
 }
 
+fn hash_blocked(settings: &TrackerSettings) -> Option<String> {
+    listing_blocked(settings).or_else(|| {
+        quota::blocked(&settings.host, false).map(|reason| format!("paused ({reason})"))
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HashPhase {
     BeforeListing,
@@ -184,11 +192,15 @@ async fn resolve(
     phase: HashPhase,
     ct: &CancellationToken,
 ) -> anyhow::Result<()> {
+    let limit = queue.request_limit();
     let mut jobs = queue.due(Utc::now(), progress.used());
     if phase == HashPhase::BeforeListing {
         jobs.truncate(1);
     }
     for id in jobs {
+        if progress.attempted >= limit {
+            break;
+        }
         trackers::check(ct)?;
         check_settings(settings)?;
         let job = &mut queue.pending[&id];
@@ -225,6 +237,7 @@ async fn resolve(
                 progress.stats.repeated = None;
                 row.magnet = format!("magnet:?xt=urn:btih:{}", hash.to_ascii_uppercase());
                 ensure!(job.save(row), "FileDB write failed for id={id}");
+                progress.saved_new += usize::from(!job.revision);
                 queue.pending.shift_remove(&id);
                 progress.saved += 1;
                 progress.last_saved_utc = Some(Utc::now());
@@ -282,6 +295,9 @@ async fn run(
     ct: &CancellationToken,
 ) -> anyhow::Result<Option<(StatusCode, String)>> {
     let feed = endpoint(settings)?;
+    if let Some(response) = fresh.paced_turn(settings, ct).await? {
+        return Ok(Some(response));
+    }
     if let Some(response) = fresh.recover(settings, ct).await? {
         return Ok(Some(response));
     }
@@ -311,10 +327,11 @@ async fn run(
     let added = queue.add(listing.releases, &settings.host, now);
     let invalid = listing.invalid + added.invalid;
     let pending = queue.pending.len();
-    if added.queued > 0 || before != pending {
+    let complete = issue.is_none() && invalid == 0;
+    let recorded = complete && queue.record_listing(now);
+    if added.queued > 0 || before != pending || recorded {
         queue.save(&fresh.path)?;
     }
-    let complete = issue.is_none() && invalid == 0;
     attempt.finish(complete);
     let status = if added.overflow > 0 {
         StatusCode::SERVICE_UNAVAILABLE
@@ -332,10 +349,7 @@ async fn run(
     if let Some(reason) = issue {
         summary.push_str(&format!(" / {reason}"));
     }
-    let blocked = listing_blocked(settings).or_else(|| {
-        quota::blocked(&settings.host, false).map(|reason| format!("paused ({reason})"))
-    });
-    if let Some(reason) = blocked {
+    if let Some(reason) = hash_blocked(settings) {
         return Ok(Some((status, format!("{reason} {summary}"))));
     }
 
@@ -359,6 +373,7 @@ async fn run(
 pub(super) struct FreshQueue {
     path: String,
     queue: Queue,
+    html_overflow: usize,
     progress: Progress,
     remaining: Duration,
 }
@@ -370,6 +385,7 @@ impl FreshQueue {
         Ok(Self {
             path,
             queue,
+            html_overflow: 0,
             progress: Progress {
                 // At most one password login across both phases. Never
                 // replace a configured cookie.
@@ -381,7 +397,52 @@ impl FreshQueue {
     }
 
     pub fn needs_mixed_listing(&self) -> bool {
-        self.progress.used() > 0 || self.queue.next_try().is_some_and(|when| when <= Utc::now())
+        self.queue.paced_until().is_some()
+            || self.progress.used() > 0
+            || self.queue.next_try().is_some_and(|when| when <= Utc::now())
+    }
+
+    /// Reserve the smaller budget even on turns that will read a listing.
+    /// Queue-only runs do not count as successful or failed listing reads.
+    async fn paced_turn(
+        &mut self,
+        settings: &TrackerSettings,
+        ct: &CancellationToken,
+    ) -> anyhow::Result<Option<(StatusCode, String)>> {
+        let now = Utc::now();
+        if let Some(until) = self.queue.start_turn(&settings.host, now) {
+            return Ok(Some((
+                StatusCode::OK,
+                format!("paused (next paced turn at {until})"),
+            )));
+        }
+        if self.queue.paced_until().is_none() {
+            return Ok(None);
+        }
+
+        trackers::check(ct)?;
+        check_settings(settings)?;
+        self.queue.save(&self.path)?;
+        if self.queue.listing_first_after_429
+            || source::needs_fresh(&settings.host)
+            || !self.queue.reuse_listing(now)
+        {
+            return Ok(None);
+        }
+        if let Some(reason) = hash_blocked(settings) {
+            return Ok(Some((StatusCode::OK, reason)));
+        }
+
+        let message = format!("Paced hash queue pending={}", self.queue.pending.len());
+        self.process(
+            settings,
+            ct,
+            HashPhase::AfterListing,
+            StatusCode::OK,
+            message,
+        )
+        .await
+        .map(Some)
     }
 
     async fn recover(
@@ -396,8 +457,7 @@ impl FreshQueue {
         let now = Utc::now();
         if until > now
             || self.queue.next_try().is_none_or(|when| when > now)
-            || listing_blocked(settings).is_some()
-            || quota::blocked(host, false).is_some()
+            || hash_blocked(settings).is_some()
             || auth_source(settings) == "missing"
         {
             return Ok(None);
@@ -441,20 +501,30 @@ impl FreshQueue {
     pub fn checkpoint(
         &mut self,
         settings: &TrackerSettings,
-        jobs: impl Iterator<Item = (i32, parser::ListingRow, bool)>,
+        jobs: impl ExactSizeIterator<Item = (i32, parser::ListingRow, bool)>,
         mixed: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<usize> {
         check_settings(settings)?;
         let now = Utc::now();
+        let count = jobs.len();
+        let mut accepted = 0;
         let mut error = None;
         for (id, row, known) in jobs {
-            if let Err(err) = self.queue.add_html(id, row, mixed, known, now) {
-                error = Some(err);
+            match self.queue.add_html(id, row, mixed, known, now) {
+                Ok(queued) => accepted += usize::from(queued),
+                Err(err) => error = Some(err),
             }
         }
+        let recorded = error.is_none() && mixed && self.queue.record_listing(now);
         // Keep the accepted jobs even when the queue filled up mid-page.
-        self.queue.save(&self.path)?;
-        error.map_or(Ok(()), Err)
+        if accepted > 0 || recorded {
+            self.queue.save(&self.path)?;
+        }
+        if let Some(error) = error {
+            return Err(error);
+        }
+        self.html_overflow += count - accepted;
+        Ok(accepted)
     }
 
     pub async fn finish_html(
@@ -467,7 +537,13 @@ impl FreshQueue {
         if pending == 0 && !self.queue.listing_first_after_429 {
             return Ok((StatusCode::OK, String::new()));
         }
-        let message = format!("HTML hash queue pending={pending}");
+        let mut message = format!("HTML hash queue pending={pending}");
+        let status = if self.html_overflow > 0 {
+            message.push_str(&format!(" overflow={}", self.html_overflow));
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
         parser_log::write(TRACKER_NAME, &message);
         if let Some(reason) =
             listing_blocked(settings).or_else(|| quota::blocked(&settings.host, false))
@@ -488,13 +564,7 @@ impl FreshQueue {
         }
         self.remaining = self.remaining.min(remaining);
         let (status, summary) = self
-            .process(
-                settings,
-                ct,
-                HashPhase::AfterListing,
-                StatusCode::OK,
-                message,
-            )
+            .process(settings, ct, HashPhase::AfterListing, status, message)
             .await?;
         parser_log::write(TRACKER_NAME, &summary);
         if status.is_success() && self.queue.pending.is_empty() {
@@ -549,6 +619,13 @@ impl FreshQueue {
             queue.save(&self.path)?;
         }
         progress.append_summary(&mut summary, queue.pending.len());
+        if let Some(until) = queue.paced_until() {
+            summary.push_str(&format!(
+                " pacedUntil={} budget={}",
+                until.to_rfc3339(),
+                queue.request_limit()
+            ));
+        }
         if let Err(error) = result {
             status = StatusCode::SERVICE_UNAVAILABLE;
             summary.push_str(&format!(" / {error}"));

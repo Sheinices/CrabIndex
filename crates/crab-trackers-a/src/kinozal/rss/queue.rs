@@ -17,12 +17,15 @@ use std::cmp::Reverse;
 use std::io::ErrorKind;
 use url::Url;
 
-use super::super::{parser, ALL_CATEGORIES, FRESH_INTERVAL};
+use super::super::{parser, source, ALL_CATEGORIES, FRESH_INTERVAL};
 use super::feed::Release;
 use super::{HashRun, TRACKER_NAME};
 
 const MAX_PENDING: usize = 4096;
 const PER_RUN: usize = 12;
+const PACED_FRESH: usize = 2;
+const OLD_JOB_EVERY: u8 = 4;
+const TURN_SLACK: TimeDelta = TimeDelta::minutes(1);
 
 /// Only fields supplied by the listing. Rebuild URLs from the active origin.
 #[derive(Deserialize, Serialize)]
@@ -47,7 +50,7 @@ pub(super) struct Job {
     pub release: Release,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     html: Option<HtmlFields>,
-    revision: bool,
+    pub revision: bool,
     failures: u8,
     next_try: DateTime<Utc>,
 }
@@ -104,6 +107,19 @@ pub(super) struct Queue {
     // successful hash, even if the very next listing receives another 429.
     #[serde(default)]
     pub listing_first_after_429: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pacing: Option<Pacing>,
+}
+
+/// Only the scheduled fresh parser advances these times. Reading the status,
+/// restarting or retrying a cron request must not create a new allowance.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Pacing {
+    until: DateTime<Utc>,
+    next_turn: DateTime<Utc>,
+    last_listing: Option<DateTime<Utc>>,
+    turn: u8,
 }
 
 #[derive(Default)]
@@ -166,9 +182,84 @@ impl Queue {
 
     fn backlog(&self, path: String, now: DateTime<Utc>) -> Backlog {
         let ready = self.pending.values().any(|job| job.next_try <= now);
+        // An archive burst would undo the slower pace even on an empty
+        // listing. Release the reservation if fresh cron stops running.
+        let reserved = self.pacing.as_ref().and_then(|pace| {
+            let end = pace.next_turn.checked_add_signed(FRESH_INTERVAL)?;
+            Some(end.min(pace.until))
+        });
         Backlog {
             path,
-            until: ready.then_some(now + FRESH_INTERVAL),
+            until: ready.then_some(now + FRESH_INTERVAL).max(reserved),
+        }
+    }
+
+    pub fn paced_until(&self) -> Option<DateTime<Utc>> {
+        self.pacing.as_ref().map(|pace| pace.until)
+    }
+
+    pub fn next_turn(&self) -> Option<DateTime<Utc>> {
+        self.pacing
+            .as_ref()
+            .map(|pace| pace.next_turn.min(pace.until))
+    }
+
+    /// Reserve the turn before either the opening hash or the listing. Leave
+    /// a minute of slack for variations in the quarter-hour cron start time.
+    pub fn start_turn(&mut self, host: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let Some(until) = source::pacing_until(host, self.paced_until(), now) else {
+            self.pacing = None;
+            return None;
+        };
+        let pace = self.pacing.get_or_insert(Pacing {
+            until,
+            next_turn: now,
+            last_listing: None,
+            turn: 0,
+        });
+        pace.until = until;
+        if pace.next_turn > now {
+            return Some(pace.next_turn.min(until));
+        }
+        pace.next_turn = now + FRESH_INTERVAL - TURN_SLACK;
+        pace.turn = (pace.turn % OLD_JOB_EVERY) + 1;
+        None
+    }
+
+    /// A successful empty listing also advances the next discovery time.
+    pub fn record_listing(&mut self, now: DateTime<Utc>) -> bool {
+        let Some(pace) = &mut self.pacing else {
+            return false;
+        };
+        pace.last_listing = Some(now);
+        true
+    }
+
+    pub fn reuse_listing(&self, now: DateTime<Utc>) -> bool {
+        let Some(last) = self.pacing.as_ref().and_then(|pace| pace.last_listing) else {
+            return false;
+        };
+        // A mixed HTML listing covers only the most recent 50 rows. Refresh
+        // sooner if we would otherwise spend the turn entirely on revisions.
+        let has_new = self
+            .pending
+            .values()
+            .any(|job| !job.revision && job.failures == 0 && job.next_try <= now);
+        let interval = if has_new {
+            TimeDelta::hours(2)
+        } else {
+            TimeDelta::minutes(30)
+        };
+        now - last < interval - TURN_SLACK
+    }
+
+    /// Two fresh requests each quarter hour, plus one older job each hour.
+    /// Cache hits don't use this allowance. Bound the number of disk lookups
+    /// separately in due() even if every entry turns out to be cached.
+    pub fn request_limit(&self) -> usize {
+        match &self.pacing {
+            Some(pace) => PACED_FRESH + usize::from(pace.turn == OLD_JOB_EVERY),
+            None => PER_RUN,
         }
     }
 
@@ -220,6 +311,8 @@ impl Queue {
         added
     }
 
+    /// False means the page could not be fully queued. Still process the
+    /// existing jobs so that the next listing has room for more releases.
     pub fn add_html(
         &mut self,
         id: i32,
@@ -227,7 +320,7 @@ impl Queue {
         mixed: bool,
         revision: bool,
         now: DateTime<Utc>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let row = item.row;
         let release = Release {
             category: item.category.to_owned(),
@@ -245,7 +338,7 @@ impl Queue {
         if let Some(job) = self.pending.get_mut(&id) {
             let old = &job.release;
             if old.published - release.published >= TimeDelta::minutes(1) {
-                return Ok(());
+                return Ok(true);
             }
             if covers(&release, &old.title, old.published)
                 && old.title == release.title
@@ -258,13 +351,12 @@ impl Queue {
                 // immediate retry. A size change is a real revision.
                 job.release.category = release.category;
                 job.html = Some(html);
-                return Ok(());
+                return Ok(true);
             }
         }
-        ensure!(
-            self.pending.len() < MAX_PENDING || self.pending.contains_key(&id),
-            "HTML hash queue full"
-        );
+        if self.pending.len() >= MAX_PENDING && !self.pending.contains_key(&id) {
+            return Ok(false);
+        }
         self.pending.insert(
             id,
             Job {
@@ -275,7 +367,7 @@ impl Queue {
                 next_try: now,
             },
         );
-        Ok(())
+        Ok(true)
     }
 
     pub fn due(&self, now: DateTime<Utc>, used: usize) -> Vec<i32> {
@@ -294,10 +386,27 @@ impl Queue {
                 Reverse(id),
             )
         });
-        // A job taken before the listing spends a fresh slot. Keep all four
-        // places for older releases when selecting the rest of the batch.
-        let split = jobs.len().min((PER_RUN * 2 / 3).saturating_sub(used));
-        jobs[split..].sort_by_key(|(_, job)| (job.next_try, job.release.published));
+        // The opening hash counts towards the same batch. Move only one
+        // old job forward on a paced turn, keeping the other new releases
+        // first in line to replace any cache hits.
+        match &self.pacing {
+            Some(pace) if pace.turn == OLD_JOB_EVERY => {
+                let split = jobs.len().min(PACED_FRESH.saturating_sub(used));
+                let oldest = jobs
+                    .iter()
+                    .enumerate()
+                    .skip(split)
+                    .min_by_key(|(_, (_, job))| (job.next_try, job.release.published));
+                if let Some((index, _)) = oldest {
+                    jobs[split..=index].rotate_right(1);
+                }
+            }
+            Some(_) => {}
+            None => {
+                let split = jobs.len().min((PER_RUN * 2 / 3).saturating_sub(used));
+                jobs[split..].sort_by_key(|(_, job)| (job.next_try, job.release.published));
+            }
+        }
         jobs.into_iter()
             .take(PER_RUN.saturating_sub(used))
             .map(|(&id, _)| id)

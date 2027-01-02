@@ -756,8 +756,8 @@ fn listing_blocked(settings: &TrackerSettings) -> Option<String> {
 }
 
 fn fresh_priority_until(settings: &TrackerSettings) -> Option<DateTime<Utc>> {
-    // Reserve at most one standard cron interval. Installations without
-    // a scheduled fresh parse must still be able to resume their archive.
+    // All reservations expire even if the scheduled fresh parse stops.
+    // The queue can also protect a paced turn after repeated HTTP 429s.
     cf::awaiting_probe_since(&settings.host)
         .and_then(|since| since.checked_add_signed(FRESH_INTERVAL))
         .filter(|until| *until > Utc::now())

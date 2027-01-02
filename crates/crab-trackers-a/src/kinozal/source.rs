@@ -18,6 +18,7 @@ use super::{FRESH_INTERVAL, TRACKER_NAME};
 
 const PATH: &str = "Data/temp/kinozal-site-pause.json";
 const RATE_LIMIT_MINUTES: [i64; 5] = [15, 30, 60, 120, 240];
+const SUSTAINED_429: u32 = 4;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +26,7 @@ pub(super) struct SitePause {
     origin: String,
     pub until: DateTime<Utc>,
     // Older checkpoints contain only the origin and the deadline.
+    refused_at: Option<DateTime<Utc>>,
     pub status: Option<u16>,
     #[serde(default)]
     pub consecutive_429: u32,
@@ -56,6 +58,7 @@ impl SitePause {
         Self {
             origin,
             until: retry.unwrap_or(minimum).max(minimum),
+            refused_at: Some(now),
             status: Some(status),
             consecutive_429,
             fresh_done: false,
@@ -69,6 +72,23 @@ impl SitePause {
             && now < end
             && origin(host).as_ref() == Some(&self.origin))
         .then_some(end)
+    }
+
+    fn pace_after_429(
+        &self,
+        previous: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        if self.status != Some(429) || self.until > now {
+            return None;
+        }
+        // A long Retry-After can extend past the end of the paced period.
+        // Use the time of refusal to tell whether it occurred during it.
+        let already_paced = previous.is_some_and(|end| self.refused_at.unwrap_or(now) < end);
+        if self.consecutive_429 < SUSTAINED_429 && !already_paced {
+            return None;
+        }
+        self.until.checked_add_signed(TimeDelta::days(1))
     }
 }
 
@@ -145,6 +165,18 @@ fn last_pause(host: &str) -> Option<SitePause> {
 
 pub(super) fn active_http_pause(host: &str) -> Option<SitePause> {
     last_pause(host).filter(|p| p.until > Utc::now())
+}
+
+/// One successful hash clears the HTTP refusal. Keep the slower schedule
+/// separately in the origin's queue so the next tick cannot immediately
+/// spend a full batch again. A single isolated 429 keeps the normal budget.
+pub(super) fn pacing_until(
+    host: &str,
+    previous: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let recovered = last_pause(host).and_then(|p| p.pace_after_429(previous, now));
+    previous.max(recovered).filter(|end| *end > now)
 }
 
 /// The end of a 429 deadline permits a retry. Keep the overview warning
@@ -245,6 +277,24 @@ mod tests {
         let busy = SitePause::next(previous.as_ref(), site.into(), 503, None, now);
         assert_eq!(busy.until, now + TimeDelta::minutes(5));
         assert_eq!(busy.consecutive_429, 0);
+    }
+
+    #[test]
+    fn a_long_retry_after_can_outlast_the_previous_paced_period() {
+        let host = "https://limited.test";
+        let now = Utc::now();
+        let deadline = now + TimeDelta::hours(4);
+        let previous = Some(now + TimeDelta::minutes(5));
+        let pause = SitePause::next(None, host.into(), 429, Some(deadline), now);
+        assert_eq!(pause.pace_after_429(previous, now), None);
+        assert_eq!(pause.pace_after_429(None, deadline), None);
+        assert_eq!(pause.pace_after_429(Some(now), deadline), None);
+        assert_eq!(
+            pause.pace_after_429(previous, deadline),
+            Some(deadline + TimeDelta::days(1))
+        );
+        let busy = SitePause::next(None, host.into(), 503, Some(deadline), now);
+        assert_eq!(busy.pace_after_429(previous, deadline), None);
     }
 
     #[test]

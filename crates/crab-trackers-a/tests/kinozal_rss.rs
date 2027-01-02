@@ -16,7 +16,7 @@ use crab_core::trackers::{login_status, parse_status, ParseAllStarter};
 use crab_core::{fdb, net};
 use crab_trackers_a::kinozal;
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -290,6 +290,11 @@ async fn child_process(port: u16) {
     let host = format!("http://127.0.0.1:{port}");
     let mut config = options(&host);
     let phase = std::env::var("CRABINDEX_TEST_KINOZAL_PHASE").unwrap();
+    if phase.starts_with("paced-") {
+        set_current(config);
+        check_paced_result(&phase).await;
+        return;
+    }
     if phase.starts_with("hash-") {
         set_current(config);
         run_hash_attempt(&host, &phase).await;
@@ -832,6 +837,89 @@ async fn check_opening_checkpoint(site: &Site, host: &str, port: u16) {
     std::env::set_current_dir(previous).unwrap();
 }
 
+async fn check_paced_result(phase: &str) {
+    let response = kinozal::parse(0).await;
+    let status = serde_json::to_value(queue_status()).unwrap();
+    let run = &status["lastRun"];
+    assert!(status["retryAtUtc"].is_string());
+    assert_eq!(kinozal::parse_all_task(), "paused");
+    match phase {
+        "paced-paused" => {
+            assert!(response.starts_with("paused"), "{response}");
+            assert_eq!(status["pending"], 4);
+        }
+        "paced-limited" => {
+            assert!(response.contains("HTTP 429"), "{response}");
+            assert_eq!(status["pending"], 4);
+            assert_eq!(status["consecutive429"], 1);
+            assert_eq!(run["outcome"], "rateLimited");
+            assert_eq!(run["attempted"], 1);
+            assert_eq!(pending()["5014"]["failures"], 0);
+        }
+        "paced-start" | "paced-resume" => {
+            assert!(response.contains("saved=2 "), "{response}");
+            assert!(response.contains("pacedUntil="), "{response}");
+            assert_eq!(
+                status["pending"],
+                if phase == "paced-start" { 4 } else { 3 }
+            );
+            assert_eq!(run["attempted"], 2);
+            assert_eq!(run["outcome"], "saved");
+            assert!(status["httpStatus"].is_null());
+            return;
+        }
+        _ => unreachable!(),
+    }
+    assert!(!parse_status::snapshot().contains_key("kinozal"));
+}
+
+fn expire_paced_turn() {
+    let path = queue_path();
+    let mut queue: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    queue["pacing"]["nextTurn"] = json!(Utc::now() - TimeDelta::minutes(1));
+    fs::write(path, serde_json::to_vec(&queue).unwrap()).unwrap();
+}
+
+async fn check_paced_restarts(site: &Site, host: &str, port: u16) {
+    let previous = std::env::current_dir().unwrap();
+    fs::create_dir_all("paced/Data/temp").unwrap();
+    std::env::set_current_dir("paced").unwrap();
+    let expired = json!({
+        "origin": host,
+        "status": 429,
+        "consecutive429": 4,
+        "until": Utc::now() - TimeDelta::minutes(1),
+    });
+    fs::write(PAUSE_FILE, expired.to_string()).unwrap();
+    site.publish(host, &[5011, 5012, 5013, 5014, 5015, 5016], 14);
+    launch_parser(port, "paced-start").await;
+    site.took(&["rss", "5016", "5015"]);
+    let checkpoint = fs::read(queue_path()).unwrap();
+    launch_parser(port, "paced-paused").await;
+    site.took(&[]);
+    assert_eq!(fs::read(queue_path()).unwrap(), checkpoint);
+
+    // Reuse the listing, then respect a new refusal even after a restart.
+    expire_paced_turn();
+    site.replies
+        .lock()
+        .insert(5014, (StatusCode::TOO_MANY_REQUESTS, String::new()));
+    launch_parser(port, "paced-limited").await;
+    site.took(&["5014"]);
+    expire_paced_turn();
+    launch_parser(port, "paced-paused").await;
+    site.took(&[]);
+
+    // Recovery refreshes discovery even when the previous listing was
+    // recent. The opening hash still shares the two-request budget.
+    expire_site_pause();
+    site.replies.lock().clear();
+    site.publish(host, &[5013, 5020], 14);
+    launch_parser(port, "paced-resume").await;
+    site.took(&["5014", "rss", "5020"]);
+    std::env::set_current_dir(previous).unwrap();
+}
+
 #[tokio::test]
 async fn rss_queue_recovers_after_restart() {
     if let Ok(port) = std::env::var(CHILD_PORT) {
@@ -901,6 +989,7 @@ async fn rss_queue_recovers_after_restart() {
     site.took(&[]);
     check_hash_backoff(&site, &host, address.port()).await;
     check_opening_checkpoint(&site, &host, address.port()).await;
+    check_paced_restarts(&site, &host, address.port()).await;
 
     server.abort();
     std::env::set_current_dir(original).unwrap();
